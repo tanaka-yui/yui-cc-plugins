@@ -234,6 +234,9 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
         if (!renewLease(rt.db, token, ctx.now(), ctx.ttlMs)) return { ok: false, error: ERROR_LEASE_LOST }
         const r = await gh(['issue', 'edit', ...issueArgs(row), '--body-file', file])
         return r.code === 0 ? { ok: true, patch: {} } : { ok: false, error: r.stderr || 'Issue の本文を書けません' }
+      } catch (error) {
+        // 一時ファイルを書けなかったなども段の失敗として数える（apply の途中で落とさない）
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
       } finally {
         rmSync(dir, { recursive: true, force: true })
         forgetRun(rt.db, runId)
