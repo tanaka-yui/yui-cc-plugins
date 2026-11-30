@@ -9,7 +9,7 @@ import {
 } from './defaults.ts'
 import { asArray, asObject, asString } from './json.ts'
 import { maskSecrets } from './secrets.ts'
-import { escapeMrkdwn } from './slack-text.ts'
+import { compareTs, escapeMrkdwn } from './slack-text.ts'
 
 import type { SpecTalkRow } from './db.ts'
 import type { Json, JsonObject } from './json.ts'
@@ -49,11 +49,14 @@ export const validateSpecDecisions = (
   // confirm と ready は、orca が足りないと判定した Ready_Eng の Issue だけ（空の判定の理由は無いとみなす）
   const judged = (item: SpecWorkItem): boolean => item.status === STATUS_READY_ENG && Boolean(item.engReason?.trim())
   // 設計書 6.4 の「直前の状態が confirming」を、pending の行の summary で見分ける。summary は最後の投稿が confirm の
-  // 間だけ null でない（reply・end と waiting への移り・Ready のあとの新しい会話で消す）
+  // 間だけ null でない（reply・end と waiting への移り・Ready のあとの新しい会話で消す）。合意のメンションは、まとめの
+  // 投稿（confirmTs）より後のものだけ（まとめを見る前に書かれた「OK」を合意にしない）
   const readyProblem = (key: string, item: SpecWorkItem): string | null => {
     const row = current(key)
     if (!judged(item)) return 'ready は判定の理由がある Ready_Eng の Issue だけに使えます'
     if (row?.state !== 'pending' || row.summary === null) return 'ready はまとめを出したあとの返信にだけ使えます'
+    if (row.confirmTs === null || compareTs(row.latestTs, row.confirmTs) <= 0)
+      return 'ready はまとめの投稿より後のメンションにだけ使えます'
     if (row.collectedTs !== row.latestTs) return 'collect のあとに新しいメンションが来たので ready は使えません'
     if (!item.latestFromApprover) return 'ready は合意できる人のメンションにだけ使えます'
     return null

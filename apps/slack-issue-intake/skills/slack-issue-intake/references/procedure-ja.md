@@ -32,7 +32,7 @@ specs の各件は spec talk です。ステータスが Backlog か Ready_Eng �
 - engReason: Ready_Eng の item では、orca-team-dispatch-task の最新の判定のコメントの本文です。なぜ Ready_Eng にしたか（足りない情報など）が書いてあります。無ければ null です（人が手で Ready_Eng にした場合など）。
 - thread: スレッドのうち、記録した最新のメンションまでの投稿を古い順に並べたもの。形は投稿の item の thread と同じです（from、name、text、attachments）。
 - latestMention: 記録した最新のメンションの name と text（ボットへのメンションは除いてあります）。答える相手はこれで、合意かどうかもこれだけで判断します。
-- confirmed: 最後の confirm で出したまとめ。この会話の最後のボットの動きが confirm でなければ null です。
+- confirmed: 最後の confirm で出したまとめ。この会話の最後のボットの動きが confirm でなければ null です。latestMention がそのまとめの投稿より前に書かれたときも null です（書いた人はまだまとめを見ていないので、そのメンションはまとめへの合意ではありません）。論点がそろっていれば、confirm でまとめを出し直します。
 - approverName: まとめに合意できる人（起票者。起票者が分からなければ最初にボットにメンションした人）。latestFromApprover: latestMention を書いたのがその人であること。
 - roundsAnswered と maxRounds: reply と confirm を出した回数と上限（{{SPEC_MAX_ROUNDS}} 回）。mustEnd: 上限に達したこと。true なら end を選びます（ready の条件を満たすなら ready）。reply と confirm は断られます。
 - knowledge: 質問の item と同じ仕様の索引。無ければ null。

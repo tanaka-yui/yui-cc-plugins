@@ -42,6 +42,7 @@ export const noteSpecMention = (
         collectedTs: null,
         rounds: 0,
         summary: null,
+        confirmTs: null,
         agreedTs: null,
         agreedName: null,
         step: null,
@@ -61,6 +62,7 @@ export const noteSpecMention = (
             collectedTs: null,
             rounds: 0,
             summary: null,
+            confirmTs: null,
             agreedTs: null,
             agreedName: null,
             step: null,
@@ -68,7 +70,7 @@ export const noteSpecMention = (
             attempts: 0,
             lastError: null,
           }
-        : // 話の途中。summary は合意の判定に使うので残す
+        : // 話の途中。summary と confirmTs は合意の判定に使うので残す
           { ...row, ...latest, state: 'pending' }
   return saveSpecTalk(rt.db, token, next, now, row?.state ?? null) ? 'spec' : 'stop'
 }
@@ -89,8 +91,13 @@ export const settleSpecTalks = (ctx: DriveContext): SettleReport => {
         ? 'waiting'
         : null
     if (!state) continue
-    // waiting に入るときは summary を消す（summary は最後の投稿が confirm の間だけ持つ。ready の検査がこれを頼る）
-    const next: SpecTalkRow = { ...row, state, updatedAt: now, ...(state === 'waiting' ? { summary: null } : {}) }
+    // waiting に入るときは summary と confirmTs を消す（最後の投稿が confirm の間だけ持つ。ready の検査がこれを頼る）
+    const next: SpecTalkRow = {
+      ...row,
+      state,
+      updatedAt: now,
+      ...(state === 'waiting' ? { summary: null, confirmTs: null } : {}),
+    }
     if (!saveSpecTalk(rt.db, token, next, now, row.state)) {
       report.errors.push(ERROR_LEASE_LOST)
       return report

@@ -1,7 +1,7 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
-// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A17
+// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A18
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { loadConfig, saveConfig } from '../lib/config.ts'
@@ -71,8 +71,14 @@ const fixture = async (
   let gone = false
   let postError: string | null = null
   const server = await startSlack((r): SlackReply => {
-    if (r.method === 'chat.postMessage')
-      return { json: postError ? { ok: false, error: postError } : { ok: true, ts: later(900) } }
+    if (r.method === 'chat.postMessage') {
+      // 本物と同じく、投稿の ts はスレッドの最新の返信より後（返信が無ければ最初の poll の時刻より後）
+      const last = Math.max(
+        NOW_SEC,
+        ...(replies.get(r.params.thread_ts ?? '') ?? []).map((m) => Math.floor(Number(m.ts))),
+      )
+      return { json: postError ? { ok: false, error: postError } : { ok: true, ts: later(last + 1 - NOW_SEC) } }
+    }
     if (r.method === 'conversations.replies') {
       if (gone) return { json: { ok: false, error: 'thread_not_found' } }
       const thread = r.params.ts ?? ''
@@ -295,7 +301,7 @@ test('SPK-P5 confirming のまま Backlog に戻れば waiting になり、ま�
   await f.poll()
   f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
   await f.poll()
-  f.setTalk({ state: 'confirming', summary: 'まとめ', rounds: 2 })
+  f.setTalk({ state: 'confirming', summary: 'まとめ', confirmTs: later(11), rounds: 2 })
   f.relabel(['Backlog'])
   const r = await f.poll()
   assert.match(r.stdout, /agent_work=0/, r.stderr)
@@ -303,6 +309,7 @@ test('SPK-P5 confirming のまま Backlog に戻れば waiting になり、ま�
   assert.equal(row?.state, 'waiting')
   // summary は最後の投稿が confirm の間だけ持つ（ready の検査がこれで confirming のあとかを見分ける）
   assert.equal(row?.summary, null)
+  assert.equal(row?.confirmTs, null)
   assert.equal(row?.rounds, 2)
 })
 
@@ -311,7 +318,7 @@ test('SPK-P10 confirming から Backlog を経て Ready_Eng に戻ったあと�
   await f.poll()
   f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
   await f.poll()
-  f.setTalk({ state: 'confirming', summary: 'まとめ', rounds: 2 })
+  f.setTalk({ state: 'confirming', summary: 'まとめ', confirmTs: later(11), rounds: 2 })
   f.relabel(['Backlog'])
   await f.poll()
   f.relabel(['Ready_Eng'])
@@ -365,7 +372,15 @@ test('SPK-P8 readying の間は state を変えず、ready のあとは新しい
   const replies = [{ ts: later(10), user: REPORTER, text: mention('相談です') }]
   f.reply(replies)
   await f.poll()
-  f.setTalk({ state: 'readying', summary: 'まとめ', agreedTs: later(10), agreedName: 'name', step: 'body', rounds: 3 })
+  f.setTalk({
+    state: 'readying',
+    summary: 'まとめ',
+    confirmTs: later(5),
+    agreedTs: later(10),
+    agreedName: 'name',
+    step: 'body',
+    rounds: 3,
+  })
   replies.push({ ts: later(20), user: REPORTER, text: mention('もう一点') })
   // 本文を書けない回にして、readying のまま残す（進め終えたときの扱いは SPK-A9）
   const readying = await f.poll({ FAKE_GH_EDIT: 'fail' })
@@ -382,6 +397,7 @@ test('SPK-P8 readying の間は state を変えず、ready のあとは新しい
   assert.equal(row?.state, 'pending')
   assert.equal(row?.approverId, 'UAPPROVE1')
   assert.equal(row?.summary, null)
+  assert.equal(row?.confirmTs, null)
   assert.equal(row?.step, null)
   assert.equal(row?.rounds, 0)
   f.setTalk({ state: 'ended' })
@@ -468,7 +484,7 @@ test('SPK-C3 信じられない書き手の判定のマーカーは理由に使�
 test('SPK-C4 rounds が SPEC_MAX_ROUNDS に達した行は mustEnd が true', async (t) => {
   const f = await fixture(t, { labels: ['Backlog'] })
   await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('まだ相談です') }])
-  f.setTalk({ rounds: SPEC_MAX_ROUNDS, summary: '前に出したまとめ' })
+  f.setTalk({ rounds: SPEC_MAX_ROUNDS, summary: '前に出したまとめ', confirmTs: later(5) })
   const { work } = await f.collect()
   const spec = work?.specs[0]
   assert.equal(spec?.status, 'Backlog')
@@ -658,6 +674,7 @@ test('SPK-A1 reply を投稿し waiting になり、rounds が 1 増える。con
   assert.equal(answered.code, 0, answered.stderr)
   assert.equal(f.talk()?.state, 'waiting')
   assert.equal(f.talk()?.summary, null)
+  assert.equal(f.talk()?.confirmTs, null)
   assert.equal(f.talk()?.rounds, 3)
   const readyRun = await mentionAndCollect(f, replies, later(40), 'OK')
   const refused = await decide(f, readyRun, { action: 'ready' })
@@ -682,6 +699,8 @@ test('SPK-A2 confirm で summary とメンションの案内を投稿し、confi
   const row = f.talk()
   assert.equal(row?.state, 'confirming')
   assert.equal(row?.summary, SUMMARY)
+  // 合意は、この投稿の ts（fake は最新の返信の +1 秒）より後のメンションだけ
+  assert.equal(row?.confirmTs, later(11))
   assert.equal(row?.rounds, 1)
 })
 
@@ -790,6 +809,7 @@ test('SPK-A7 end は config.mention にメンションして投稿し、ended �
   ])
   assert.equal(f.talk()?.state, 'ended')
   assert.equal(f.talk()?.summary, null)
+  assert.equal(f.talk()?.confirmTs, null)
 })
 
 test('SPK-A8 2 回目の合意は節を置き換える', async (t) => {
@@ -839,6 +859,7 @@ test('SPK-A9 readying の間に来たメンションは、Ready にし終えた�
   assert.equal(row?.latestTs, later(40))
   assert.equal(row?.rounds, 0)
   assert.equal(row?.summary, null)
+  assert.equal(row?.confirmTs, null)
   assert.equal(row?.agreedTs, null)
   assert.equal(row?.step, null)
   assert.equal(row?.collectedTs, null)
@@ -877,6 +898,7 @@ const readyingAtLabel = async (t: Parameters<typeof fixture>[0], attempts: numbe
     step: 'label',
     stepAt: NOW,
     summary: SUMMARY,
+    confirmTs: later(5),
     agreedTs: later(10),
     agreedName: 'name',
     attempts,
@@ -950,6 +972,7 @@ test('SPK-A14 届いたのに失敗が返った confirm のあとは、前のま
   assert.match(f.posts().at(-1)?.text ?? '', /まとめ B/)
   assert.equal(f.talk()?.state, 'pending')
   assert.equal(f.talk()?.summary, null)
+  assert.equal(f.talk()?.confirmTs, null)
   f.failPosts(null)
   // 起票者は見えた B に「OK」と言う。行に B は無いので ready は断られ、まとめを出し直させる
   const agreed = await mentionAndCollect(f, replies, later(30), 'OK')
@@ -1004,4 +1027,41 @@ test('SPK-A17 ラベルの前に Issue が閉じられていたら、ラベル�
   assert.equal(editCalls(f).length, gh)
   assert.equal(lastLine(now.comments.at(-1) ?? ''), specCancelMarker(CHANNEL, later(10)))
   assert.equal(f.talk()?.state, 'ended')
+})
+
+test('SPK-A18 まとめの投稿より前に書かれた「OK」では ready を通さず、confirmed を null にして渡す', async (t) => {
+  const f = await specFixture(t)
+  await f.poll()
+  const replies: JsonObject[] = []
+  // 起票者が +10 にメンションし、collect が走る（リースは apply まで持ち続ける）
+  const runId = await mentionAndCollect(f, replies, later(10), 'Xでお願いします')
+  // Claude の作業中に、起票者がまとめの投稿より前の +15 に「OK」と書く（自分の前の発言への OK）
+  replies.push({ ts: later(15), user: REPORTER, text: mention('OK、それで進めてください') })
+  f.reply(replies)
+  // apply が confirm を投稿し（fake の ts は最新の返信の +1 秒 = +16）、summary と投稿の ts を保存する
+  const c = await decide(f, runId, { action: 'confirm', message: 'まとめました', summary: SUMMARY })
+  assert.equal(c.code, 0, c.stderr)
+  assert.equal(f.talk()?.confirmTs, later(16))
+  // 次の poll が +15 を記録する: confirming → pending、summary と confirmTs は残る
+  const p = await f.poll()
+  assert.match(p.stdout, /agent_work=1/, p.stderr)
+  assert.equal(f.talk()?.summary, SUMMARY)
+  const { work } = await f.collect()
+  // 起票者はまとめを見る前に書いたので、Claude には確認済みのまとめとして見せない
+  assert.equal(work?.specs[0]?.confirmed, null)
+  const staleRun = work?.runId ?? assert.fail('work.json がありません')
+  const r = await decide(f, staleRun, { action: 'ready' })
+  assert.equal(r.code, 3)
+  assert.match(r.stderr, /key=acme\/app#42 ready/)
+  assert.equal(editCalls(f).length, 0)
+  assert.doesNotMatch(f.issueNow().body, /確定した仕様/)
+  // Claude はまとめを出し直す。その投稿より後の「OK」なら通る
+  assert.equal(
+    (await decide(f, staleRun, { action: 'confirm', message: 'まとめ直しました', summary: SUMMARY })).code,
+    0,
+  )
+  const agreed = await mentionAndCollect(f, replies, later(30), 'OK')
+  const ok = await decide(f, agreed, { action: 'ready' })
+  assert.equal(ok.code, 0, ok.stderr)
+  assert.equal(f.talk()?.state, 'ready')
 })

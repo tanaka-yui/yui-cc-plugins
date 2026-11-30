@@ -42,7 +42,7 @@ export type SpecWorkItem = {
   thread: WorkThreadEntry[]
   // 記録した最新のメンション（ボットへのメンションを除く）。合意かどうかはこれだけで判断する
   latestMention: { name: string | null; text: string }
-  // 前に出したまとめ（行の summary）
+  // 前に出したまとめ（行の summary）。最新のメンションがまとめの投稿より前なら null
   confirmed: string | null
   approverName: string | null
   latestFromApprover: boolean
@@ -202,7 +202,11 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       engReason: material.engReason,
       thread,
       latestMention: material.latestMention,
-      confirmed: row.summary,
+      // まとめの投稿より前に書かれたメンションには、確認済みのまとめとして見せない（起票者はまだ見ていない）
+      confirmed:
+        row.summary !== null && row.confirmTs !== null && compareTs(row.latestTs, row.confirmTs) > 0
+          ? row.summary
+          : null,
       approverName: material.approverName,
       latestFromApprover: row.latestUser === row.approverId,
       roundsAnswered: row.rounds,

@@ -68,7 +68,8 @@ Each entry in `specs` is a spec talk: a person mentioned the bot in the Slack th
 - `latestMention`: `name` and `text` of the latest recorded mention, with the mention of the bot removed. This is the
   message you answer, and the only message you use to judge agreement.
 - `confirmed`: the summary posted by the last `confirm`. It is `null` unless the last bot action in this talk was a
-  `confirm`.
+  `confirm`. It is also `null` when `latestMention` was written before that summary was posted: the person had not
+  seen it, so the mention is not an agreement to it. Post the summary again with `confirm` when the points are settled.
 - `approverName`: the person who may agree to the summary (the reporter, or the first person who mentioned the bot
   when the reporter is unknown). `latestFromApprover`: that person wrote `latestMention`.
 - `roundsAnswered` and `maxRounds`: how many times `reply` and `confirm` were already posted, and the limit

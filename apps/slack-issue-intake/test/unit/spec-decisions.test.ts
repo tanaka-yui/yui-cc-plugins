@@ -53,6 +53,7 @@ const row = (patch: Partial<SpecTalkRow> = {}): SpecTalkRow => ({
   collectedTs: '3.0',
   rounds: 1,
   summary: '前のまとめ',
+  confirmTs: '2.0',
   agreedTs: null,
   agreedName: null,
   step: null,
@@ -96,6 +97,13 @@ test('SPK-D3 最新のメンションが合意できる人でなければ ready 
 test('SPK-D4 collect のあとに新しいメンションが来ていれば ready は使えない', () => {
   assert.ok(errors(check(ready, spec(), row({ latestTs: '4.0' }))).some((e) => e.includes('ready')))
   assert.ok(!check(ready, spec(), row({ collectedTs: null })).ok)
+})
+
+test('SPK-D10 まとめの投稿より前に書かれたメンションには ready を使えない', () => {
+  assert.ok(errors(check(ready, spec(), row({ confirmTs: '3.0' }))).some((e) => e.includes('ready')))
+  assert.ok(errors(check(ready, spec(), row({ confirmTs: '3.5' }))).some((e) => e.includes('ready')))
+  assert.ok(errors(check(ready, spec(), row({ confirmTs: null }))).some((e) => e.includes('ready')))
+  assert.ok(check(ready, spec(), row({ confirmTs: '2.999999' })).ok)
 })
 
 test('SPK-D5 伏せ字になる summary・長すぎる summary は断る', () => {

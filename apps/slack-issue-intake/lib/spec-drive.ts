@@ -24,7 +24,7 @@ import { renewLease } from './lease.ts'
 import { headingName } from './reply-relay.ts'
 import { maskSecrets } from './secrets.ts'
 import { postThread } from './slack-api.ts'
-import { escapeMrkdwn, messagePermalink, tsMicro } from './slack-text.ts'
+import { compareTs, escapeMrkdwn, messagePermalink, tsMicro } from './slack-text.ts'
 import { confirmPostText } from './spec-decisions.ts'
 import { specCancelMarker, specReadyMarker } from './spec-markers.ts'
 
@@ -104,7 +104,13 @@ export const applySpecDecision = async (
   if (row.collectedTs !== row.latestTs)
     return { result: 'pending', error: 'collect のあとに新しいメンションが来たので、次の回に答えます' }
   if (d.action === 'ready') {
-    if (row.summary === null || row.latestUser !== row.approverId)
+    // 合意のメンションは、まとめの投稿より後に合意できる人が書いたものだけ（まとめを見る前の「OK」は数えない）
+    if (
+      row.summary === null ||
+      row.confirmTs === null ||
+      compareTs(row.latestTs, row.confirmTs) <= 0 ||
+      row.latestUser !== row.approverId
+    )
       return { result: 'pending', error: 'ready の条件を満たさなくなりました' }
     const at = now()
     const readying: SpecTalkRow = {
@@ -136,18 +142,20 @@ export const applySpecDecision = async (
   // ready を通さない（confirm のまとめは投稿に成功してから保存する）
   if (row.summary !== null) {
     const at = now()
-    if (!saveSpecTalk(rt.db, token, { ...row, summary: null, updatedAt: at }, at, 'pending')) return changed(ctx)
+    if (!saveSpecTalk(rt.db, token, { ...row, summary: null, confirmTs: null, updatedAt: at }, at, 'pending'))
+      return changed(ctx)
   }
   const posted = await postThread(rt.slack, row.channel, row.threadTs, text, ctx.deadline)
   const current = getSpecTalk(rt.db, row.repo, row.issueNumber) ?? row
   if (!posted.ok) return failed(ctx, current, posted.error)
-  // reply と end は summary を消す（確認のあとに答え直したら、合意の前にまとめを出し直させる）
+  // reply と end は summary を消す（確認のあとに答え直したら、合意の前にまとめを出し直させる）。confirm は投稿の ts を
+  // 残し、それより後のメンションだけを合意として扱う
   const patch: Partial<SpecTalkRow> =
     d.action === 'reply'
-      ? { state: 'waiting', rounds: current.rounds + 1, summary: null }
+      ? { state: 'waiting', rounds: current.rounds + 1, summary: null, confirmTs: null }
       : d.action === 'confirm'
-        ? { state: 'confirming', rounds: current.rounds + 1, summary: d.summary }
-        : { state: 'ended', summary: null }
+        ? { state: 'confirming', rounds: current.rounds + 1, summary: d.summary, confirmTs: posted.ts }
+        : { state: 'ended', summary: null, confirmTs: null }
   const at = now()
   return saveSpecTalk(
     rt.db,
@@ -320,6 +328,7 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
               collectedTs: null,
               rounds: 0,
               summary: null,
+              confirmTs: null,
               agreedTs: null,
               agreedName: null,
               step: null,
