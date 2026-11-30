@@ -8,6 +8,7 @@ import {
   inTransaction,
   leaseValid,
   listByStates,
+  listSpecTalks,
   saveScan,
   transition,
 } from './db.ts'
@@ -40,7 +41,9 @@ export type SyncReport = {
   partial: boolean
   leaseLost: boolean
 }
-export const agentWorkCount = (db: DriveContext['rt']['db']): number => listByStates(db, AGENT_STATES).length
+// 仕様の相談の pending（メンションを材料にまとめる待ち）も agent の仕事に数える
+export const agentWorkCount = (db: DriveContext['rt']['db']): number =>
+  listByStates(db, AGENT_STATES).length + listSpecTalks(db, ['pending']).length
 export const sync = async (ctx: DriveContext): Promise<SyncReport> => {
   const { rt, token } = ctx
   const report: SyncReport = {
