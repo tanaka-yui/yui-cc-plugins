@@ -1,5 +1,5 @@
 import { parseFlags, parseNow } from '../cli.ts'
-import { getSubmission, transition } from '../db.ts'
+import { getSpecTalk, getSubmission, transition } from '../db.ts'
 import { validateDecisions } from '../decisions.ts'
 import {
   APPLY_LEASE_MS,
@@ -19,6 +19,7 @@ import { intakeHome, runPaths } from '../paths.ts'
 import { removeRun } from '../runs.ts'
 import { openRuntime } from '../runtime.ts'
 import { maskSecrets } from '../secrets.ts'
+import { validateSpecDecisions } from '../spec-decisions.ts'
 import { readWork } from '../work.ts'
 export const run = async (argv: string[]): Promise<void> => {
   const { values } = parseFlags('apply', { args: argv, options: { run: { type: 'string' }, now: { type: 'string' } } })
@@ -46,9 +47,15 @@ export const run = async (argv: string[]): Promise<void> => {
       process.exitCode = 2
       return
     }
-    const validated = validateDecisions(readJson(paths.decisionsFile), work)
-    if (!validated.ok) {
-      for (const error of validated.errors) console.error(error)
+    const raw = readJson(paths.decisionsFile)
+    const validated = validateDecisions(raw, work)
+    const specs = validateSpecDecisions(raw, work, (key) => {
+      const item = work.specs.find((i) => i.key === key)
+      return item ? getSpecTalk(rt.db, item.issue.repo, item.issue.number) : null
+    })
+    if (!validated.ok || !specs.ok) {
+      for (const error of [...(validated.ok ? [] : validated.errors), ...(specs.ok ? [] : specs.errors)])
+        console.error(error)
       process.exitCode = 3
       return
     }

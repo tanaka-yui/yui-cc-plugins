@@ -424,6 +424,10 @@ export const SPEC_MAX_ROUNDS = 6
 export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
 export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
 export const SPEC_SECTION_HEADING = '## 確定した仕様'
+// Slack の chat.postMessage の text の推奨の上限。超えると複数の投稿に分かれうる
+export const SLACK_TEXT_MAX = 4000
+// confirm の投稿の先頭に付けるメンション（<@ID> など）に見込む文字数
+export const SPEC_MENTION_RESERVE_CHARS = 40
 // collect が engReason にする、orca-team-dispatch-task が Ready_Eng にしたときのマーカーの event
 export const SPEC_ENG_REASON_EVENT = 'judged'
 // spec talk の添付を置く、run の files の下のディレクトリ名の接頭辞（submission の id のディレクトリと分ける）

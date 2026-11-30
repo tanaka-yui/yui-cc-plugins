@@ -1,5 +1,6 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
+// apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { getSpecTalk, openDb, saveSpecTalk } from '../lib/db.ts'
@@ -98,6 +99,10 @@ const fixture = async (
       const r = await runCliAsync(['collect', '--now', NOW], { ...env, ...patch })
       const id = r.stdout.match(/^run=(.+)$/m)?.[1]
       return { r, work: id ? readWork(runPaths(homePaths(home).runsDir, id).workFile) : null }
+    },
+    apply: (runId: string, decisions: JsonObject) => {
+      writeFileSync(runPaths(homePaths(home).runsDir, runId).decisionsFile, JSON.stringify(decisions))
+      return runCliAsync(['apply', '--run', runId, '--now', NOW], env)
     },
     // AI に渡す submission を足す（1 回の上限を spec と分け合うのを確かめる）
     seedNew: async (count: number) => {
@@ -479,4 +484,20 @@ test('SPK-C10 記録したメンションがスレッドに無い行は飛ばし
   assert.equal(f.talk()?.state, 'pending')
   assert.equal(f.talk()?.attempts, 1)
   assert.equal(f.talk()?.collectedTs, null)
+})
+
+test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わせて出し、exit 3 で止まる', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'], comments: [judged(500, '方針が決まっていません')] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('OK') }])
+  const { r, work } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  const runId = work?.runId ?? assert.fail('work.json がありません')
+  const posted = f.posts().length
+  // まとめを出していない行への ready と、runId の誤り
+  const bad = await f.apply(runId, { runId: 'other', decisions: [], specs: [{ key: 'acme/app#42', action: 'ready' }] })
+  assert.equal(bad.code, 3)
+  assert.match(bad.stderr, /runId が一致しません/)
+  assert.match(bad.stderr, /key=acme\/app#42 ready/)
+  assert.equal(f.posts().length, posted)
+  assert.equal(f.talk()?.state, 'pending')
 })
