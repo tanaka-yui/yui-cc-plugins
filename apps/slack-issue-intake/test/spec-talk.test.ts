@@ -1,7 +1,7 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
-// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A19
+// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A20
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { loadConfig, saveConfig } from '../lib/config.ts'
@@ -1091,4 +1091,24 @@ test('SPK-A19 collect のあとに Slack へ来たメンションがあれば re
   assert.match(p.stdout, /agent_work=1/, p.stderr)
   assert.equal(f.talk()?.latestTs, later(30))
   assert.equal(f.talk()?.state, 'pending')
+})
+
+test('SPK-A20 ラベルの段で上限に達したとき Ready が残っていれば、先に Ready を外してから打ち消す。外せなければ打ち消さない', async (t) => {
+  // Ready は付いたが Ready_Eng を外せない。最後の回に自分の付けた Ready を外し、打ち消しの印を書いて ended
+  const f = await readyingAtLabel(t, STATUS_MAX_ATTEMPTS - 1)
+  f.relabel(['Ready_Eng', 'Ready'])
+  await f.poll({ FAKE_GH_EDIT_FAIL_REMOVE: 'Ready_Eng' })
+  const now = f.issueNow()
+  assert.deepEqual(now.labels, ['from-slack', 'Ready_Eng'])
+  assert.equal(lastLine(now.comments.at(-1) ?? ''), specCancelMarker(CHANNEL, later(10)))
+  assert.equal(f.talk()?.state, 'ended')
+  assert.equal(f.talk()?.attempts, STATUS_MAX_ATTEMPTS)
+  // Ready も外せなければ、打ち消しの印は書かない（Ready の印が orca の merge の関門を保つ）。両方残りうることを残す
+  const g = await readyingAtLabel(t, STATUS_MAX_ATTEMPTS - 1)
+  g.relabel(['Ready_Eng', 'Ready'])
+  await g.poll({ FAKE_GH_EDIT: 'fail' })
+  assert.deepEqual(g.issueNow().labels, ['from-slack', 'Ready_Eng', 'Ready'])
+  assert.ok(!g.issueNow().comments.some((c) => lastLine(c) === specCancelMarker(CHANNEL, later(10))))
+  assert.equal(g.talk()?.state, 'ended')
+  assert.match(g.talk()?.lastError ?? '', /Ready と Ready_Eng が両方残っているかもしれません/)
 })

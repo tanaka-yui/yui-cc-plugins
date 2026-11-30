@@ -105,9 +105,12 @@ else if (cmd === 'label create') {
   if (process.env.FAKE_GH_CREATE === 'lost') fail()
   console.log(html_url)
 } else if (cmd === 'issue edit') {
+  // FAKE_GH_EDIT_FAIL_REMOVE=<ラベル> は、そのラベルを外す呼び出しだけを失敗させる
   if (
     process.env.FAKE_GH_EDIT === 'fail' ||
-    process.env.FAKE_GH_EDIT_FAIL_REPO?.toLowerCase() === value('--repo').toLowerCase()
+    process.env.FAKE_GH_EDIT_FAIL_REPO?.toLowerCase() === value('--repo').toLowerCase() ||
+    (process.env.FAKE_GH_EDIT_FAIL_REMOVE !== undefined &&
+      values('--remove-label').includes(process.env.FAKE_GH_EDIT_FAIL_REMOVE))
   )
     fail()
   const all = issues()

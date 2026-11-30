@@ -361,6 +361,17 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
         const read = renewLease(rt.db, token, ctx.now(), ctx.ttlMs) ? await labelState(current) : null
         if (!read?.ok) return failed(ctx, current, left)
         if (read.closed || read.status !== STATUS_READY) {
+          // 開いた Issue に自分の付けた Ready が残っていれば、打ち消す前に外す（Ready と打ち消しの印が並ぶと、orca が
+          // 「人が戻した」として拾う）。外せなければ打ち消さず、Ready の印で orca の merge の関門を保つ
+          if (!read.closed && read.hasReady) {
+            const removed = await editLabel(current, '--remove-label', STATUS_READY)
+            if (!removed.ok)
+              return failed(
+                ctx,
+                current,
+                `${e}（Ready を外せなかったので、Ready と Ready_Eng が両方残っているかもしれません。Ready の印は打ち消していません）`,
+              )
+          }
           const cancelled = await cancel(current, fresh.agreedTs)
           return failed(ctx, current, cancelled.ok ? e : left)
         }
