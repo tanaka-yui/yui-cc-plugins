@@ -74,21 +74,13 @@ export const noteSpecMention = (
 }
 
 // poll の毎回、話している途中の行を issue_status2 に合わせて直す（Slack と GitHub には書かない）。
-// 範囲の外へ出た・閉じた → ended、Backlog に戻った confirming → waiting。ended の行は範囲の外にあるのを見たら消し、
+// 範囲の外へ出た・閉じた → ended、Backlog に戻った confirming → waiting。そのあと、範囲の外にある ended の行を消し、
 // ステータスが戻ったあとのメンションで新しい会話を始められるようにする
 export const settleSpecTalks = (ctx: DriveContext): SettleReport => {
   const { rt, token } = ctx
   const report: SettleReport = { ended: 0, errors: [] }
   const now = ctx.now().toISOString()
   const status = (row: SpecTalkRow): IssueStatusRow | null => getIssueStatus(rt.db, row.repo, row.issueNumber)
-  // 先に前の回までに ended になった行を片付ける（この回に ended にした行は次の回まで残す）
-  for (const row of listSpecTalks(rt.db, ['ended'])) {
-    if (inSpecRange(status(row))) continue
-    if (!deleteSpecTalk(rt.db, token, row.repo, row.issueNumber, now, 'ended')) {
-      report.errors.push(ERROR_LEASE_LOST)
-      return report
-    }
-  }
   for (const row of listSpecTalks(rt.db, ['pending', 'waiting', 'confirming'])) {
     const current = status(row)
     const state = !inSpecRange(current)
@@ -102,6 +94,15 @@ export const settleSpecTalks = (ctx: DriveContext): SettleReport => {
       return report
     }
     if (state === 'ended') report.ended++
+  }
+  // ended の行は範囲の外にあるのを見たら消す。この回にステータスで ended にした行も同じ回に消すので、次の回までに
+  // 範囲の中へ戻されても新しい会話にできる。上限で ended にした行は範囲の中にある間は残し、転記だけにする
+  for (const row of listSpecTalks(rt.db, ['ended'])) {
+    if (inSpecRange(status(row))) continue
+    if (!deleteSpecTalk(rt.db, token, row.repo, row.issueNumber, now, 'ended')) {
+      report.errors.push(ERROR_LEASE_LOST)
+      return report
+    }
   }
   return report
 }

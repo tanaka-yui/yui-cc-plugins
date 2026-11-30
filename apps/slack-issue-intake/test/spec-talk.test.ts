@@ -1,4 +1,4 @@
-// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P8
+// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { getSpecTalk, openDb, saveSpecTalk } from '../lib/db.ts'
@@ -147,14 +147,16 @@ test('SPK-P3 Backlog の Issue でも pending になる', async (t) => {
 test('SPK-P4 話の途中で In progress になれば ended になり、投稿しない', async (t) => {
   const f = await fixture(t, { labels: ['Ready_Eng'] })
   await f.poll()
-  f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  const replies = [{ ts: later(10), user: REPORTER, text: mention('相談です') }]
+  f.reply(replies)
   await f.poll()
   assert.equal(f.talk()?.state, 'pending')
   f.relabel(['In progress'])
   const before = f.posts().length
   const r = await f.poll()
   assert.match(r.stdout, /agent_work=0/, r.stderr)
-  assert.equal(f.talk()?.state, 'ended')
+  // ステータスで ended にした行は、範囲の外にあるので同じ回に消える
+  assert.equal(f.talk(), null)
   // 投稿はステータスの通知だけ（spec talk からは何も書かない）
   assert.deepEqual(
     f
@@ -163,19 +165,38 @@ test('SPK-P4 話の途中で In progress になれば ended になり、投稿�
       .filter((p) => !/ステータスが Ready_Eng から In progress に変わりました/.test(p.text)),
     [],
   )
-  // 範囲の外にある ended の行は次の回に消え、戻ったあとのメンションで新しい会話になる
-  await f.poll()
+  // 範囲の外の間のメンションは転記だけ
+  replies.push({ ts: later(20), user: REPORTER, text: mention('実装中の質問') })
+  const outside = await f.poll()
+  assert.match(outside.stdout, /agent_work=0/, outside.stderr)
   assert.equal(f.talk(), null)
+  assert.ok(f.posts().some((p) => RELAYED.test(p.text)))
+  // Backlog に戻ったあとのメンションで新しい会話になる
   f.relabel(['Backlog'])
   await f.poll()
-  f.reply([
-    { ts: later(10), user: REPORTER, text: mention('相談です') },
-    { ts: later(20), user: REPORTER, text: mention('戻ったので続きを') },
-  ])
+  replies.push({ ts: later(30), user: REPORTER, text: mention('戻ったので続きを') })
   const again = await f.poll()
   assert.match(again.stdout, /agent_work=1/, again.stderr)
   assert.equal(f.talk()?.state, 'pending')
+  assert.equal(f.talk()?.latestTs, later(30))
+})
+
+test('SPK-P9 ステータスで ended にした行は、次の回までに範囲へ戻されても、次のメンションで pending になる', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await f.poll()
+  const replies = [{ ts: later(10), user: REPORTER, text: mention('相談です') }]
+  f.reply(replies)
+  await f.poll()
+  f.relabel(['In progress'])
+  await f.poll()
+  // エンジニアが Ready_Eng に戻し、そのあとメンションが来る（間に poll は無い）
+  f.relabel(['Ready_Eng'])
+  replies.push({ ts: later(20), user: REPORTER, text: mention('戻ったので続きを') })
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=1/, r.stderr)
+  assert.equal(f.talk()?.state, 'pending')
   assert.equal(f.talk()?.latestTs, later(20))
+  assert.ok(!f.posts().some((p) => RELAYED.test(p.text)))
 })
 
 test('SPK-P5 confirming のまま Backlog に戻れば waiting になる', async (t) => {
