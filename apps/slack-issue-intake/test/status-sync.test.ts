@@ -2,6 +2,7 @@ import { loadConfig, saveConfig } from '../lib/config.ts'
 import { getIssueStatus, openDb, setMeta } from '../lib/db.ts'
 import { META_STATUS_CURSOR, STATUS_MAX_ATTEMPTS } from '../lib/defaults.ts'
 import { homePaths } from '../lib/paths.ts'
+import { specCancelMarker, specReadyMarker } from '../lib/spec-markers.ts'
 import { NOW, templateText, textMessage, tsAt } from './fixtures/slack-messages.ts'
 import {
   fakeGh,
@@ -371,4 +372,57 @@ test('ST14 旧カーソルを既定リポジトリの from-slack に移して続
     at(5),
   )
   after.close()
+})
+
+// spec talk が Ready にするときに書くコメント（config.github.login = intake-bot が書き、最後の行が印）
+const specComment = (id: number, minute: number, marker: string): Comment =>
+  comment(id, `合意した仕様を足しました\n\n${marker}`, minute, 'NONE', 'intake-bot')
+const SPEC_THREAD = ['C0FORM0001', tsAt(5000)] as const
+
+test('ST-SP1 spec-ready の印の直後の Ready は通知しない。cancel の印は今までどおり通知する', async (t) => {
+  for (const [marker, notified] of [
+    [specReadyMarker(...SPEC_THREAD), 0],
+    [specCancelMarker(...SPEC_THREAD), 1],
+  ] as const) {
+    const f = await fixture(t)
+    f.setIssues([issue(42, ['Ready_Eng'], 1)])
+    await f.poll()
+    f.setIssues([issue(42, ['Ready'], 3, { comments: [specComment(10, 3, marker)] })])
+    const r = await f.poll()
+    assert.match(r.stdout, new RegExp(`notified=${notified}`), marker)
+    assert.equal(f.posts().length, notified, marker)
+    assert.equal(f.row(42)?.status, 'Ready', marker)
+    assert.equal(f.row(42)?.lastCommentId, 10, marker)
+  }
+})
+test('ST-SP2 印の無い Ready_Eng→Ready は今までどおり通知する。印があっても信じられる書き手でなければ通知する', async (t) => {
+  const f = await fixture(t, { issues: [42, 43] })
+  f.setIssues([issue(42, ['Ready_Eng'], 1), issue(43, ['Ready_Eng'], 1)])
+  await f.poll()
+  const marker = specReadyMarker(...SPEC_THREAD)
+  f.setIssues([
+    issue(42, ['Ready'], 3),
+    issue(43, ['Ready'], 4, { comments: [comment(10, `引用\n${marker}`, 3, 'NONE', 'stranger')] }),
+  ])
+  await f.poll()
+  assert.deepEqual(
+    f.posts().map((p) => p.text),
+    [
+      `ステータスが Ready_Eng から Ready に変わりました\n${REPO_URL}42`,
+      `ステータスが Ready_Eng から Ready に変わりました\n${REPO_URL}43`,
+    ],
+  )
+})
+test('ST-SP3 印のコメントが先でラベルが後なら、間に poll が挟まっても通知しない', async (t) => {
+  const f = await fixture(t)
+  f.setIssues([issue(42, ['Ready_Eng'], 1)])
+  await f.poll()
+  const comments = [specComment(10, 3, specReadyMarker(...SPEC_THREAD))]
+  f.setIssues([issue(42, ['Ready_Eng'], 3, { comments })])
+  await f.poll()
+  assert.deepEqual(f.posts(), [])
+  f.setIssues([issue(42, ['Ready'], 4, { comments })])
+  await f.poll()
+  assert.deepEqual(f.posts(), [])
+  assert.equal(f.row(42)?.status, 'Ready')
 })
