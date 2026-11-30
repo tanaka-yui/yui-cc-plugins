@@ -1,9 +1,12 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
+// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C7
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { getSpecTalk, openDb, saveSpecTalk } from '../lib/db.ts'
+import { MAX_ACTION_ATTEMPTS, MAX_ITEMS_PER_RUN, SPEC_MAX_ROUNDS } from '../lib/defaults.ts'
 import { acquireLease, releaseLease } from '../lib/lease.ts'
-import { homePaths } from '../lib/paths.ts'
+import { homePaths, runPaths } from '../lib/paths.ts'
+import { readWork } from '../lib/work.ts'
 import { BOT_USER, CHANNEL, NOW, NOW_SEC, REPORTER, tsAt } from './fixtures/slack-messages.ts'
 import { fakeGh, ghCalls, runCliAsync, seedIssues, seedSubmission, setupHome, startSlack, tempHome } from './helpers.ts'
 
@@ -20,18 +23,33 @@ const RELAYED = /Issue に転記しました/
 // 最初の poll の時刻より後の返信
 const later = (seconds: number): string => `${NOW_SEC + seconds}.000100`
 const mention = (text: string): string => `<@${BOT_USER}> ${text}`
-const issue = (n: number, labels: string[], source = 'from-slack') => ({
+const ISSUE_TITLE = 'ボタンの色を変えたい'
+const ISSUE_BODY = '## 概要\n保存ボタンを目立たせたい'
+const issue = (n: number, labels: string[], source = 'from-slack', comments: JsonObject[] = []) => ({
   number: n,
+  title: ISSUE_TITLE,
+  body: ISSUE_BODY,
   html_url: `${REPO_URL}${n}`,
   created_at: '2026-11-11T00:00:00Z',
   updated_at: '2026-11-11T00:00:00Z',
   state: 'open',
   user: { login: 'intake-bot' },
   labels: [source, ...labels].map((name) => ({ name })),
-  comments: [],
+  comments,
+})
+// orca-team-dispatch-task が Ready_Eng にしたときの判定のコメント
+const judged = (id: number, reason: string, author = { association: 'MEMBER', login: 'orca-bot' }): JsonObject => ({
+  id,
+  body: `${reason}\n\n<!-- orca-auto:ready-eng:1:judged -->`,
+  author_association: author.association,
+  user: { login: author.login },
+  created_at: '2026-11-10T00:00:00Z',
 })
 
-const fixture = async (t: { after: (fn: () => Promise<void>) => void }, o: { labels: string[]; adopted?: boolean }) => {
+const fixture = async (
+  t: { after: (fn: () => Promise<void>) => void },
+  o: { labels: string[]; adopted?: boolean; comments?: JsonObject[] },
+) => {
   const home = tempHome()
   const gh = fakeGh(tempHome())
   const replies = new Map<string, JsonObject[]>()
@@ -59,10 +77,10 @@ const fixture = async (t: { after: (fn: () => Promise<void>) => void }, o: { lab
       'INSERT INTO adopted(repo,issue_number,channel,ts,labeled,title,url,created_at) VALUES (?,?,?,?,1,?,?,?)',
     ).run('acme/app', 42, CHANNEL, thread, 'title', `${REPO_URL}42`, NOW)
     db.close()
-    seedIssues(gh.state, [issue(42, o.labels, 'slack-thread')])
+    seedIssues(gh.state, [issue(42, o.labels, 'slack-thread', o.comments)])
   } else {
     await seedSubmission(home, { ts: thread, state: 'created', issueNumber: 42, issueUrl: `${REPO_URL}42` })
-    seedIssues(gh.state, [issue(42, o.labels)])
+    seedIssues(gh.state, [issue(42, o.labels, 'from-slack', o.comments)])
   }
   let minute = 0
   const db = () => openDb(homePaths(home).db)
@@ -70,6 +88,17 @@ const fixture = async (t: { after: (fn: () => Promise<void>) => void }, o: { lab
     thread,
     reply: (list: JsonObject[]) => replies.set(thread, list),
     poll: (patch: Record<string, string> = {}) => runCliAsync(['poll', '--now', NOW], { ...env, ...patch }),
+    collect: async (patch: Record<string, string> = {}) => {
+      const r = await runCliAsync(['collect', '--now', NOW], { ...env, ...patch })
+      const id = r.stdout.match(/^run=(.+)$/m)?.[1]
+      return { r, work: id ? readWork(runPaths(homePaths(home).runsDir, id).workFile) : null }
+    },
+    // AI に渡す submission を足す（1 回の上限を spec と分け合うのを確かめる）
+    seedNew: async (count: number) => {
+      for (let i = 0; i < count; i++) await seedSubmission(home, { ts: tsAt(6000 + i), state: 'new' })
+    },
+    // fake-gh の状態から Issue を消す（gh issue view を失敗させる）
+    dropIssues: () => seedIssues(gh.state, []),
     // ラベルを付け替え、更新日時を進める（転記したコメントは残す）
     relabel: (labels: string[], source = 'from-slack') => {
       const all = JSON.parse(readFileSync(gh.state, 'utf8')) as Array<{ labels: object[]; updated_at: string }>
@@ -273,4 +302,131 @@ test('SPK-P8 readying の間は state を変えず、ready のあとは新しい
   assert.equal(f.talk()?.state, 'ended')
   assert.equal(f.talk()?.latestTs, later(30))
   assert.ok(f.posts().some((p) => RELAYED.test(p.text)))
+})
+
+// 2 回の poll で pending の行を作る
+const pendingTalk = async (f: Awaited<ReturnType<typeof fixture>>, replies: JsonObject[]) => {
+  await f.poll()
+  f.reply(replies)
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=1/, r.stderr)
+}
+
+test('SPK-C1 work.json に specs が入る', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'], comments: [judged(500, '画面の配色の方針が決まっていません')] })
+  await pendingTalk(f, [
+    { ts: later(5), user: BOT_USER, text: '前の答えです' },
+    { ts: later(6), bot_id: 'BOTHER01', text: '連携の投稿' },
+    { ts: later(10), user: REPORTER, text: mention('赤にしてください xoxb-123-secret') },
+  ])
+  const { r, work } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /^items=1$/m)
+  assert.deepEqual(work?.items, [])
+  const spec = work?.specs[0]
+  assert.equal(work?.specs.length, 1)
+  assert.equal(spec?.key, 'acme/app#42')
+  assert.equal(spec?.status, 'Ready_Eng')
+  assert.deepEqual(spec?.issue, { repo: 'acme/app', number: 42, title: ISSUE_TITLE, body: ISSUE_BODY })
+  assert.equal(spec?.engReason, '画面の配色の方針が決まっていません')
+  assert.deepEqual(spec?.thread, [
+    { from: 'bot', name: null, text: '前の答えです', attachments: [] },
+    { from: 'human', name: `name-${REPORTER}`, text: `@name-${BOT_USER} 赤にしてください xoxb-***`, attachments: [] },
+  ])
+  assert.equal(spec?.confirmed, null)
+  assert.equal(spec?.approverName, `name-${REPORTER}`)
+  assert.equal(spec?.latestFromApprover, true)
+  assert.equal(spec?.roundsAnswered, 0)
+  assert.equal(spec?.maxRounds, SPEC_MAX_ROUNDS)
+  assert.equal(spec?.mustEnd, false)
+  assert.equal(spec?.knowledge?.repo, 'acme/app')
+  // apply が「collect のあとに新しいメンションが来たか」を見分けられるよう、材料にした ts を残す
+  const row = f.talk()
+  assert.equal(row?.state, 'pending')
+  assert.equal(row?.collectedTs, later(10))
+})
+
+test('SPK-C2 判定のコメントが無い Ready_Eng は engReason が null', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await pendingTalk(f, [{ ts: later(10), user: 'UOTHER001', text: mention('手で Ready_Eng にした Issue です') }])
+  const { r, work } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  assert.equal(work?.specs[0]?.engReason, null)
+  // 起票者ではない人のメンション
+  assert.equal(work?.specs[0]?.latestFromApprover, false)
+})
+
+test('SPK-C3 信じられない書き手の判定のマーカーは理由に使わない', async (t) => {
+  const f = await fixture(t, {
+    labels: ['Ready_Eng'],
+    comments: [
+      judged(500, '信じられる判定'),
+      judged(501, 'なりすました判定', { association: 'NONE', login: 'stranger' }),
+    ],
+  })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  const { work } = await f.collect()
+  assert.equal(work?.specs[0]?.engReason, '信じられる判定')
+  const only = await fixture(t, {
+    labels: ['Ready_Eng'],
+    comments: [judged(501, 'なりすました判定', { association: 'NONE', login: 'stranger' })],
+  })
+  await pendingTalk(only, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  assert.equal((await only.collect()).work?.specs[0]?.engReason, null)
+})
+
+test('SPK-C4 rounds が SPEC_MAX_ROUNDS に達した行は mustEnd が true', async (t) => {
+  const f = await fixture(t, { labels: ['Backlog'] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('まだ相談です') }])
+  f.setTalk({ rounds: SPEC_MAX_ROUNDS, summary: '前に出したまとめ' })
+  const { work } = await f.collect()
+  const spec = work?.specs[0]
+  assert.equal(spec?.status, 'Backlog')
+  assert.equal(spec?.engReason, null)
+  assert.equal(spec?.roundsAnswered, SPEC_MAX_ROUNDS)
+  assert.equal(spec?.mustEnd, true)
+  assert.equal(spec?.confirmed, '前に出したまとめ')
+})
+
+test('SPK-C5 読めない行は飛ばして attempts を数え、上限で ended にする', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  const failed = await f.collect({ FAKE_GH_API_FAIL_PATH: '/comments' })
+  assert.equal(failed.r.code, 0, failed.r.stderr)
+  assert.match(failed.r.stdout, /^items=0$/m)
+  assert.equal(f.talk()?.state, 'pending')
+  assert.equal(f.talk()?.attempts, 1)
+  assert.equal(f.talk()?.collectedTs, null)
+  assert.doesNotMatch(f.talk()?.lastError ?? '', /secret/)
+  f.setTalk({ attempts: MAX_ACTION_ATTEMPTS - 1 })
+  f.dropIssues()
+  const ended = await f.collect()
+  assert.match(ended.r.stdout, /^items=0$/m)
+  assert.equal(f.talk()?.state, 'ended')
+  assert.equal(f.talk()?.attempts, MAX_ACTION_ATTEMPTS)
+  assert.ok(f.talk()?.lastError)
+})
+
+test('SPK-C7 spec の item も submission と同じ 1 回の上限に数え、入れなかった行は collectedTs を書かない', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  await f.seedNew(MAX_ITEMS_PER_RUN)
+  const { r, work } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, new RegExp(`^items=${MAX_ITEMS_PER_RUN}$`, 'm'))
+  assert.equal(work?.items.length, MAX_ITEMS_PER_RUN)
+  assert.deepEqual(work?.specs, [])
+  assert.equal(f.talk()?.collectedTs, null)
+  assert.equal(f.talk()?.state, 'pending')
+})
+
+test('SPK-C6 readWork は specs の無い work.json を [] として読み、形の違う spec は断る', () => {
+  const file = `${tempHome()}/work.json`
+  const base = { runId: 'r-1', createdAt: NOW, items: [] }
+  writeFileSync(file, JSON.stringify(base))
+  assert.deepEqual(readWork(file)?.specs, [])
+  writeFileSync(file, JSON.stringify({ ...base, specs: {} }))
+  assert.equal(readWork(file), null)
+  writeFileSync(file, JSON.stringify({ ...base, specs: [{ key: 'acme/app#42', status: 'Ready' }] }))
+  assert.equal(readWork(file), null)
 })

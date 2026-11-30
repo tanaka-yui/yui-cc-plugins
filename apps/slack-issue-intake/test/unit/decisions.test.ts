@@ -25,7 +25,12 @@ const item = (id: number, mustCreate: boolean): WorkItem => ({
   attachments: [],
   thread: [],
 })
-const work: WorkFile = { runId: 'r-1', createdAt: '2026-11-12T00:00:00.000Z', items: [item(1, false), item(2, true)] }
+const work: WorkFile = {
+  runId: 'r-1',
+  createdAt: '2026-11-12T00:00:00.000Z',
+  items: [item(1, false), item(2, true)],
+  specs: [],
+}
 const create = { id: 2, action: 'create', summary: '要約', details: '詳細', unresolved: [] }
 test('DE1 全件ちょうど1つの正しい決定を受け入れる', () =>
   assert.ok(
@@ -79,7 +84,10 @@ const question = (id: number, patch: Partial<WorkItem> = {}): WorkItem => ({
   ...patch,
 })
 const decide = (items: WorkItem[], decisions: Json[]) =>
-  validateDecisions({ runId: 'r-1', decisions }, { runId: 'r-1', createdAt: '2026-11-12T00:00:00.000Z', items })
+  validateDecisions(
+    { runId: 'r-1', decisions },
+    { runId: 'r-1', createdAt: '2026-11-12T00:00:00.000Z', items, specs: [] },
+  )
 test('DE5 質問の answer は索引にある根拠だけを受け、permalink を作る。ask や提案の種類違いは拒否', () => {
   const ok = decide([question(1)], [{ id: 1, action: 'answer', message: '回答', sources: ['docs/a b.md'] }])
   assert.ok(ok.ok)

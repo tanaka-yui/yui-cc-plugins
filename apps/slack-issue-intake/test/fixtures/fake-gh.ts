@@ -115,6 +115,11 @@ else if (cmd === 'label create') {
   issue.labels = labels
   issue.updated_at = new Date().toISOString()
   writeFileSync(state, JSON.stringify(all))
+} else if (cmd === 'issue view') {
+  // --json title,body だけを返す
+  const issue =
+    issues().find((i) => repoOf(i) === value('--repo').toLowerCase() && i.number === Number(args[2])) ?? fail()
+  output({ title: asString(issue.title) ?? '', body: asString(issue.body) ?? '' })
 } else if (cmd === 'issue comment') {
   // コメントを足して URL を出す。FAKE_GH_COMMENT=fail は失敗、lost は書いてから失敗を返す（応答が届かなかった）
   if (process.env.FAKE_GH_COMMENT === 'fail') fail()

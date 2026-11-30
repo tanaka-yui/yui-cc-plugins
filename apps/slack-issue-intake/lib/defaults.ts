@@ -424,6 +424,10 @@ export const SPEC_MAX_ROUNDS = 6
 export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
 export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
 export const SPEC_SECTION_HEADING = '## 確定した仕様'
+// collect が engReason にする、orca-team-dispatch-task が Ready_Eng にしたときのマーカーの event
+export const SPEC_ENG_REASON_EVENT = 'judged'
+// spec talk の添付を置く、run の files の下のディレクトリ名の接頭辞（submission の id のディレクトリと分ける）
+export const SPEC_FILES_DIR_PREFIX = 'spec-'
 export const SPEC_TEXT = {
   confirmFooter:
     '（この内容でよければ、このスレッドでボットにメンションして「OK」と返信してください。直したいところがあれば、同じようにメンションして教えてください）',

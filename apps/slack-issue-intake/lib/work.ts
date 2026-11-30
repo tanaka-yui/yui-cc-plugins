@@ -10,6 +10,7 @@ import {
   MAX_QUESTION_ROUNDS,
   MSG_ANSWER_PROPOSE,
   QUESTION_KIND_KEYS,
+  SPEC_STATUSES,
 } from './defaults.ts'
 import { stopError } from './drive.ts'
 import { readJson } from './fs.ts'
@@ -27,6 +28,7 @@ import type { DriveContext } from './drive.ts'
 import type { WorkKnowledge } from './knowledge.ts'
 import type { RunPaths } from './paths.ts'
 import type { SlackFailure } from './slack-api.ts'
+import type { SpecWorkItem } from './spec-work.ts'
 import type { Category, CategoryKey, Priority, QuestionKindKey, TranscriptEntry } from './types.ts'
 export type WorkThreadEntry = {
   from: 'bot' | 'human'
@@ -54,7 +56,8 @@ export type WorkItem = {
   attachments: WorkAttachment[]
   thread: WorkThreadEntry[]
 }
-export type WorkFile = { runId: string; createdAt: string; items: WorkItem[] }
+// specs は spec talk の材料（lib/spec-work.ts）。0.16 以前の work.json には無い
+export type WorkFile = { runId: string; createdAt: string; items: WorkItem[]; specs: SpecWorkItem[] }
 export type BuildResult = {
   work: WorkFile
   skipped: Array<{ id: number; reason: string }>
@@ -69,7 +72,7 @@ export const buildWork = async (
 ): Promise<BuildResult> => {
   const { rt, token } = ctx
   const result: BuildResult = {
-    work: { runId, createdAt: ctx.now().toISOString(), items: [] },
+    work: { runId, createdAt: ctx.now().toISOString(), items: [], specs: [] },
     skipped: [],
     failed: [],
     stop: null,
@@ -256,5 +259,26 @@ export const readWork = (file: string): WorkFile | null => {
     )
       return null
   }
-  return JSON.parse(JSON.stringify(raw)) as WorkFile
+  const specs = raw.specs === undefined ? [] : asArray(raw.specs)
+  if (!specs) return null
+  for (const value of specs) {
+    const spec = asObject(value)
+    const issue = asObject(spec?.issue)
+    if (
+      !spec ||
+      !issue ||
+      !asString(spec.key) ||
+      !SPEC_STATUSES.some((s) => s === spec.status) ||
+      !asString(issue.repo) ||
+      typeof issue.number !== 'number' ||
+      !Number.isSafeInteger(issue.number) ||
+      typeof issue.title !== 'string' ||
+      typeof issue.body !== 'string' ||
+      !asArray(spec.thread) ||
+      typeof spec.latestFromApprover !== 'boolean' ||
+      typeof spec.mustEnd !== 'boolean'
+    )
+      return null
+  }
+  return JSON.parse(JSON.stringify({ ...raw, specs })) as WorkFile
 }
