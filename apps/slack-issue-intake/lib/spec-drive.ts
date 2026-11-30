@@ -17,7 +17,7 @@ import {
 } from './defaults.ts'
 import { stopError } from './drive.ts'
 import { writeAtomic } from './fs.ts'
-import { issueMarker, lastLineIsMarker } from './issue-body.ts'
+import { issueMarker, lastLineIsMarker, neutralizeMentions } from './issue-body.ts'
 import { currentStatus } from './issue-status.ts'
 import { asArray, asObject, asString, get, parseJson } from './json.ts'
 import { renewLease } from './lease.ts'
@@ -74,7 +74,8 @@ export const withSpecSection = (body: string, section: string, marker: string): 
   return [kept, section, lines.slice(end).join('\n')].filter(Boolean).join('\n\n')
 }
 
-// 本文に足す節。合意した時刻は合意のメンションの ts から作る（やり直しても同じ文にする）
+// 本文に足す節。合意した時刻は合意のメンションの ts から作る（やり直しても同じ文にする）。summary は GitHub の
+// メンションで人に通知しないよう、ほかの Slack 由来の文と同じく neutralizeMentions を通す（見た目は変わらない）
 const sectionText = (row: SpecTalkRow, agreedTs: string, summary: string): string =>
   [
     SPEC_SECTION_HEADING,
@@ -83,7 +84,7 @@ const sectionText = (row: SpecTalkRow, agreedTs: string, summary: string): strin
       .replace('{at}', () => new Date(Math.floor(tsMicro(agreedTs) / 1000)).toISOString())
       .replace('{name}', () => headingName(row.agreedName ?? REPLY_TEXT.unknownName)),
     '',
-    summary,
+    neutralizeMentions(summary),
   ].join('\n')
 
 // spec の決定を 1 件進める。reply・confirm・end は投稿してから状態を保存する（投稿に失敗したら pending のまま）。
@@ -313,7 +314,18 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     if (!fresh.step || !fresh.agreedTs || fresh.summary === null) return failed(ctx, fresh, '合意の記録がありません')
     const r = await step(fresh, fresh.agreedTs, fresh.summary)
     const current = getSpecTalk(rt.db, fresh.repo, fresh.issueNumber) ?? fresh
-    if (!r.ok) return failed(ctx, current, r.error)
+    if (!r.ok) {
+      const e = maskSecrets(r.error)
+      // ready のコメントを書いたあと（label の段）で上限に達したら、ended にする前に打ち消しの印を 1 回だけ試す
+      if (!stopError(e) && current.attempts + 1 >= STATUS_MAX_ATTEMPTS && current.step === 'label') {
+        const cancelled = renewLease(rt.db, token, ctx.now(), ctx.ttlMs)
+          ? await commentOnce(current, specCancelMarker(current.channel, fresh.agreedTs), '')
+          : { ok: false as const, error: ERROR_LEASE_LOST }
+        if (!cancelled.ok)
+          return failed(ctx, current, `${e}（打ち消せなかったので、Ready の印のコメントが残っているかもしれません）`)
+      }
+      return failed(ctx, current, e)
+    }
     const at = ctx.now().toISOString()
     const next: SpecTalkRow = {
       ...current,

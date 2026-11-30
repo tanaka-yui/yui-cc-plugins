@@ -180,7 +180,8 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       continue
     }
     const now = ctx.now().toISOString()
-    const collected: SpecTalkRow = { ...row, collectedTs: row.latestTs, attempts: 0, lastError: null, updatedAt: now }
+    // attempts は戻さない（戻すのは投稿や遷移に成功したときだけ。戻すと投稿の失敗が上限に届かず、Claude を起こし続ける）
+    const collected: SpecTalkRow = { ...row, collectedTs: row.latestTs, lastError: null, updatedAt: now }
     if (!saveSpecTalk(rt.db, token, collected, now, row.state)) {
       result.stop = ERROR_LEASE_LOST
       break

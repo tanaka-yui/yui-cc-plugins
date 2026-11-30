@@ -1,7 +1,7 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
-// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A9
+// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A13
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { loadConfig, saveConfig } from '../lib/config.ts'
@@ -12,8 +12,10 @@ import {
   SPEC_MAX_ROUNDS,
   SPEC_SECTION_HEADING,
   SPEC_TEXT,
+  STATUS_MAX_ATTEMPTS,
+  ZERO_WIDTH_SPACE,
 } from '../lib/defaults.ts'
-import { issueMarker } from '../lib/issue-body.ts'
+import { issueMarker, neutralizeMentions } from '../lib/issue-body.ts'
 import { acquireLease, releaseLease } from '../lib/lease.ts'
 import { homePaths, runPaths } from '../lib/paths.ts'
 import { confirmPostText } from '../lib/spec-decisions.ts'
@@ -67,8 +69,10 @@ const fixture = async (
   const gh = fakeGh(tempHome())
   const replies = new Map<string, JsonObject[]>()
   let gone = false
+  let postError: string | null = null
   const server = await startSlack((r): SlackReply => {
-    if (r.method === 'chat.postMessage') return { json: { ok: true, ts: later(900) } }
+    if (r.method === 'chat.postMessage')
+      return { json: postError ? { ok: false, error: postError } : { ok: true, ts: later(900) } }
     if (r.method === 'conversations.replies') {
       if (gone) return { json: { ok: false, error: 'thread_not_found' } }
       const thread = r.params.ts ?? ''
@@ -110,6 +114,16 @@ const fixture = async (
     // スレッドの元の投稿を消す（conversations.replies が thread_not_found を返す）
     removeThread: () => {
       gone = true
+    },
+    // chat.postMessage を error で失敗させる（null で戻す）
+    failPosts: (error: string | null) => {
+      postError = error
+    },
+    // リースを通さずに最新のメンションを書き換える（collect と apply の間にメンションが記録された形を作る）
+    bumpLatest: (ts: string) => {
+      const d = db()
+      d.prepare('UPDATE spec_talks SET latest_ts=? WHERE repo=? AND issue_number=?').run(ts, 'acme/app', 42)
+      d.close()
     },
     poll: (patch: Record<string, string> = {}) => runCliAsync(['poll', '--now', NOW], { ...env, ...patch }),
     collect: async (patch: Record<string, string> = {}) => {
@@ -568,7 +582,7 @@ test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わ�
 
 const KEY = 'acme/app#42'
 const SUMMARY =
-  '## 変えること\n- 保存ボタンを赤にする\n\n## 確定した仕様\n- 見出しと同じ行が summary にあっても壊れない'
+  '## 変えること\n- 保存ボタンを赤にする（@octocat が確かめる）\n\n## 確定した仕様\n- 見出しと同じ行が summary にあっても壊れない'
 // 判定の理由がある Ready_Eng の Issue（本文の最後の行は intake の印）
 const specFixture = (t: Parameters<typeof fixture>[0], o: { groupId?: string } = {}) =>
   fixture(t, { labels: ['Ready_Eng'], comments: [judged(500, '配色の方針が決まっていません')], marked: true, ...o })
@@ -601,7 +615,7 @@ const section = (agreedSec: number, summary: string): string =>
       .replace('{at}', new Date((NOW_SEC + agreedSec) * 1000).toISOString())
       .replace('{name}', `name-${REPORTER}`),
     '',
-    summary,
+    neutralizeMentions(summary),
   ].join('\n')
 const lastLine = (text: string): string | undefined =>
   text
@@ -674,6 +688,9 @@ test('SPK-A3 ready で本文の節（見出し・合意した人・summary）、
   const now = f.issueNow()
   // 節は最後の行の印の手前に入り、印は最後の行のまま
   assert.equal(now.body, `${ISSUE_BODY}\n\n${section(20, SUMMARY)}\n\n${issueMarker(CHANNEL, f.thread)}`)
+  // summary の GitHub のメンションは通知しない形にする
+  assert.ok(now.body.includes(`@${ZERO_WIDTH_SPACE}octocat`))
+  assert.doesNotMatch(now.body, /@octocat/)
   const comment = now.comments.at(-1) ?? assert.fail('コメントがありません')
   assert.equal(
     comment,
@@ -703,7 +720,7 @@ test('SPK-A4 ready の本文に入るのは行の summary だけ', async (t) => 
   const r = await decide(f, runId, { action: 'ready', summary: '合意していない仕様', message: '余計な文' })
   assert.equal(r.code, 0, r.stderr)
   const body = f.issueNow().body
-  assert.ok(body.includes(SUMMARY))
+  assert.ok(body.includes(neutralizeMentions(SUMMARY)))
   assert.doesNotMatch(body, /合意していない仕様|余計な文/)
   assert.doesNotMatch(f.issueNow().comments.join('\n'), /合意していない仕様|余計な文/)
   assert.ok(!f.posts().some((p) => /合意していない仕様|余計な文/.test(p.text)))
@@ -815,4 +832,93 @@ test('SPK-A9 readying の間に来たメンションは、Ready にし終えた�
   assert.equal(row?.agreedTs, null)
   assert.equal(row?.step, null)
   assert.equal(row?.collectedTs, null)
+})
+
+test('SPK-A10 投稿の失敗は collect をまたいで数え、STATUS_MAX_ATTEMPTS で ended にする', async (t) => {
+  const f = await specFixture(t)
+  await f.poll()
+  let runId = await mentionAndCollect(f, [], later(10), '相談です')
+  f.failPosts('msg_too_long')
+  for (let i = 1; i <= STATUS_MAX_ATTEMPTS; i++) {
+    if (i > 1) {
+      const { r, work } = await f.collect()
+      assert.equal(r.code, 0, r.stderr)
+      runId = work?.runId ?? assert.fail('work.json がありません')
+    }
+    const r = await decide(f, runId, { action: 'reply', message: '答えます', sources: [] })
+    assert.equal(r.code, 1, r.stderr)
+    const state = i < STATUS_MAX_ATTEMPTS ? 'pending' : 'ended'
+    assert.match(r.stdout, new RegExp(`^pending key=acme/app#42 state=${state} error=msg_too_long$`, 'm'))
+    assert.equal(f.talk()?.attempts, i)
+  }
+  assert.equal(f.talk()?.state, 'ended')
+  assert.equal(f.talk()?.lastError, 'msg_too_long')
+  // ended の行では Claude を起こさない
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=0/, r.stderr)
+})
+
+test('SPK-A11 ラベルの段で上限に達したら、打ち消しの印を書いてから ended にする', async (t) => {
+  // label の段まで進んだ readying の行（ready のコメントは書いたあと）
+  const labelStep = async () => {
+    const f = await specFixture(t)
+    await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('OK') }])
+    f.setTalk({
+      state: 'readying',
+      step: 'label',
+      stepAt: NOW,
+      summary: SUMMARY,
+      agreedTs: later(10),
+      agreedName: 'name',
+      attempts: STATUS_MAX_ATTEMPTS - 1,
+    })
+    return f
+  }
+  const f = await labelStep()
+  const r = await f.poll({ FAKE_GH_EDIT: 'fail' })
+  assert.match(r.stderr, /spec key=acme\/app#42/)
+  const now = f.issueNow()
+  assert.deepEqual(now.labels, ['from-slack', 'Ready_Eng'])
+  assert.equal(lastLine(now.comments.at(-1) ?? ''), specCancelMarker(CHANNEL, later(10)))
+  assert.equal(f.talk()?.state, 'ended')
+  assert.equal(f.talk()?.attempts, STATUS_MAX_ATTEMPTS)
+  // 打ち消しも書けなければ、印が残りうることを lastError に残す
+  const g = await labelStep()
+  await g.poll({ FAKE_GH_EDIT: 'fail', FAKE_GH_COMMENT: 'fail' })
+  assert.ok(!g.issueNow().comments.some((c) => lastLine(c) === specCancelMarker(CHANNEL, later(10))))
+  assert.equal(g.talk()?.state, 'ended')
+  assert.match(g.talk()?.lastError ?? '', /Ready の印のコメントが残っているかもしれません/)
+  assert.doesNotMatch(g.talk()?.lastError ?? '', /xoxb-123-secret/)
+})
+
+test('SPK-A12 コメントの応答が届かなくても、次の poll で印を見つけて二重に書かない', async (t) => {
+  const f = await specFixture(t)
+  await f.poll()
+  const runId = await agree(f, [], 10, SUMMARY)
+  const lost = await decide(f, runId, { action: 'ready' }, { FAKE_GH_COMMENT: 'lost' })
+  assert.equal(lost.code, 1)
+  assert.match(lost.stdout, /^pending key=acme\/app#42 state=readying error=/m)
+  assert.equal(f.talk()?.step, 'comment')
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=0/, r.stderr)
+  const now = f.issueNow()
+  assert.equal(now.comments.filter((c) => lastLine(c) === specReadyMarker(CHANNEL, later(20))).length, 1)
+  assert.deepEqual(now.labels, ['from-slack', 'Ready'])
+  assert.equal(f.talk()?.state, 'ready')
+})
+
+test('SPK-A13 collect のあとに新しいメンションが記録されていたら、投稿せずに pending のまま残す', async (t) => {
+  const f = await specFixture(t)
+  await f.poll()
+  const runId = await mentionAndCollect(f, [], later(10), '相談です')
+  f.bumpLatest(later(20))
+  const before = f.posts().length
+  const r = await decide(f, runId, { action: 'reply', message: '答えます', sources: [] })
+  assert.equal(r.code, 1, r.stderr)
+  assert.match(r.stdout, /^pending key=acme\/app#42 state=pending error=collect のあとに新しいメンションが来た/m)
+  assert.equal(f.posts().length, before)
+  const row = f.talk()
+  assert.equal(row?.state, 'pending')
+  assert.equal(row?.rounds, 0)
+  assert.equal(row?.attempts, 0)
 })
