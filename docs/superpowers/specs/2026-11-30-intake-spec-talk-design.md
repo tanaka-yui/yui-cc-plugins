@@ -192,3 +192,22 @@ collect は `pending` の spec talk を、今の submission の item と同じ w
 - slack-issue-intake: 模擬 Slack / gh で、(1) Backlog の Issue へのメンションに答える、(2) Ready_Eng で confirm → 起票者の OK → 本文の節・コメント・ラベル・知らせ、(3) 起票者以外の OK を `validateDecisions` が断る、(4) confirm 後に Claude が書いた別の文が本文に入らない、(5) 上限で end、(6) 途中で In progress に動いたら ended、(7) 各段の途中で落ちても二重に書かない、(8) In progress 以降は転記だけ。`bash test/run-all.sh`。
 - orca-team-dispatch-task: (1) 印つきの Ready_Eng → Ready で `autoMerge` off なら In review、on なら merge できる、(2) `eng-returned` を記録しない、(3) 古い世代の印・信じられない書き手の印は数えない、(4) コメントを読めなければ拾い直さない。`make test`。
 - ルートの `pnpm check`（型・biome・doc-lang・shared contracts）。
+
+## 11. 実装で変えたこと・残したこと（2026-11-30、実装とレビューのあとに追記）
+
+上の節と実装が食い違うところは、実装と次の決定が正しい。
+
+- 6.6: 決定の鍵は `issue` ではなく `key`（`owner/repo#番号`）。decisions.json の `specs` 配列に書く。
+- 6.6: confirm の投稿（前置き・まとめ・締めの行・メンション）は Slack の 4000 字に収める。前置きとまとめを合わせた実効の上限は約 3881 字（procedure の SPEC_CONFIRM_MAX_CHARS）。往復の上限（SPEC_MAX_ROUNDS）は 6。
+- 6.4: 合意の判定は、記録した最新のメンション（`latestMention`）だけで行う。Claude に渡すスレッドは、そのメンションまでで切る。まとめの投稿より前の「OK」は合意として数えない（`confirmTs` を記録し、最新のメンションがそれより後であることを検査と apply の両方で確かめる）。collect のあとに Slack へ新しいメンションが来ていれば、apply はスレッドを読み直して ready を断る。
+- 6.4: summary と confirmTs は、最後のボットの動きが confirm の間だけ非 null（waiting に入る遷移と、reply・end の投稿の前に消す）。
+- 6.2 / 6.3: engReason は、その判定より大きい世代の orca の印が後にあれば使わない（人が手で Ready_Eng にした Issue は答えるだけ）。
+- 6.7: 投稿は先、状態の保存は後。投稿が届いたのに失敗が返ると、同じメンションに 2 回答えうる（受け入れた代償）。summary は本文に入れるとき neutralizeMentions を通す。ラベルは `--add-label Ready` → `--remove-label Ready_Eng` の 2 回に分けて付け替える。上限まで失敗したら、自分の付けた Ready を外してから打ち消す。外せなければ打ち消さない（orca の merge の関門を残す）。この場合は両方のラベルが残り、人が直す。その間、statusSync はその Issue の通知を止める。
+- 6.8: statusSync は spec-ready の印の直後の Ready_Eng → Ready を通知しない。
+- 7.1: orca は Ready を拾うとき（状態に無い Issue と、failed / stopped / eng / review / done からの拾い直し）にコメントを読む。印はそれより大きい世代の orca の印が後にあれば使用済み。読めなければその tick は拾わない。ページの上限に当たったときは merge の関門だけを効かせ、returnedFromEng は立てない。信じる書き手は OWNER / MEMBER / COLLABORATOR か intake の github.login なので、orca の gh アカウントもそのどれかである必要がある。
+
+残した点（実機で未確認、または受け入れた制限）
+
+- 失敗条件 5 は一部だけ満たす。届いたのに失敗が返った投稿による二重の答え、readying が打ち消しか上限で終わったときのその間のメンション、label の段の直後のメンションへの受け付けの返信が無いこと。
+- 2 回目の合意で、本文の最後の行が intake の印でないと、節の見出しから末尾までを置き換える（人が書き足した文と印の行も消える）。
+- 実際の Slack / GitHub / Orca では未確認: 新しい procedure に無人の Claude が従うこと、印だけのコメント、2 回に分けた付け替え、orca が印を読むこと。
