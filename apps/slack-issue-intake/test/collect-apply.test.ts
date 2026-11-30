@@ -180,6 +180,13 @@ test('CA9 procedureは値を埋めた許可コマンドと上限を表示', asyn
   assert.ok(r.stdout.includes(`${f.home}/knowledge`))
   assert.match(r.stdout, /"action": "answer"/)
   assert.match(r.stdout, /at most 3 answers/i)
+  // spec talk の決め方と上限（SPEC_MAX_ROUNDS・SLACK_TEXT_MAX・message と summary を合わせた目安）
+  assert.match(r.stdout, /### Spec talk items/)
+  assert.match(r.stdout, /"action": "confirm"/)
+  assert.match(r.stdout, /"key": "owner\/repo#42"/)
+  assert.match(r.stdout, /the limit\s+\(6\)/)
+  assert.match(r.stdout, /one Slack message of\s+4000 characters/)
+  assert.match(r.stdout, /within\s+3881 characters/)
 })
 test('CA10 同じrunを同時applyしても作成は1回', async (t) => {
   const f = await setup(t)

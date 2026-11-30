@@ -58,6 +58,11 @@ test('DO2 手順書のplaceholderをprocedureがすべて置き換えられる',
     'ANSWER_MAX_CHARS',
     'ANSWER_MAX_SOURCES',
     'MAX_TITLE_CHARS',
+    'SPEC_MAX_ROUNDS',
+    'SPEC_MESSAGE_MAX_CHARS',
+    'SPEC_SUMMARY_MAX_CHARS',
+    'SLACK_TEXT_MAX',
+    'SPEC_CONFIRM_MAX_CHARS',
   ])
   for (const m of procedure.matchAll(/{{([A-Z_]+)}}/g)) assert.ok(allowed.has(m[1] ?? ''))
 })
@@ -81,7 +86,7 @@ test('DO5 README は 9 つのステータスラベル名と usergroups:read と�
   assert.ok(readme.includes('### 0.3 からの更新'))
 })
 
-test('DO6 README は複数リポジトリ・更新手順・report を含み、版は 0.16.0', () => {
+test('DO6 README は複数リポジトリ・更新手順・report を含み、版は 0.17.0', () => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
   for (const text of ['slack-thread', '0.4 からの更新', 'report --source', '--hide-form'])
     assert.ok(readme.includes(text), text)
@@ -89,8 +94,8 @@ test('DO6 README は複数リポジトリ・更新手順・report を含み、�
   const market = JSON.parse(readFileSync(join(root, '../../.claude-plugin/marketplace.json'), 'utf8')) as {
     plugins: { name: string; version: string }[]
   }
-  assert.equal(plugin.version, '0.16.0')
-  assert.equal(market.plugins.find((p) => p.name === 'slack-issue-intake')?.version, '0.16.0')
+  assert.equal(plugin.version, '0.17.0')
+  assert.equal(market.plugins.find((p) => p.name === 'slack-issue-intake')?.version, '0.17.0')
   for (const text of [
     '### 0.7.0 以前からの更新',
     'make knowledge <名前>',
@@ -100,6 +105,23 @@ test('DO6 README は複数リポジトリ・更新手順・report を含み、�
     '`base:<ブランチ>`',
   ])
     assert.ok(readme.includes(text), text)
+})
+
+test('DO7 README・SKILL・guide-ja は spec talk の使い方と同時の更新を書く', () => {
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  for (const text of [
+    '### Slack で仕様を詰める（spec talk）',
+    '### 0.16 からの更新（spec talk）',
+    'orca-team-dispatch-task 3.28.0',
+    'slack-issue-intake:spec-ready',
+  ])
+    assert.ok(readme.includes(text), text)
+  const skill = readFileSync(join(root, 'skills/slack-issue-intake/SKILL.md'), 'utf8')
+  const guide = readFileSync(join(root, 'skills/slack-issue-intake/references/guide-ja.md'), 'utf8')
+  for (const text of ['spec talk', '`Ready_Eng`', 'orca-team-dispatch-task 3.28.0']) {
+    assert.ok(skill.includes(text), `SKILL: ${text}`)
+    assert.ok(guide.includes(text), `guide-ja: ${text}`)
+  }
 })
 
 test('MW6 make takes the name as the second word, keeps NAME= and ignores NAME from the environment', () => {
