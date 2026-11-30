@@ -14,10 +14,29 @@ import { asArray, asObject, asString } from './json.ts'
 import { sourceLink } from './knowledge.ts'
 
 import type { Json, JsonObject } from './json.ts'
+import type { WorkKnowledge } from './knowledge.ts'
 import type { StoredDecision } from './types.ts'
 import type { WorkFile, WorkItem } from './work.ts'
 export type Decision = { id: number } & StoredDecision
 export type DecisionsFile = { runId: string; decisions: Decision[] }
+// 回答の根拠（sources）を検査し、permalink を作る。索引（knowledge.files）にあるものだけ許す。
+// prefix はエラーの頭（id=1 や key=owner/repo#1）。質問フォームの answer と spec talk の reply が使う
+export const checkSources = (
+  prefix: string,
+  value: Json | undefined,
+  knowledge: WorkKnowledge | null,
+  errors: string[],
+): { paths: string[]; links: string[] } => {
+  const sources = value === undefined ? [] : asArray(value)
+  const known = knowledge?.files ?? []
+  if (!sources || sources.length > ANSWER_MAX_SOURCES)
+    errors.push(`${prefix} sources は${ANSWER_MAX_SOURCES}件以内の配列にしてください`)
+  const paths = (sources ?? []).map((v) => asString(v) ?? '')
+  for (const path of paths) if (!known.includes(path)) errors.push(`${prefix} sources の ${path} は索引にありません`)
+  const repo = knowledge?.repo ?? ''
+  const commit = knowledge?.commit ?? ''
+  return { paths, links: paths.map((path) => sourceLink(repo, commit, path)) }
+}
 export const validateDecisions = (
   raw: Json | null,
   work: WorkFile,
@@ -57,26 +76,12 @@ export const validateDecisions = (
     if (item.mustClose && o.action !== 'close') errors.push(`id=${id} は close が必要です`)
     if (o.action === 'answer') {
       const message = text(id, o.message, 'message', ANSWER_MAX_CHARS)
-      const sources = o.sources === undefined ? [] : asArray(o.sources)
-      const known = item.knowledge?.files ?? []
-      if (!sources || sources.length > ANSWER_MAX_SOURCES)
-        errors.push(`id=${id} sources は${ANSWER_MAX_SOURCES}件以内の配列にしてください`)
-      const paths = (sources ?? []).map((v) => asString(v) ?? '')
-      for (const path of paths) if (!known.includes(path)) errors.push(`id=${id} sources の ${path} は索引にありません`)
+      const { paths, links } = checkSources(`id=${id}`, o.sources, item.knowledge, errors)
       if (o.proposeIssue !== undefined && typeof o.proposeIssue !== 'boolean')
         errors.push(`id=${id} proposeIssue は true か false にしてください`)
       const proposeIssue = o.proposeIssue === true
       if (proposeIssue && !unsure) errors.push(`id=${id} proposeIssue は質問の種類が unsure のときだけ使えます`)
-      const repo = item.knowledge?.repo ?? ''
-      const commit = item.knowledge?.commit ?? ''
-      decisions.push({
-        id,
-        action: 'answer',
-        message,
-        sources: paths,
-        links: paths.map((path) => sourceLink(repo, commit, path)),
-        proposeIssue,
-      })
+      decisions.push({ id, action: 'answer', message, sources: paths, links, proposeIssue })
     } else if (o.action === 'close')
       decisions.push({ id, action: 'close', message: text(id, o.message, 'message', ANSWER_MAX_CHARS) })
     else if (o.action === 'create') {

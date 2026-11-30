@@ -239,7 +239,7 @@ test('SPK-P9 ステータスで ended にした行は、次の回までに範囲
   assert.ok(!f.posts().some((p) => RELAYED.test(p.text)))
 })
 
-test('SPK-P5 confirming のまま Backlog に戻れば waiting になる', async (t) => {
+test('SPK-P5 confirming のまま Backlog に戻れば waiting になり、まとめを消す', async (t) => {
   const f = await fixture(t, { labels: ['Ready_Eng'] })
   await f.poll()
   f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
@@ -250,8 +250,34 @@ test('SPK-P5 confirming のまま Backlog に戻れば waiting になる', async
   assert.match(r.stdout, /agent_work=0/, r.stderr)
   const row = f.talk()
   assert.equal(row?.state, 'waiting')
-  assert.equal(row?.summary, 'まとめ')
+  // summary は最後の投稿が confirm の間だけ持つ（ready の検査がこれで confirming のあとかを見分ける）
+  assert.equal(row?.summary, null)
   assert.equal(row?.rounds, 2)
+})
+
+test('SPK-P10 confirming から Backlog を経て Ready_Eng に戻ったあとの合意のメンションには ready を使えない', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'], comments: [judged(500, '方針が決まっていません')] })
+  await f.poll()
+  f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  await f.poll()
+  f.setTalk({ state: 'confirming', summary: 'まとめ', rounds: 2 })
+  f.relabel(['Backlog'])
+  await f.poll()
+  f.relabel(['Ready_Eng'])
+  f.reply([
+    { ts: later(10), user: REPORTER, text: mention('相談です') },
+    { ts: later(20), user: REPORTER, text: mention('OK') },
+  ])
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=1/, r.stderr)
+  assert.equal(f.talk()?.state, 'pending')
+  assert.equal(f.talk()?.summary, null)
+  const { work } = await f.collect()
+  assert.equal(work?.specs[0]?.latestFromApprover, true)
+  const runId = work?.runId ?? assert.fail('work.json がありません')
+  const applied = await f.apply(runId, { runId, decisions: [], specs: [{ key: 'acme/app#42', action: 'ready' }] })
+  assert.equal(applied.code, 3)
+  assert.match(applied.stderr, /key=acme\/app#42 ready/)
 })
 
 test('SPK-P6 起票者が分からない Issue（adopted）では、最初にメンションした人が approverId になる', async (t) => {
@@ -493,11 +519,20 @@ test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わ�
   assert.equal(r.code, 0, r.stderr)
   const runId = work?.runId ?? assert.fail('work.json がありません')
   const posted = f.posts().length
-  // まとめを出していない行への ready と、runId の誤り
-  const bad = await f.apply(runId, { runId: 'other', decisions: [], specs: [{ key: 'acme/app#42', action: 'ready' }] })
+  // まとめを出していない行への ready と、runId の誤り。Claude が書いた文字列（key）は伏せ字にして出す
+  const bad = await f.apply(runId, {
+    runId: 'other',
+    decisions: [],
+    specs: [
+      { key: 'acme/app#42', action: 'ready' },
+      { key: 'xoxb-123-secret', action: 'end', message: '締め' },
+    ],
+  })
   assert.equal(bad.code, 3)
   assert.match(bad.stderr, /runId が一致しません/)
   assert.match(bad.stderr, /key=acme\/app#42 ready/)
+  assert.match(bad.stderr, /key=xoxb-\*\*\* は今回の対象にありません/)
+  assert.doesNotMatch(bad.stderr, /xoxb-123-secret/)
   assert.equal(f.posts().length, posted)
   assert.equal(f.talk()?.state, 'pending')
 })

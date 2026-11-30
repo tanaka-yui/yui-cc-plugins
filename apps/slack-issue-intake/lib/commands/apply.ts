@@ -55,7 +55,7 @@ export const run = async (argv: string[]): Promise<void> => {
     })
     if (!validated.ok || !specs.ok) {
       for (const error of [...(validated.ok ? [] : validated.errors), ...(specs.ok ? [] : specs.errors)])
-        console.error(error)
+        console.error(maskSecrets(error))
       process.exitCode = 3
       return
     }

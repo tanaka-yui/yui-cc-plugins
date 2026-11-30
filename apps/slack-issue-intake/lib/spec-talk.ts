@@ -89,7 +89,9 @@ export const settleSpecTalks = (ctx: DriveContext): SettleReport => {
         ? 'waiting'
         : null
     if (!state) continue
-    if (!saveSpecTalk(rt.db, token, { ...row, state, updatedAt: now }, now, row.state)) {
+    // waiting に入るときは summary を消す（summary は最後の投稿が confirm の間だけ持つ。ready の検査がこれを頼る）
+    const next: SpecTalkRow = { ...row, state, updatedAt: now, ...(state === 'waiting' ? { summary: null } : {}) }
+    if (!saveSpecTalk(rt.db, token, next, now, row.state)) {
       report.errors.push(ERROR_LEASE_LOST)
       return report
     }

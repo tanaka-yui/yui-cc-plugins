@@ -1,5 +1,5 @@
+import { checkSources } from './decisions.ts'
 import {
-  ANSWER_MAX_SOURCES,
   SLACK_TEXT_MAX,
   SPEC_MENTION_RESERVE_CHARS,
   SPEC_MESSAGE_MAX_CHARS,
@@ -8,7 +8,6 @@ import {
   STATUS_READY_ENG,
 } from './defaults.ts'
 import { asArray, asObject, asString } from './json.ts'
-import { sourceLink } from './knowledge.ts'
 import { maskSecrets } from './secrets.ts'
 import { escapeMrkdwn } from './slack-text.ts'
 
@@ -49,6 +48,8 @@ export const validateSpecDecisions = (
   }
   // confirm と ready は、orca が足りないと判定した Ready_Eng の Issue だけ（空の判定の理由は無いとみなす）
   const judged = (item: SpecWorkItem): boolean => item.status === STATUS_READY_ENG && Boolean(item.engReason?.trim())
+  // 設計書 6.4 の「直前の状態が confirming」を、pending の行の summary で見分ける。summary は最後の投稿が confirm の
+  // 間だけ null でない（reply・end と waiting への移り・Ready のあとの新しい会話で消す）
   const readyProblem = (key: string, item: SpecWorkItem): string | null => {
     const row = current(key)
     if (!judged(item)) return 'ready は判定の理由がある Ready_Eng の Issue だけに使えます'
@@ -61,22 +62,8 @@ export const validateSpecDecisions = (
     if (item.mustEnd && o.action !== 'end' && o.action !== 'ready') errors.push(`key=${key} は end が必要です`)
     if (o.action === 'reply') {
       const message = text(key, o.message, 'message', SPEC_MESSAGE_MAX_CHARS)
-      const sources = o.sources === undefined ? [] : asArray(o.sources)
-      const known = item.knowledge?.files ?? []
-      if (!sources || sources.length > ANSWER_MAX_SOURCES)
-        errors.push(`key=${key} sources は${ANSWER_MAX_SOURCES}件以内の配列にしてください`)
-      const paths = (sources ?? []).map((v) => asString(v) ?? '')
-      for (const path of paths)
-        if (!known.includes(path)) errors.push(`key=${key} sources の ${path} は索引にありません`)
-      const repo = item.knowledge?.repo ?? ''
-      const commit = item.knowledge?.commit ?? ''
-      decisions.push({
-        key,
-        action: 'reply',
-        message,
-        sources: paths,
-        links: paths.map((path) => sourceLink(repo, commit, path)),
-      })
+      const { paths, links } = checkSources(`key=${key}`, o.sources, item.knowledge, errors)
+      decisions.push({ key, action: 'reply', message, sources: paths, links })
     } else if (o.action === 'confirm') {
       if (!judged(item)) errors.push(`key=${key} confirm は判定の理由がある Ready_Eng の Issue だけに使えます`)
       const message = text(key, o.message, 'message', SPEC_MESSAGE_MAX_CHARS)
