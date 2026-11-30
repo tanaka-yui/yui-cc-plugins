@@ -1,7 +1,7 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
-// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A18
+// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A19
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { loadConfig, saveConfig } from '../lib/config.ts'
@@ -945,6 +945,7 @@ test('SPK-A13 collect のあとに新しいメンションが記録されてい�
   const f = await specFixture(t)
   await f.poll()
   const runId = await mentionAndCollect(f, [], later(10), '相談です')
+  // リースが切れて、その間に poll が記録した形（ふだんはリースで poll が止まる。その通り道は SPK-A19）
   f.bumpLatest(later(20))
   const before = f.posts().length
   const r = await decide(f, runId, { action: 'reply', message: '答えます', sources: [] })
@@ -1064,4 +1065,30 @@ test('SPK-A18 まとめの投稿より前に書かれた「OK」では ready を
   const ok = await decide(f, agreed, { action: 'ready' })
   assert.equal(ok.code, 0, ok.stderr)
   assert.equal(f.talk()?.state, 'ready')
+})
+
+test('SPK-A19 collect のあとに Slack へ来たメンションがあれば ready を断って pending のまま残し、次の poll で記録する', async (t) => {
+  const f = await specFixture(t)
+  await f.poll()
+  const replies: JsonObject[] = []
+  const runId = await agree(f, replies, 10, SUMMARY)
+  // Claude の作業中に起票者がもう一点書く。リースは collect から apply まで続くので、poll はまだ記録できない
+  replies.push({ ts: later(30), user: REPORTER, text: mention('やっぱり Z も') })
+  const busy = await f.poll()
+  assert.match(busy.stdout, /result=busy/, busy.stderr)
+  assert.equal(f.talk()?.latestTs, later(20))
+  const r = await decide(f, runId, { action: 'ready' })
+  assert.equal(r.code, 1, r.stderr)
+  assert.match(r.stdout, /^pending key=acme\/app#42 state=pending error=collect のあとに新しいメンションが来た/m)
+  assert.equal(editCalls(f).length, 0)
+  assert.ok(!f.issueNow().comments.some((c) => c.includes('spec-ready')))
+  const row = f.talk()
+  assert.equal(row?.state, 'pending')
+  assert.equal(row?.summary, SUMMARY)
+  assert.equal(row?.attempts, 0)
+  // 次の poll がメンションを記録し、Claude を起こす（「Z も」を読んでから決め直す）
+  const p = await f.poll()
+  assert.match(p.stdout, /agent_work=1/, p.stderr)
+  assert.equal(f.talk()?.latestTs, later(30))
+  assert.equal(f.talk()?.state, 'pending')
 })

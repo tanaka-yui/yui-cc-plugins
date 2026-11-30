@@ -22,6 +22,7 @@ import { fetchReplies, postThread, userInfoName } from './slack-api.ts'
 import { formatTs, messagePermalink, messageText } from './slack-text.ts'
 import { noteSpecMention } from './spec-talk.ts'
 
+import type { Config } from './config.ts'
 import type { ReplyRelayRow, TrackedIssue } from './db.ts'
 import type { DriveContext } from './drive.ts'
 import type { JsonObject } from './json.ts'
@@ -36,6 +37,16 @@ export const headingName = (text: string): string =>
     .slice(0, REPLY_NAME_MAX_CHARS)
     .replace(/[\\`*_[\]()<>#!|~]/g, '\\$&')
 export const replyMarker = (channel: string, ts: string): string => `<!-- ${REPLY_MARKER_PREFIX}:${channel}:${ts} -->`
+// 人がボットにメンションした返信か（ボット・連携の投稿と、メンションの無い相づちは転記しない）。
+// チャンネルにも送った返信（thread_broadcast）も人の返信。ほかのワークスペースの人（Slack コネクトなど）の返信は
+// 転記しない（Issue を起票できるのと同じ、このワークスペースのチャンネルのメンバーだけ）。
+// spec talk の apply も、collect のあとに来たメンションをこれで見分ける
+export const isBotRequest = (slack: Config['slack'], m: JsonObject): boolean =>
+  asString(m.user) !== null &&
+  [asString(m.team), asString(m.user_team)].every((team) => team === null || team === slack.teamId) &&
+  m.bot_id === undefined &&
+  (asString(m.subtype) === null || LEARN_HUMAN_SUBTYPES.includes(asString(m.subtype) ?? '')) &&
+  new RegExp(`<@${slack.botUserId}(?:\\|[^>]+)?>`).test(asString(m.text) ?? '')
 
 // poll の毎回（取り込みと通知のあと）、開いている Issue のスレッドで、人がボットにメンションした返信を Issue のコメントへ
 // 転記する。転記だけでは Claude を起こさない（spec talk の対象なら noteSpecMention が pending にする）。
@@ -67,15 +78,6 @@ export const relayReplies = async (ctx: DriveContext): Promise<RelayReport> => {
   }
   const bot = rt.config.slack.botUserId
   const botMention = new RegExp(`<@${bot}(?:\\|[^>]+)?>`, 'g')
-  // 人がボットにメンションした返信か（ボット・連携の投稿と、メンションの無い相づちは転記しない）。
-  // チャンネルにも送った返信（thread_broadcast）も人の返信。ほかのワークスペースの人（Slack コネクトなど）の返信は
-  // 転記しない（Issue を起票できるのと同じ、このワークスペースのチャンネルのメンバーだけ）
-  const request = (m: JsonObject): boolean =>
-    asString(m.user) !== null &&
-    [asString(m.team), asString(m.user_team)].every((team) => team === null || team === rt.config.slack.teamId) &&
-    m.bot_id === undefined &&
-    (asString(m.subtype) === null || LEARN_HUMAN_SUBTYPES.includes(asString(m.subtype) ?? '')) &&
-    (asString(m.text) ?? '').match(botMention) !== null
 
   const name = async (id: string): Promise<string | null> => {
     const cached = cachedUserName(rt.db, id, now())
@@ -232,7 +234,7 @@ export const relayReplies = async (ctx: DriveContext): Promise<RelayReport> => {
     }
     let current = row
     for (const m of r.messages) {
-      if (!request(m)) {
+      if (!isBotRequest(rt.config.slack, m)) {
         current = { ...current, afterTs: String(m.ts) }
         continue
       }

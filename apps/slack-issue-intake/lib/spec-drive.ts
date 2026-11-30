@@ -21,9 +21,9 @@ import { issueMarker, lastLineIsMarker, neutralizeMentions } from './issue-body.
 import { currentStatus } from './issue-status.ts'
 import { asArray, asObject, asString, get, parseJson } from './json.ts'
 import { renewLease } from './lease.ts'
-import { headingName } from './reply-relay.ts'
+import { headingName, isBotRequest } from './reply-relay.ts'
 import { maskSecrets } from './secrets.ts'
-import { postThread } from './slack-api.ts'
+import { fetchReplies, postThread } from './slack-api.ts'
 import { compareTs, escapeMrkdwn, messagePermalink, tsMicro } from './slack-text.ts'
 import { confirmPostText } from './spec-decisions.ts'
 import { specCancelMarker, specReadyMarker } from './spec-markers.ts'
@@ -101,8 +101,8 @@ export const applySpecDecision = async (
   const row = getSpecTalk(rt.db, item.issue.repo, item.issue.number)
   if (row?.state !== 'pending') return { result: 'pending', error: ERROR_STATE_CHANGED }
   // collect のあとに来たメンションは、次の回に Claude が読んでから答える
-  if (row.collectedTs !== row.latestTs)
-    return { result: 'pending', error: 'collect のあとに新しいメンションが来たので、次の回に答えます' }
+  const mentionedAfter = 'collect のあとに新しいメンションが来たので、次の回に答えます'
+  if (row.collectedTs !== row.latestTs) return { result: 'pending', error: mentionedAfter }
   if (d.action === 'ready') {
     // 合意のメンションは、まとめの投稿より後に合意できる人が書いたものだけ（まとめを見る前の「OK」は数えない）
     if (
@@ -112,6 +112,12 @@ export const applySpecDecision = async (
       row.latestUser !== row.approverId
     )
       return { result: 'pending', error: 'ready の条件を満たさなくなりました' }
+    // collect から apply まではリースを持ち続けるので、poll はこの間のメンションを記録できない。Slack を読み直し、
+    // collect のあとに人がボットにメンションしていれば Ready にせず、次の poll に記録させてから決め直す（設計書 6.4）
+    const replies = await fetchReplies(rt.slack, row.channel, row.threadTs, row.collectedTs, ctx.deadline)
+    if (!replies.ok) return failed(ctx, row, replies.error)
+    if (replies.messages.some((m) => isBotRequest(rt.config.slack, m)))
+      return { result: 'pending', error: mentionedAfter }
     const at = now()
     const readying: SpecTalkRow = {
       ...row,
