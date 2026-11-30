@@ -166,8 +166,9 @@ export const relayReplies = async (ctx: DriveContext): Promise<RelayReport> => {
       error(r.stderr || REPLY_TEXT.commentFailed)
       if (stopError(r.stderr)) return 'stop'
       const attempts = pending.attempts + 1
-      // 決まった回数で諦めて次の返信へ進む（同じ返信で止まり続けない）
-      if (attempts >= STATUS_MAX_ATTEMPTS) return save(done) ? done : 'stop'
+      // 決まった回数で諦めて次の返信へ進む（同じ返信で止まり続けない）。転記できなくても spec talk には記録し、
+      // メンションを答えずに読み飛ばさない
+      if (attempts >= STATUS_MAX_ATTEMPTS) return note() !== 'stop' && save(done) ? done : 'stop'
       return save({ ...pending, attempts }) ? 'later' : 'stop'
     }
     const spec = note()

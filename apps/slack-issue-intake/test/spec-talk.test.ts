@@ -1,4 +1,4 @@
-// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
+// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P11
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C11
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
 // apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A20
@@ -336,6 +336,24 @@ test('SPK-P10 confirming から Backlog を経て Ready_Eng に戻ったあと�
   const applied = await f.apply(runId, { runId, decisions: [], specs: [{ key: 'acme/app#42', action: 'ready' }] })
   assert.equal(applied.code, 3)
   assert.match(applied.stderr, /key=acme\/app#42 ready/)
+})
+
+test('SPK-P11 転記を上限まで失敗して諦めたメンションも、spec talk として記録して答える', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await f.poll()
+  f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  for (let i = 1; i < STATUS_MAX_ATTEMPTS; i++) {
+    const r = await f.poll({ FAKE_GH_COMMENT: 'fail' })
+    assert.match(r.stdout, /agent_work=0/, r.stderr)
+    assert.equal(f.talk(), null)
+  }
+  // 最後の回に転記を諦めて読み取り位置を進める。そのメンションを読み飛ばさない
+  const r = await f.poll({ FAKE_GH_COMMENT: 'fail' })
+  assert.match(r.stdout, /agent_work=1/, r.stderr)
+  assert.match(r.stdout, /relayed=0/)
+  assert.equal(f.commentCalls().length, STATUS_MAX_ATTEMPTS)
+  assert.equal(f.talk()?.state, 'pending')
+  assert.equal(f.talk()?.latestTs, later(10))
 })
 
 test('SPK-P6 起票者が分からない Issue（adopted）では、最初にメンションした人が approverId になる', async (t) => {
