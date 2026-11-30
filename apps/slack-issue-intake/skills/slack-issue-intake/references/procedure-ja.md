@@ -29,7 +29,7 @@ specs の各件は spec talk です。ステータスが Backlog か Ready_Eng �
 - key: Issue を `owner/repo#番号` の形で示します。決定にそのまま写します。
 - status: Backlog か Ready_Eng。
 - issue: repo、number、title、body（今の Issue の本文）。
-- engReason: Ready_Eng の item では、orca-team-dispatch-task の最新の判定のコメントの本文です。なぜ Ready_Eng にしたか（足りない情報など）が書いてあります。無ければ null です（人が手で Ready_Eng にした場合など）。
+- engReason: Ready_Eng の item では、orca-team-dispatch-task の最新の判定のコメントの本文です。なぜ Ready_Eng にしたか（足りない情報など）が書いてあります。無いとき、またはその判定のあとに orca が Issue を拾い直したとき（orca が作業したあとで、人が手で Ready_Eng にした場合など）は null です。
 - thread: スレッドのうち、記録した最新のメンションまでの投稿を古い順に並べたもの。形は投稿の item の thread と同じです（from、name、text、attachments）。
 - latestMention: 記録した最新のメンションの name と text（ボットへのメンションは除いてあります）。答える相手はこれで、合意かどうかもこれだけで判断します。
 - confirmed: 最後の confirm で出したまとめ。この会話の最後のボットの動きが confirm でなければ null です。latestMention がそのまとめの投稿より前に書かれたときも null です（書いた人はまだまとめを見ていないので、そのメンションはまとめへの合意ではありません）。論点がそろっていれば、confirm でまとめを出し直します。

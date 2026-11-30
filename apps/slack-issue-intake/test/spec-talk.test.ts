@@ -1,5 +1,5 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
-// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
+// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C11
 // apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
 // apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A20
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
@@ -479,6 +479,54 @@ test('SPK-C3 信じられない書き手の判定のマーカーは理由に使�
   })
   await pendingTalk(only, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
   assert.equal((await only.collect()).work?.specs[0]?.engReason, null)
+})
+
+// orca-team-dispatch-task のマーカー付きのコメント（marker は世代と事象を含む最後の行）
+const orcaComment = (
+  id: number,
+  text: string,
+  marker: string,
+  author = { association: 'MEMBER', login: 'orca-bot' },
+): JsonObject => ({
+  id,
+  body: `${text}\n\n<!-- orca-auto:${marker} -->`,
+  author_association: author.association,
+  user: { login: author.login },
+  created_at: '2026-11-10T00:00:00Z',
+})
+
+test('SPK-C11 判定のあとに orca がより新しい世代の印を書いていれば、その判定は engReason に使わない', async (t) => {
+  const reason = async (comments: JsonObject[]): Promise<string | null | undefined> => {
+    const f = await fixture(t, { labels: ['Ready_Eng'], comments })
+    await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+    return (await f.collect()).work?.specs[0]?.engReason
+  }
+  // gen1 で Ready_Eng → 人が戻して gen2 が走った → そのあとエンジニアが手で Ready_Eng にした。答えるだけにする
+  assert.equal(
+    await reason([
+      judged(500, '方針が決まっていません'),
+      orcaComment(501, '実装を始めました', 'in-progress:2:started'),
+    ]),
+    null,
+  )
+  // 信じられない書き手の新しい世代の印と、同じ世代の印では消えない
+  assert.equal(
+    await reason([
+      judged(500, '方針が決まっていません'),
+      orcaComment(501, '実装を始めました', 'in-progress:1:started'),
+      orcaComment(502, 'なりすまし', 'in-progress:2:started', { association: 'NONE', login: 'stranger' }),
+    ]),
+    '方針が決まっていません',
+  )
+  // 新しい世代の判定があれば、その理由を使う
+  assert.equal(
+    await reason([
+      judged(500, '古い理由'),
+      orcaComment(501, '実装を始めました', 'in-progress:2:started'),
+      orcaComment(502, '新しい理由', 'ready-eng:2:judged'),
+    ]),
+    '新しい理由',
+  )
 })
 
 test('SPK-C4 rounds が SPEC_MAX_ROUNDS に達した行は mustEnd が true', async (t) => {

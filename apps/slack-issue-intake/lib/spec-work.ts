@@ -84,10 +84,13 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
   }
   const { name, mentions } = slackNames(ctx)
   const botMention = new RegExp(`<@${rt.config.slack.botUserId}(?:\\|[^>]+)?>`, 'g')
-  // 信じられる書き手の、最後の行が ready-eng の判定のマーカーである最新のコメント
+  // 信じられる書き手の、最後の行が ready-eng の判定のマーカーである最新のコメント。そのあとに信じられる書き手の、
+  // 判定より新しい世代の orca のマーカーがあれば、orca が拾い直したあと（人が手で Ready_Eng にしたなど）なので使わない
+  // （orca-team-dispatch-task の intakeReturnedFrom と同じ規則）
   const engReason = async (row: SpecTalkRow): Promise<{ ok: true; reason: string | null } | Failure> => {
     const slug = statusSlug(STATUS_READY_ENG)
     let reason: string | null = null
+    let generation = 0
     for (let page = 1; ; page++) {
       const r = await rt.gh(
         ['api', `repos/${row.repo}/issues/${row.issueNumber}/comments?per_page=${ISSUE_SCAN_PER_PAGE}&page=${page}`],
@@ -103,10 +106,14 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
           authorAssociation: asString(get(c, 'author_association')) ?? '',
           login: asString(get(c, 'user', 'login')) ?? '',
         }
-        if (marker?.slug !== slug || marker.event !== SPEC_ENG_REASON_EVENT) continue
-        if (!isTrusted(author, rt.config.github.login)) continue
+        if (!marker || !isTrusted(author, rt.config.github.login)) continue
+        if (marker.slug !== slug || marker.event !== SPEC_ENG_REASON_EVENT) {
+          if (marker.generation > generation) reason = null
+          continue
+        }
         // 最後の行はマーカーなので除く
         reason = maskSecrets(body.trimEnd().split(/\r?\n/).slice(0, -1).join('\n').trim())
+        generation = marker.generation
       }
       if (items.length < ISSUE_SCAN_PER_PAGE) return { ok: true, reason }
     }

@@ -61,8 +61,9 @@ Each entry in `specs` is a spec talk: a person mentioned the bot in the Slack th
 - `status`: `Backlog` or `Ready_Eng`
 - `issue`: `repo`, `number`, `title`, and `body` (the current issue body)
 - `engReason`: for a `Ready_Eng` item, the text of the latest judgment comment by orca-team-dispatch-task, which says
-  why the issue was moved to `Ready_Eng` (for example what information is missing). `null` when there is none (for
-  example a person moved the issue to `Ready_Eng`).
+  why the issue was moved to `Ready_Eng` (for example what information is missing). `null` when there is none, or
+  when orca picked the issue up again after that judgment (for example a person moved the issue to `Ready_Eng` by
+  hand after orca worked on it).
 - `thread`: the posts of the thread up to the latest recorded mention, oldest first, in the same form as `thread` of a
   submission (`from`, `name`, `text`, `attachments`)
 - `latestMention`: `name` and `text` of the latest recorded mention, with the mention of the bot removed. This is the
