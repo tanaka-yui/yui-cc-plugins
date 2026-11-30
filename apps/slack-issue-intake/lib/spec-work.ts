@@ -1,7 +1,8 @@
 import { downloadFiles, resolveFiles } from './attachments.ts'
-import { cachedUserName, getIssueStatus, issueKey, listSpecTalks, saveSpecTalk, saveUserName } from './db.ts'
+import { getIssueStatus, issueKey, listSpecTalks, saveSpecTalk } from './db.ts'
 import {
   ERROR_LEASE_LOST,
+  ERROR_THREAD_NOT_FOUND,
   ISSUE_SCAN_PER_PAGE,
   MAX_ACTION_ATTEMPTS,
   SPEC_ENG_REASON_EVENT,
@@ -15,8 +16,9 @@ import { isTrusted, parseMarker, statusSlug } from './issue-status.ts'
 import { asArray, asObject, asString, get, parseJson } from './json.ts'
 import { workKnowledge } from './knowledge.ts'
 import { maskSecrets } from './secrets.ts'
-import { fetchReplies, userInfoName } from './slack-api.ts'
-import { messageText } from './slack-text.ts'
+import { fetchReplies } from './slack-api.ts'
+import { compareTs, messageText } from './slack-text.ts'
+import { slackNames } from './work.ts'
 
 import { join } from 'node:path'
 
@@ -36,7 +38,10 @@ export type SpecWorkItem = {
   issue: { repo: string; number: number; title: string; body: string }
   // Ready_Eng のとき、orca-team-dispatch-task の判定のコメント（マーカーの行を除く）。無ければ null
   engReason: string | null
+  // スレッドのうち、記録した最新のメンション（latestTs）までの投稿
   thread: WorkThreadEntry[]
+  // 記録した最新のメンション（ボットへのメンションを除く）。合意かどうかはこれだけで判断する
+  latestMention: { name: string | null; text: string }
   // 前に出したまとめ（行の summary）
   confirmed: string | null
   approverName: string | null
@@ -54,6 +59,7 @@ type Material = {
   body: string
   engReason: string | null
   approverName: string | null
+  latestMention: SpecWorkItem['latestMention']
   thread: Array<{ from: WorkThreadEntry['from']; name: string | null; text: string; files: FileRef[] }>
 }
 
@@ -76,24 +82,8 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
     if (!saveSpecTalk(rt.db, token, next, now, row.state)) result.stop = ERROR_LEASE_LOST
     else if (stopError(error)) result.stop = error
   }
-  const name = async (id: string | null): Promise<{ ok: true; name: string | null } | SlackFailure> => {
-    if (!id) return { ok: true, name: null }
-    const cached = cachedUserName(rt.db, id, ctx.now().toISOString())
-    if (cached) return { ok: true, name: cached }
-    const fetched = await userInfoName(rt.slack, id, ctx.deadline)
-    if (fetched.ok && fetched.name) saveUserName(rt.db, id, fetched.name, ctx.now().toISOString())
-    return fetched
-  }
-  const mentions = async (text: string): Promise<{ ok: true; text: string } | SlackFailure> => {
-    let output = text
-    for (const match of text.matchAll(/<@(U[A-Z0-9]+)(?:\|[^>]+)?>/g)) {
-      const id = match[1] ?? ''
-      const found = await name(id)
-      if (!found.ok) return found
-      output = output.replaceAll(match[0], `@${found.name ?? id}`)
-    }
-    return { ok: true, text: maskSecrets(output) }
-  }
+  const { name, mentions } = slackNames(ctx)
+  const botMention = new RegExp(`<@${rt.config.slack.botUserId}(?:\\|[^>]+)?>`, 'g')
   // 信じられる書き手の、最後の行が ready-eng の判定のマーカーである最新のコメント
   const engReason = async (row: SpecTalkRow): Promise<{ ok: true; reason: string | null } | Failure> => {
     const slug = statusSlug(STATUS_READY_ENG)
@@ -134,8 +124,16 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
     if (!reason.ok) return reason
     const replies = await fetchReplies(rt.slack, row.channel, row.threadTs, null, ctx.deadline)
     if (!replies.ok) return replies
+    // poll が記録したメンションより新しい投稿は渡さない（合意の判定が記録していない返信に引きずられないように）
+    const messages = replies.messages.filter((m) => compareTs(String(m.ts), row.latestTs) <= 0)
+    const latest = messages.find((m) => String(m.ts) === row.latestTs)
+    if (!latest) return failure('記録したメンションがスレッドにありません')
+    const latestAuthor = await name(asString(latest.user))
+    if (!latestAuthor.ok) return latestAuthor
+    const latestText = await mentions(messageText(latest).text.replace(botMention, '').trim())
+    if (!latestText.ok) return latestText
     const thread: Material['thread'] = []
-    for (const m of replies.messages) {
+    for (const m of messages) {
       const userId = asString(m.user)
       const own = m.bot_id === rt.config.slack.botId || userId === rt.config.slack.botUserId
       if (!own && (m.bot_id || !userId)) continue
@@ -155,6 +153,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       body: maskSecrets(asString(issue?.body) ?? ''),
       engReason: reason.reason,
       approverName: approver.name,
+      latestMention: { name: latestAuthor.name, text: latestText.text },
       thread,
     }
   }
@@ -165,6 +164,16 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
     // 範囲の外へ出た行は、次の poll の settleSpecTalks が ended にする
     if (!status) continue
     const material = await gather(row, status)
+    // スレッドが消えた行は読み直しても戻らないので、すぐ終える（buildWork・返信の転記と同じ）
+    if (!material.ok && material.error === ERROR_THREAD_NOT_FOUND) {
+      const now = ctx.now().toISOString()
+      const ended: SpecTalkRow = { ...row, state: 'ended', lastError: ERROR_THREAD_NOT_FOUND, updatedAt: now }
+      if (!saveSpecTalk(rt.db, token, ended, now, row.state)) {
+        result.stop = ERROR_LEASE_LOST
+        break
+      }
+      continue
+    }
     if (!material.ok) {
       skip(row, material.error)
       if (result.stop) break
@@ -191,6 +200,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       issue: { repo: row.repo, number: row.issueNumber, title: material.title, body: material.body },
       engReason: material.engReason,
       thread,
+      latestMention: material.latestMention,
       confirmed: row.summary,
       approverName: material.approverName,
       latestFromApprover: row.latestUser === row.approverId,

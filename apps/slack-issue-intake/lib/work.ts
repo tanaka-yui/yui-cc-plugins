@@ -64,6 +64,35 @@ export type BuildResult = {
   failed: number[]
   stop: string | null
 }
+export type SlackNames = {
+  // Slack の名前（キャッシュ → users.info）。見えない人は name が null
+  name: (id: string | null) => Promise<{ ok: true; name: string | null } | SlackFailure>
+  // 本文のメンションを @名前 にし、秘密を伏せる
+  mentions: (text: string) => Promise<{ ok: true; text: string } | SlackFailure>
+}
+// buildWork と buildSpecWork（lib/spec-work.ts）が共有する、名前の引き方とメンションの置き換え
+export const slackNames = (ctx: DriveContext): SlackNames => {
+  const { rt } = ctx
+  const name = async (id: string | null): Promise<{ ok: true; name: string | null } | SlackFailure> => {
+    if (!id) return { ok: true, name: null }
+    const cached = cachedUserName(rt.db, id, ctx.now().toISOString())
+    if (cached) return { ok: true, name: cached }
+    const fetched = await userInfoName(rt.slack, id, ctx.deadline)
+    if (fetched.ok && fetched.name) saveUserName(rt.db, id, fetched.name, ctx.now().toISOString())
+    return fetched
+  }
+  const mentions = async (text: string): Promise<{ ok: true; text: string } | SlackFailure> => {
+    let output = text
+    for (const match of text.matchAll(/<@(U[A-Z0-9]+)(?:\|[^>]+)?>/g)) {
+      const id = match[1] ?? ''
+      const found = await name(id)
+      if (!found.ok) return found
+      output = output.replaceAll(match[0], `@${found.name ?? id}`)
+    }
+    return { ok: true, text: maskSecrets(output) }
+  }
+  return { name, mentions }
+}
 export const buildWork = async (
   ctx: DriveContext,
   candidates: Submission[],
@@ -101,24 +130,7 @@ export const buildWork = async (
     else result.skipped.push({ id: submission.id, reason: maskSecrets(error) })
     if (stopError(error)) result.stop = error
   }
-  const name = async (id: string | null): Promise<{ ok: true; name: string | null } | SlackFailure> => {
-    if (!id) return { ok: true, name: null }
-    const cached = cachedUserName(rt.db, id, ctx.now().toISOString())
-    if (cached) return { ok: true, name: cached }
-    const fetched = await userInfoName(rt.slack, id, ctx.deadline)
-    if (fetched.ok && fetched.name) saveUserName(rt.db, id, fetched.name, ctx.now().toISOString())
-    return fetched
-  }
-  const mentions = async (text: string): Promise<{ ok: true; text: string } | SlackFailure> => {
-    let output = text
-    for (const match of text.matchAll(/<@(U[A-Z0-9]+)(?:\|[^>]+)?>/g)) {
-      const id = match[1] ?? ''
-      const found = await name(id)
-      if (!found.ok) return found
-      output = output.replaceAll(match[0], `@${found.name ?? id}`)
-    }
-    return { ok: true, text: maskSecrets(output) }
-  }
+  const { name, mentions } = slackNames(ctx)
   candidateLoop: for (const s of candidates) {
     if (result.work.items.length >= MAX_ITEMS_PER_RUN) break
     const replies = await fetchReplies(rt.slack, s.channel, s.ts, null, ctx.deadline)
@@ -264,9 +276,13 @@ export const readWork = (file: string): WorkFile | null => {
   for (const value of specs) {
     const spec = asObject(value)
     const issue = asObject(spec?.issue)
+    const latest = asObject(spec?.latestMention)
     if (
       !spec ||
       !issue ||
+      !latest ||
+      typeof latest.text !== 'string' ||
+      (latest.name !== null && typeof latest.name !== 'string') ||
       !asString(spec.key) ||
       !SPEC_STATUSES.some((s) => s === spec.status) ||
       !asString(issue.repo) ||

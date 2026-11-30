@@ -1,5 +1,5 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P9
-// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C7
+// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C10
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { getSpecTalk, openDb, saveSpecTalk } from '../lib/db.ts'
@@ -53,9 +53,11 @@ const fixture = async (
   const home = tempHome()
   const gh = fakeGh(tempHome())
   const replies = new Map<string, JsonObject[]>()
+  let gone = false
   const server = await startSlack((r): SlackReply => {
     if (r.method === 'chat.postMessage') return { json: { ok: true, ts: later(900) } }
     if (r.method === 'conversations.replies') {
+      if (gone) return { json: { ok: false, error: 'thread_not_found' } }
       const thread = r.params.ts ?? ''
       return {
         json: { ok: true, messages: [{ ts: thread, user: BOT_USER, text: '親' }, ...(replies.get(thread) ?? [])] },
@@ -87,6 +89,10 @@ const fixture = async (
   return {
     thread,
     reply: (list: JsonObject[]) => replies.set(thread, list),
+    // スレッドの元の投稿を消す（conversations.replies が thread_not_found を返す）
+    removeThread: () => {
+      gone = true
+    },
     poll: (patch: Record<string, string> = {}) => runCliAsync(['poll', '--now', NOW], { ...env, ...patch }),
     collect: async (patch: Record<string, string> = {}) => {
       const r = await runCliAsync(['collect', '--now', NOW], { ...env, ...patch })
@@ -333,6 +339,7 @@ test('SPK-C1 work.json に specs が入る', async (t) => {
     { from: 'bot', name: null, text: '前の答えです', attachments: [] },
     { from: 'human', name: `name-${REPORTER}`, text: `@name-${BOT_USER} 赤にしてください xoxb-***`, attachments: [] },
   ])
+  assert.deepEqual(spec?.latestMention, { name: `name-${REPORTER}`, text: '赤にしてください xoxb-***' })
   assert.equal(spec?.confirmed, null)
   assert.equal(spec?.approverName, `name-${REPORTER}`)
   assert.equal(spec?.latestFromApprover, true)
@@ -429,4 +436,47 @@ test('SPK-C6 readWork は specs の無い work.json を [] として読み、形
   assert.equal(readWork(file), null)
   writeFileSync(file, JSON.stringify({ ...base, specs: [{ key: 'acme/app#42', status: 'Ready' }] }))
   assert.equal(readWork(file), null)
+})
+
+test('SPK-C8 記録したメンションより新しい返信は渡さず、latestMention は記録したメンション', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  const replies = [{ ts: later(10), user: REPORTER, text: mention('この内容で進めてください') }]
+  await pendingTalk(f, replies)
+  // poll が記録する前に、合意できない人の「OK」が来る
+  replies.push({ ts: later(20), user: 'UOTHER001', text: mention('OK') })
+  f.reply(replies)
+  const { r, work } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  const spec = work?.specs[0]
+  assert.deepEqual(
+    spec?.thread.map((e) => e.text),
+    [`@name-${BOT_USER} この内容で進めてください`],
+  )
+  assert.deepEqual(spec?.latestMention, { name: `name-${REPORTER}`, text: 'この内容で進めてください' })
+  assert.equal(spec?.latestFromApprover, true)
+  assert.equal(f.talk()?.collectedTs, later(10))
+})
+
+test('SPK-C9 スレッドが消えた行はすぐ ended にする', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  f.removeThread()
+  const { r } = await f.collect()
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /^items=0$/m)
+  assert.equal(f.talk()?.state, 'ended')
+  assert.equal(f.talk()?.lastError, 'thread_not_found')
+  assert.equal(f.talk()?.attempts, 0)
+})
+
+test('SPK-C10 記録したメンションがスレッドに無い行は飛ばして attempts を数える', async (t) => {
+  const f = await fixture(t, { labels: ['Ready_Eng'] })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  // 記録したメンションが消された
+  f.reply([])
+  const { r } = await f.collect()
+  assert.match(r.stdout, /^items=0$/m)
+  assert.equal(f.talk()?.state, 'pending')
+  assert.equal(f.talk()?.attempts, 1)
+  assert.equal(f.talk()?.collectedTs, null)
 })
