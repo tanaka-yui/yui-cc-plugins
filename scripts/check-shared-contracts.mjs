@@ -54,6 +54,18 @@ const [p, q] = [intakeLabels.INTAKE_NAME_PATTERN, intakeHomes.INTAKE_NAME_PATTER
 if (!(p instanceof RegExp && q instanceof RegExp && p.source === q.source && p.flags === q.flags))
   problems.push('INTAKE_NAME_PATTERN が違います（slack-issue-intake と orca-team-dispatch-task）')
 
+// spec talk の印（intake が書き、orca が読む）。fixture の写しと、接頭辞の定数を照合する
+const specFixture = 'test/fixtures/intake-spec-ready.json'
+if (!readFileSync(join(intake, specFixture)).equals(readFileSync(join(dispatch, specFixture))))
+  problems.push(`${specFixture} の 2 つの写しが違います（slack-issue-intake と orca-team-dispatch-task）`)
+const intakeSpec = await import(join(dispatch, 'lib/intake-spec.ts'))
+for (const [intakeKey, orcaKey] of [
+  ['SPEC_MARKER_PREFIX', 'INTAKE_SPEC_MARKER_PREFIX'],
+  ['SPEC_CANCEL_MARKER_PREFIX', 'INTAKE_SPEC_CANCEL_MARKER_PREFIX'],
+])
+  if (intakeLabels[intakeKey] !== intakeSpec[orcaKey])
+    problems.push(`${intakeKey} と ${orcaKey} が違います（slack-issue-intake と orca-team-dispatch-task）`)
+
 const intakePaths = await import(join(intake, 'lib/paths.ts'))
 const tmp = mkdtempSync(join(tmpdir(), 'intake-contract-'))
 try {
