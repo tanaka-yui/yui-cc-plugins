@@ -34,7 +34,7 @@ import { join } from 'node:path'
 
 import type { ReadyStep, SpecTalkRow } from './db.ts'
 import type { DriveContext } from './drive.ts'
-import type { Json } from './json.ts'
+import type { JsonObject } from './json.ts'
 import type { SpecDecision } from './spec-decisions.ts'
 import type { SpecWorkItem } from './spec-work.ts'
 
@@ -132,6 +132,12 @@ export const applySpecDecision = async (
       : d.action === 'confirm'
         ? `<@${row.latestUser}> ${confirmPostText(d.message, d.summary)}`
         : `${escapeMrkdwn(d.message)}\n\n${mentionPrefix(rt.config)}${SPEC_TEXT.ended}`
+  // 投稿の前に前のまとめを消す。届いたのに失敗が返った・保存の前に落ちたときに、人が見ていない古いまとめで
+  // ready を通さない（confirm のまとめは投稿に成功してから保存する）
+  if (row.summary !== null) {
+    const at = now()
+    if (!saveSpecTalk(rt.db, token, { ...row, summary: null, updatedAt: at }, at, 'pending')) return changed(ctx)
+  }
   const posted = await postThread(rt.slack, row.channel, row.threadTs, text, ctx.deadline)
   const current = getSpecTalk(rt.db, row.repo, row.issueNumber) ?? row
   if (!posted.ok) return failed(ctx, current, posted.error)
@@ -208,18 +214,44 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     const r = await gh(['issue', 'comment', ...issueArgs(row), '--body', text ? `${text}\n\n${marker}` : marker])
     return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || REPLY_TEXT.commentFailed }
   }
-  const view = async (row: SpecTalkRow, field: string): Promise<{ ok: true; value: Json } | StepFailure> => {
-    const r = await gh(['issue', 'view', ...issueArgs(row), '--json', field])
+  const view = async (row: SpecTalkRow, fields: string): Promise<{ ok: true; value: JsonObject } | StepFailure> => {
+    const r = await gh(['issue', 'view', ...issueArgs(row), '--json', fields])
     if (r.code !== 0) return { ok: false, error: r.stderr || 'Issue を読めません' }
     const o = asObject(parseJson(r.stdout))
-    const value = o?.[field]
-    return value === undefined ? { ok: false, error: 'Issue の応答が不正です' } : { ok: true, value }
+    return o ? { ok: true, value: o } : { ok: false, error: 'Issue の応答が不正です' }
+  }
+  // 今のステータスラベル（currentStatus）、Ready が付いているか、閉じているか
+  const labelState = async (
+    row: SpecTalkRow,
+  ): Promise<{ ok: true; status: string | null; hasReady: boolean; closed: boolean } | StepFailure> => {
+    const read = await view(row, 'labels,state')
+    if (!read.ok) return read
+    const labels = asArray(read.value.labels)
+    const state = asString(read.value.state)
+    if (!labels || state === null) return { ok: false, error: 'Issue の応答が不正です' }
+    const names = labels.map((l) => asString(get(l, 'name')) ?? '')
+    return {
+      ok: true,
+      status: currentStatus(names),
+      hasReady: names.some((n) => n.toLowerCase() === STATUS_READY.toLowerCase()),
+      closed: state.toUpperCase() === 'CLOSED',
+    }
+  }
+  const editLabel = async (row: SpecTalkRow, flag: string, label: string): Promise<{ ok: true } | StepFailure> => {
+    if (!renewLease(rt.db, token, ctx.now(), ctx.ttlMs)) return { ok: false, error: ERROR_LEASE_LOST }
+    const r = await gh(['issue', 'edit', ...issueArgs(row), flag, label])
+    return r.code === 0 ? { ok: true } : { ok: false, error: r.stderr || 'Issue のラベルを変えられません' }
+  }
+  // 2 のコメントを打ち消す印を書いて終える
+  const cancel = async (row: SpecTalkRow, agreedTs: string): Promise<StepResult> => {
+    const r = await commentOnce(row, specCancelMarker(row.channel, agreedTs), '')
+    return r.ok ? { ok: true, patch: { state: 'ended', step: null } } : r
   }
   const step = async (row: SpecTalkRow, agreedTs: string, summary: string): Promise<StepResult> => {
     if (row.step === 'body') {
       const read = await view(row, 'body')
       if (!read.ok) return read
-      const body = asString(read.value)
+      const body = asString(read.value.body)
       if (body === null) return { ok: false, error: 'Issue の応答が不正です' }
       const target = withSpecSection(body, sectionText(row, agreedTs, summary), issueMarker(row.channel, row.threadTs))
       // 前の回に書けていた（応答が届かなかった）なら書き直さない
@@ -253,30 +285,21 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
       return r.ok ? { ok: true, patch: {} } : r
     }
     if (row.step === 'label') {
-      const read = await view(row, 'labels')
+      const read = await labelState(row)
       if (!read.ok) return read
-      const labels = asArray(read.value)
-      if (!labels) return { ok: false, error: 'Issue の応答が不正です' }
-      const status = currentStatus(labels.map((l) => asString(get(l, 'name')) ?? ''))
-      if (status === STATUS_READY) return { ok: true, patch: {} }
-      if (status === STATUS_READY_ENG) {
-        if (!renewLease(rt.db, token, ctx.now(), ctx.ttlMs)) return { ok: false, error: ERROR_LEASE_LOST }
-        const r = await gh([
-          'issue',
-          'edit',
-          ...issueArgs(row),
-          '--remove-label',
-          STATUS_READY_ENG,
-          '--add-label',
-          STATUS_READY,
-        ])
-        return r.code === 0
-          ? { ok: true, patch: {} }
-          : { ok: false, error: r.stderr || 'Issue のラベルを変えられません' }
+      // 閉じた Issue のラベルは変えない
+      if (read.closed) return cancel(row, agreedTs)
+      if (read.status === STATUS_READY) return { ok: true, patch: {} }
+      // 人が先にほかのステータスにした。付け替えない
+      if (read.status !== STATUS_READY_ENG) return cancel(row, agreedTs)
+      // Ready を足してから Ready_Eng を外す。途中で止まっても Ready_Eng（と Ready）が残り、次の回にここから続ける
+      // （両方あれば currentStatus は Ready_Eng を返す）
+      if (!read.hasReady) {
+        const added = await editLabel(row, '--add-label', STATUS_READY)
+        if (!added.ok) return added
       }
-      // 人が先にほかのステータスにした。付け替えず、2 のコメントを打ち消す印を書いて終える
-      const r = await commentOnce(row, specCancelMarker(row.channel, agreedTs), '')
-      return r.ok ? { ok: true, patch: { state: 'ended', step: null } } : r
+      const removed = await editLabel(row, '--remove-label', STATUS_READY_ENG)
+      return removed.ok ? { ok: true, patch: {} } : removed
     }
     // スレッドへの知らせ。届かなくても Ready にする（返信の転記と同じく、知らせはやり直さない）
     const posted = await postThread(
@@ -312,19 +335,22 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     const fresh = getSpecTalk(rt.db, row.repo, row.issueNumber)
     if (fresh?.state !== 'readying' || fresh.step !== row.step) return { result: 'pending', error: ERROR_STATE_CHANGED }
     if (!fresh.step || !fresh.agreedTs || fresh.summary === null) return failed(ctx, fresh, '合意の記録がありません')
-    const r = await step(fresh, fresh.agreedTs, fresh.summary)
+    let r = await step(fresh, fresh.agreedTs, fresh.summary)
     const current = getSpecTalk(rt.db, fresh.repo, fresh.issueNumber) ?? fresh
     if (!r.ok) {
       const e = maskSecrets(r.error)
-      // ready のコメントを書いたあと（label の段）で上限に達したら、ended にする前に打ち消しの印を 1 回だけ試す
+      // ready のコメントを書いたあと（label の段）で上限に達したら、ended にする前にラベルを読み直す。
+      // 付け替えが効いていた（応答だけが失敗した）なら段を終えたとみなし、そうでなければ打ち消しの印を 1 回だけ試す
       if (!stopError(e) && current.attempts + 1 >= STATUS_MAX_ATTEMPTS && current.step === 'label') {
-        const cancelled = renewLease(rt.db, token, ctx.now(), ctx.ttlMs)
-          ? await commentOnce(current, specCancelMarker(current.channel, fresh.agreedTs), '')
-          : { ok: false as const, error: ERROR_LEASE_LOST }
-        if (!cancelled.ok)
-          return failed(ctx, current, `${e}（打ち消せなかったので、Ready の印のコメントが残っているかもしれません）`)
-      }
-      return failed(ctx, current, e)
+        const left = `${e}（打ち消せなかったので、Ready の印のコメントが残っているかもしれません）`
+        const read = renewLease(rt.db, token, ctx.now(), ctx.ttlMs) ? await labelState(current) : null
+        if (!read?.ok) return failed(ctx, current, left)
+        if (read.closed || read.status !== STATUS_READY) {
+          const cancelled = await cancel(current, fresh.agreedTs)
+          return failed(ctx, current, cancelled.ok ? e : left)
+        }
+        r = { ok: true, patch: {} }
+      } else return failed(ctx, current, e)
     }
     const at = ctx.now().toISOString()
     const next: SpecTalkRow = {

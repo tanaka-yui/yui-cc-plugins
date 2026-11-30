@@ -122,10 +122,15 @@ else if (cmd === 'label create') {
   writeFileSync(state, JSON.stringify(all))
   if (process.env.FAKE_GH_EDIT === 'lost') fail()
 } else if (cmd === 'issue view') {
-  // --json の title,body,labels を返す（ほかの欄は無い）
+  // --json の title,body,labels,state を返す（ほかの欄は無い。state は gh と同じく大文字）
   const issue =
     issues().find((i) => repoOf(i) === value('--repo').toLowerCase() && i.number === Number(args[2])) ?? fail()
-  output({ title: asString(issue.title) ?? '', body: asString(issue.body) ?? '', labels: asArray(issue.labels) ?? [] })
+  output({
+    title: asString(issue.title) ?? '',
+    body: asString(issue.body) ?? '',
+    labels: asArray(issue.labels) ?? [],
+    state: (asString(issue.state) ?? 'open').toUpperCase(),
+  })
 } else if (cmd === 'issue comment') {
   // コメントを足して URL を出す。FAKE_GH_COMMENT=fail は失敗、lost は書いてから失敗を返す（応答が届かなかった）
   if (process.env.FAKE_GH_COMMENT === 'fail') fail()
