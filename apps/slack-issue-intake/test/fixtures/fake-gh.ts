@@ -8,6 +8,8 @@ import type { JsonObject } from '../../lib/json.ts'
 
 const args = process.argv.slice(2)
 const value = (flag: string): string => args[args.indexOf(flag) + 1] ?? ''
+// 何度でも渡せるフラグの値（無ければ []）
+const values = (flag: string): string[] => args.flatMap((a, i) => (a === flag ? [args[i + 1] ?? ''] : []))
 const cmd = args.slice(0, 2).join(' ')
 const log = process.env.FAKE_GH_LOG ?? ''
 const state = process.env.FAKE_GH_STATE ?? ''
@@ -110,16 +112,20 @@ else if (cmd === 'label create') {
     fail()
   const all = issues()
   const issue = all.find((i) => repoOf(i) === value('--repo').toLowerCase() && i.number === Number(args[2])) ?? fail()
-  const labels = asArray(issue.labels) ?? []
-  if (!labels.some((l) => get(l, 'name') === value('--add-label'))) labels.push({ name: value('--add-label') })
+  // --remove-label を外してから --add-label を足す。--body-file は本文を置き換える。FAKE_GH_EDIT=lost は書いてから失敗を返す
+  const removed = values('--remove-label')
+  const labels = (asArray(issue.labels) ?? []).filter((l) => !removed.includes(asString(get(l, 'name')) ?? ''))
+  for (const name of values('--add-label')) if (!labels.some((l) => get(l, 'name') === name)) labels.push({ name })
   issue.labels = labels
+  if (body !== null) issue.body = body
   issue.updated_at = new Date().toISOString()
   writeFileSync(state, JSON.stringify(all))
+  if (process.env.FAKE_GH_EDIT === 'lost') fail()
 } else if (cmd === 'issue view') {
-  // --json title,body だけを返す
+  // --json の title,body,labels を返す（ほかの欄は無い）
   const issue =
     issues().find((i) => repoOf(i) === value('--repo').toLowerCase() && i.number === Number(args[2])) ?? fail()
-  output({ title: asString(issue.title) ?? '', body: asString(issue.body) ?? '' })
+  output({ title: asString(issue.title) ?? '', body: asString(issue.body) ?? '', labels: asArray(issue.labels) ?? [] })
 } else if (cmd === 'issue comment') {
   // コメントを足して URL を出す。FAKE_GH_COMMENT=fail は失敗、lost は書いてから失敗を返す（応答が届かなかった）
   if (process.env.FAKE_GH_COMMENT === 'fail') fail()

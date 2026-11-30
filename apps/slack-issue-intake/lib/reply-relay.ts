@@ -30,7 +30,7 @@ export type RelayReport = { relayed: number; errors: string[] }
 const fill = (template: string, values: Record<string, string | number>): string =>
   template.replace(/\{(\w+)\}/g, (whole, key: string) => String(values[key] ?? whole))
 // 見出しの投稿者名。Slack の表示名は誰でも決められるので、改行を消し、Markdown と HTML の記号を無効にして短くする
-const headingName = (text: string): string =>
+export const headingName = (text: string): string =>
   neutralizeMentions(maskSecrets(text))
     .replace(/[\r\n]+/g, ' ')
     .slice(0, REPLY_NAME_MAX_CHARS)
