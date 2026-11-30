@@ -12,7 +12,13 @@ export const INTAKE_SPEC_CANCEL_MARKER_PREFIX = 'slack-issue-intake:spec-ready-c
 // 印のコメントを信じる書き手（公開リポジトリでは誰でもコメントできるため）
 const TRUSTED_ASSOCIATIONS: readonly string[] = ['OWNER', 'MEMBER', 'COLLABORATOR']
 const JUDGED_SLUG = STATUS_LABELS.find((label) => label.name === statusOfEvent('judged'))?.slug ?? ''
-const JUDGED_MARKER = new RegExp(`^<!-- orca-auto:${JUDGED_SLUG}:[1-9][0-9]*:judged -->$`)
+const JUDGED_MARKER = new RegExp(`^<!-- orca-auto:${JUDGED_SLUG}:([1-9][0-9]*):judged -->$`)
+// orca の印（事象を問わない）。世代を読む
+const ORCA_MARKER = /^<!-- orca-auto:[^:\s]+:([1-9][0-9]*):[^:\s]+ -->$/
+const generationOf = (line: string, marker: RegExp): number => Number(marker.exec(line)?.[1] ?? 0)
+
+// intake の印の読み取りの結果。null は読めない、'capped' は上限のページまで満杯で全件と言えない
+export type IntakeRead = boolean | 'capped' | null
 
 // 並びは GitHub の一覧の順（古い順）
 export type IssueComment = { body: string; login: string; association: string }
@@ -32,7 +38,8 @@ const specMarker = (line: string, prefix: string): string | null => {
   return parts.length === 2 && parts.every(Boolean) ? parts.join(':') : null
 }
 
-// 最新の判定のコメントより後に intake の spec-ready の印があり、同じ合意の cancel がその後に無ければ true
+// 最新の判定のコメントより後に intake の spec-ready の印があり、同じ合意の cancel がその後に無ければ true。
+// 印の後に判定より新しい世代の orca の印があれば、その印は拾い直した世代で使い終えている（古い世代の印は数えない）
 export const intakeReturnedFrom = (comments: IssueComment[], trustedLogins: readonly string[]): boolean => {
   const logins = trustedLogins.map((login) => login.toLowerCase())
   const lines = comments.map((comment) =>
@@ -42,17 +49,24 @@ export const intakeReturnedFrom = (comments: IssueComment[], trustedLogins: read
   )
   const judged = lines.findLastIndex((line) => JUDGED_MARKER.test(line))
   if (judged < 0) return false
+  const generation = generationOf(lines[judged] ?? '', JUDGED_MARKER)
   return lines.some((line, i) => {
     const agreement = i > judged ? specMarker(line, INTAKE_SPEC_MARKER_PREFIX) : null
     return (
       agreement !== null &&
-      !lines.slice(i + 1).some((later) => specMarker(later, INTAKE_SPEC_CANCEL_MARKER_PREFIX) === agreement)
+      !lines
+        .slice(i + 1)
+        .some(
+          (later) =>
+            specMarker(later, INTAKE_SPEC_CANCEL_MARKER_PREFIX) === agreement ||
+            generationOf(later, ORCA_MARKER) > generation,
+        )
     )
   })
 }
 
-// コメントを全ページ読んで判定する。読めない・上限のページまでで全件と言えなければ null
-export const intakeReturned = (repo: string, number: number, trustedLogins: readonly string[]): boolean | null => {
+// コメントを全ページ読んで判定する。読めなければ null、上限のページまで満杯なら（終わりを確かめられないので）'capped'
+export const intakeReturned = (repo: string, number: number, trustedLogins: readonly string[]): IntakeRead => {
   const comments: IssueComment[] = []
   for (let page = 1; page <= AUTO_TIMELINE_MAX_PAGES; page++) {
     const rows = asArray(
@@ -74,7 +88,7 @@ export const intakeReturned = (repo: string, number: number, trustedLogins: read
     }
     if (rows.length < AUTO_GITHUB_PAGE_SIZE) return intakeReturnedFrom(comments, trustedLogins)
   }
-  return null
+  return 'capped'
 }
 
 // intake の設定の github.login を集める。読めない設定は飛ばす

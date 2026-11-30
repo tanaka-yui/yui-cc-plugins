@@ -63,6 +63,9 @@ export type IssueState = {
   returnedFromEng: boolean
   // この世代を Backlog から拾った（auto-ready）。人が Ready にしたら false。true の世代は、その拾う元の autoMerge が無効なら AI が merge しない
   autoReady: boolean
+  // この世代は slack-issue-intake の spec talk が Ready_Eng から Ready にした（拾うときにコメントの印を読む）。
+  // true の世代は、その拾う元の autoMerge が無効なら AI が merge せず、学びに eng-returned を書かない
+  intakeReturned: boolean
   // 対象ごとの向き先ブランチ。null は既定のブランチ。判定でキューに入るときに決まる
   bases: Record<string, string | null>
   // この世代で向き先を尋ねた（needs-base）。同じ世代では二度尋ねない
@@ -156,6 +159,8 @@ export const readState = (name: string): AutoState => {
       throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.autoReady === undefined) issue.autoReady = false
     else if (typeof issue.autoReady !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
+    if (issue.intakeReturned === undefined) issue.intakeReturned = false
+    else if (typeof issue.intakeReturned !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     for (const field of ['bases', 'prevBases']) {
       if (issue[field] === undefined) issue[field] = {}
       else {

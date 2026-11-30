@@ -53,6 +53,7 @@ import { type AutoState, type IssueState, limitOf, readState, releaseLock, takeL
 import { hasCommentMarker, resumeTransition, transition } from './auto-transition.ts'
 import { roleNames } from './config.ts'
 import { readJson, writeAtomic } from './fs.ts'
+import { intakeLogins, intakeReturned } from './intake-spec.ts'
 import { asArray, asObject, asString, get, type Json, type JsonObject } from './json.ts'
 import { repoTargets, resultFileOf, roleWorktrees } from './multi-repo.ts'
 import { runOrca as orcaWithin, receiptArray, receiptOk } from './orca.ts'
@@ -1078,9 +1079,14 @@ const finish = (tick: Tick, issue: IssueState): void => {
   if (result && !result.verify.passed) reasons.push('確認コマンドが通っていません。')
   if (result?.envFailure) reasons.push(`環境が原因: ${result.envFailure}`)
   if (issue.reviewPoints.length) reasons.push('人の確認が要る点があります。')
-  // 拾う元の autoMerge が有効なら、auto-ready の Issue も他の条件がそろえば merge する（向き先の制限は下で効く）
-  if (issue.autoReady && !sourceAutoMerge(tick.config, issue.repo))
-    reasons.push('AI が Backlog から Ready にした Issue なので、merge の前に人が確認します。')
+  // 拾う元の autoMerge が有効なら、auto-ready の Issue と intake が Ready にした Issue も他の条件がそろえば merge する
+  // （向き先の制限は下で効く）
+  if ((issue.autoReady || issue.intakeReturned) && !sourceAutoMerge(tick.config, issue.repo))
+    reasons.push(
+      issue.intakeReturned
+        ? 'Slack の話し合いで Ready にした Issue なので、merge の前に人が確認します。'
+        : 'AI が Backlog から Ready にした Issue なので、merge の前に人が確認します。',
+    )
   if (probationOf(tick.name, issue)) reasons.push('新しい学びで自動にした Issue なので、merge の前に人が確認します。')
   // 判定の改善の Issue（判定の基準を変える PR）は AI が merge しない。ラベルはこの段の始めに読んだもの
   if (view.labels.some((label) => label.toLowerCase() === LEARN_LABEL)) reasons.push(LEARN_GATE_REASON)
@@ -1286,6 +1292,8 @@ export const runTick = (name: string): number => {
       return 1
     }
     const state = readState(name)
+    // intake の spec-ready の印を信じる書き手。Issue ごとに設定を読み直さない
+    const logins = intakeLogins(config)
     const tick: Tick = {
       name,
       config,
@@ -1373,7 +1381,7 @@ export const runTick = (name: string): number => {
     syncProjects(projectSync)
     // Project の同期で Status を読んだあとに、ステータスの無い slack-thread の Issue へ Backlog を付ける
     markUnlabeledBacklog(sources, active, projectSync, console.log)
-    const synced = syncIssues(state, sources, active, console.log, tick.onEnd)
+    const synced = syncIssues(state, sources, active, console.log, tick.onEnd, (r, n) => intakeReturned(r, n, logins))
     tick.save()
     for (const key of synced.unreadable) blocked.add(key)
     for (const key of synced.humanChanged) {

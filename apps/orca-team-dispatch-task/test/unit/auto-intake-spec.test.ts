@@ -1,11 +1,19 @@
 import { renderComment } from '../../lib/auto-comment.ts'
+import { readHistory } from '../../lib/auto-learn.ts'
+import { beginAutoTick, endAutoTick } from '../../lib/auto-paths.ts'
+import { syncIssues } from '../../lib/auto-queue.ts'
+import { readState, writeState } from '../../lib/auto-state.ts'
 import { type IssueComment, intakeLogins, intakeReturned, intakeReturnedFrom } from '../../lib/intake-spec.ts'
 import { fixture } from '../lib/auto-fixture.ts'
+import { runtimeFixture } from '../lib/auto-runtime-fixture.ts'
 
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
+
+import type { EndRecorder } from '../../lib/auto-learn.ts'
+import type { AutoState } from '../../lib/auto-state.ts'
 
 const shared = JSON.parse(readFileSync(join(import.meta.dirname, '../fixtures/intake-spec-ready.json'), 'utf8')) as {
   ready: string
@@ -66,7 +74,7 @@ test('IR4 信じられない書き手の印は false。judged が無ければ fa
   assert.equal(intakeReturnedFrom([started, ready()], [INTAKE]), false)
 })
 
-test('IR5 intakeReturned はコメントを全ページ読み、読めなければ null', () => {
+test('IR5 intakeReturned はコメントを全ページ読み、読めなければ null、読み切れなければ capped', () => {
   const f = fixture()
   try {
     const row = (c: IssueComment) => ({ body: c.body, user: { login: c.login }, author_association: c.association })
@@ -86,10 +94,10 @@ test('IR5 intakeReturned はコメントを全ページ読み、読めなけれ�
       `case "$*" in *"page=2"*) echo 1 > "$GH_STUB_DIR/api.rc" ;; *) rm -f "$GH_STUB_DIR/api.rc"; cp '${f.dir}/page1.json' "$GH_STUB_DIR/api" ;; esac`,
     )
     assert.equal(intakeReturned('acme/app', 7, [INTAKE]), null)
-    // 上限のページまで満杯なら全件と言えないので null
+    // 上限のページまで満杯なら全件と言えないので 'capped'（読めないとは分ける）
     f.put(join(f.dir, 'page2.json'), filler)
     f.hook('api', `rm -f "$GH_STUB_DIR/api.rc"; cp '${f.dir}/page2.json' "$GH_STUB_DIR/api"`)
-    assert.equal(intakeReturned('acme/app', 7, [INTAKE]), null)
+    assert.equal(intakeReturned('acme/app', 7, [INTAKE]), 'capped')
   } finally {
     f.cleanup()
   }
@@ -113,5 +121,250 @@ test('IR7 intakeLogins は intake の設定から login を集める', () => {
     assert.deepEqual(intakeLogins(config), ['bot-a', 'bot-b'])
   } finally {
     f.cleanup()
+  }
+})
+
+test('IR12 判定より新しい世代の orca の印が後にある spec-ready の印は使い終えたもの', () => {
+  const orca = (event: 'started' | 'judged', generation: number): IssueComment => ({
+    ...judged(generation),
+    body: renderComment({ event, generation, ...(event === 'judged' ? { reason: '判断が要る' } : {}) }).body,
+  })
+  // 拾い直した世代 2 が始まったあとは、世代 1 の判定のあとの合意を数えない
+  assert.equal(intakeReturnedFrom([judged(1), ready(), orca('started', 2)], [INTAKE]), false)
+  // 同じ世代の印は使い終えたことにならない
+  assert.equal(intakeReturnedFrom([judged(1), ready(), orca('started', 1)], [INTAKE]), true)
+  // 印より前の新しい世代の印は関係しない
+  assert.equal(intakeReturnedFrom([judged(1), orca('started', 2), ready()], [INTAKE]), true)
+  // 信じられない書き手の印は数えない
+  assert.equal(
+    intakeReturnedFrom([judged(1), ready(), { ...orca('started', 2), login: 'x', association: 'NONE' }], [INTAKE]),
+    true,
+  )
+})
+
+const empty = (): AutoState => ({ version: 1, judgingSince: null, issues: {}, projectSync: {} })
+const readyRow = (number: number) => ({
+  number,
+  title: `題${number}`,
+  labels: [{ name: 'Ready' }],
+  updatedAt: '2026-11-13',
+})
+// 状態にある Issue を、拾い直せる墓標にする
+const tombstone = (s: AutoState, key: string, phase: 'eng' | 'stopped'): void => {
+  const issue = s.issues[key]
+  assert.ok(issue)
+  Object.assign(issue, { phase, endedAt: '2026-11-13T05:00:00Z' })
+}
+
+test('IR11 状態に記録の無い Issue が印付きの Ready で拾われると intakeReturned と returnedFromEng が true', () => {
+  const f = fixture()
+  try {
+    f.respond('issue_list', [readyRow(7)])
+    const source = f.config().sources[0]
+    assert.ok(source)
+    const asked: string[] = []
+    const s = empty()
+    const result = syncIssues(s, [source], new Set(), undefined, undefined, (repo, number) => {
+      asked.push(`${repo}#${number}`)
+      return true
+    })
+    assert.deepEqual(result.added, ['acme/app#7'])
+    assert.deepEqual(asked, ['acme/app#7'])
+    assert.equal(s.issues['acme/app#7']?.intakeReturned, true)
+    assert.equal(s.issues['acme/app#7']?.returnedFromEng, true)
+    // 印が無ければ今までどおり
+    const plain = empty()
+    syncIssues(plain, [source], new Set(), undefined, undefined, () => false)
+    assert.equal(plain.issues['acme/app#7']?.intakeReturned, false)
+    assert.equal(plain.issues['acme/app#7']?.returnedFromEng, false)
+    // stopped からの拾い直しでも読み、人が戻した次の拾い直しでは false に戻す
+    tombstone(s, 'acme/app#7', 'stopped')
+    syncIssues(s, [source], new Set(), undefined, undefined, () => false)
+    assert.equal(s.issues['acme/app#7']?.generation, 2)
+    assert.equal(s.issues['acme/app#7']?.intakeReturned, false)
+    assert.equal(s.issues['acme/app#7']?.returnedFromEng, false)
+    // 拾い直さない Issue（判定待ち）は読まない
+    asked.length = 0
+    syncIssues(s, [source], new Set(), undefined, undefined, (repo, number) => {
+      asked.push(`${repo}#${number}`)
+      return true
+    })
+    assert.deepEqual(asked, [])
+    // 読み切れなければ（上限のページまで満杯）、intake が戻した Issue として扱い、1 行出す
+    const lines: string[] = []
+    const capped = empty()
+    syncIssues(
+      capped,
+      [source],
+      new Set(),
+      (line) => lines.push(line),
+      undefined,
+      () => 'capped',
+    )
+    assert.equal(capped.issues['acme/app#7']?.intakeReturned, true)
+    assert.equal(capped.issues['acme/app#7']?.returnedFromEng, true)
+    assert.equal(lines.filter((line) => line.includes('acme/app#7')).length, 1)
+    // 古い状態（intakeReturned の無いもの）は false として読む
+    const old = empty()
+    syncIssues(old, [source])
+    const issue = old.issues['acme/app#7']
+    assert.ok(issue)
+    Reflect.deleteProperty(issue, 'intakeReturned')
+    writeState('main', old)
+    assert.equal(readState('main').issues['acme/app#7']?.intakeReturned, false)
+  } finally {
+    f.cleanup()
+  }
+})
+
+// intake の設定に login を書き、Issue のコメント（gh api の一覧）を差し替える
+const intakeComments = (f: ReturnType<typeof runtimeFixture>, comments: IssueComment[]): void => {
+  f.put(f.raw.intakeConfig, { repos: [{ name: 'acme/app' }, { name: 'other/api' }], github: { login: INTAKE } })
+  f.respond(
+    'api',
+    comments.map((c) => ({ body: c.body, user: { login: c.login }, author_association: c.association })),
+  )
+}
+const outcomes = (): string[] => readHistory('main').map((row) => `${row.key}@${row.generation}:${row.outcome}`)
+
+test('IR8 eng からの拾い直しで印があれば eng-returned を記録しない。印が無ければ記録する', () => {
+  for (const [comments, returned] of [
+    [[judged(1), ready()], true],
+    [[judged(1), human('戻します')], false],
+  ] as const) {
+    const f = runtimeFixture()
+    try {
+      const issue = f.track()
+      const s = readState('main')
+      const current = s.issues[issue.key]
+      assert.ok(current)
+      Object.assign(current, {
+        phase: 'eng',
+        endedAt: '2026-11-13T05:00:00Z',
+        learn: { aiRoute: 'eng', forced: '', ruleIds: [], recorded: false },
+      })
+      writeState('main', s)
+      intakeComments(f, [...comments])
+      f.respond('issue_list', [{ number: 7, title: '題', labels: [{ name: 'bug' }], updatedAt: '2026-11-13' }])
+      f.cli('tick')
+      const state = readState('main').issues[issue.key]
+      assert.equal(state?.generation, 2)
+      assert.equal(state?.intakeReturned, returned)
+      assert.equal(state?.returnedFromEng, true)
+      assert.match(f.calls(), /repos\/acme\/app\/issues\/7\/comments/)
+      assert.deepEqual(outcomes(), returned ? [] : ['acme/app#7@1:eng-returned'])
+    } finally {
+      f.cleanup()
+    }
+  }
+})
+
+test('IR9 コメントを読めなければ拾わず unreadable に入れる', () => {
+  const f = fixture()
+  try {
+    const source = f.config().sources[0]
+    assert.ok(source)
+    // 状態に記録の無い Issue
+    f.respond('issue_list', [readyRow(7)])
+    const s = empty()
+    const fresh = syncIssues(s, [source], new Set(), undefined, undefined, () => null)
+    assert.deepEqual(fresh.added, [])
+    assert.ok(fresh.unreadable.includes('acme/app#7'))
+    assert.equal(Object.hasOwn(s.issues, 'acme/app#7'), false)
+    // eng からの拾い直し。世代を進めず、eng-returned も書かない
+    syncIssues(s, [source])
+    tombstone(s, 'acme/app#7', 'eng')
+    const ended: string[] = []
+    const onEnd: EndRecorder = (_issue, outcome) => {
+      ended.push(outcome)
+    }
+    const repick = syncIssues(s, [source], new Set(), undefined, onEnd, () => null)
+    assert.ok(repick.unreadable.includes('acme/app#7'))
+    assert.equal(s.issues['acme/app#7']?.phase, 'eng')
+    assert.equal(s.issues['acme/app#7']?.generation, 1)
+    assert.deepEqual(ended, [])
+    // 予算が尽きたら読まずに、読めないときと同じく扱う
+    f.respond('issue_list', [readyRow(8), readyRow(9)])
+    const log = mock.method(console, 'log', () => {})
+    const budget = empty()
+    const asked: number[] = []
+    try {
+      beginAutoTick(60_000)
+      const result = syncIssues(budget, [source], new Set(), undefined, undefined, (_repo, number) => {
+        asked.push(number)
+        // 1 件目を読んだところで予算を使い切る
+        beginAutoTick(0)
+        return false
+      })
+      assert.deepEqual(asked, [8])
+      assert.deepEqual(result.added, ['acme/app#8'])
+      assert.ok(result.unreadable.includes('acme/app#9'))
+      assert.equal(Object.hasOwn(budget.issues, 'acme/app#9'), false)
+    } finally {
+      endAutoTick()
+      log.mock.restore()
+    }
+  } finally {
+    f.cleanup()
+  }
+})
+
+const INTAKE_REASON = 'Slack の話し合いで Ready にした Issue なので、merge の前に人が確認します。'
+const AUTO_READY_REASON = 'AI が Backlog から Ready にした Issue なので、merge の前に人が確認します。'
+// intake が Ready にした世代（autoReady ではない）を、拾う元の autoMerge を変えて仕上げる
+const intakeFinish = (autoMerge: boolean) => {
+  const f = runtimeFixture()
+  const i = f.track('finishing')
+  f.result(i)
+  f.put(f.configFile, {
+    ...f.raw,
+    sources: f.raw.sources.map((source, index) =>
+      index === 0 ? { ...source, autoReady: true, ...(autoMerge ? { autoMerge } : {}) } : source,
+    ),
+    repos: { ...f.raw.repos, 'acme/app': { ...f.raw.repos['acme/app'], baseBranch: 'develop' } },
+  })
+  const s = readState('main')
+  const current = s.issues[i.key]
+  assert.ok(current)
+  Object.assign(current, {
+    intakeReturned: true,
+    returnedFromEng: true,
+    autoReady: false,
+    bases: { 'acme/app': 'develop' },
+  })
+  writeState('main', s)
+  f.cli('tick')
+  const file = join(f.dir, 'comments.jsonl')
+  const comments = existsSync(file)
+    ? readFileSync(file, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as string)
+        .join('\n')
+    : ''
+  return { f, i, comments }
+}
+
+test('IR10 intakeReturned の世代は autoMerge が off なら In review、on なら merge できる', () => {
+  {
+    const { f, i, comments } = intakeFinish(false)
+    try {
+      assert.equal(readState('main').issues[i.key]?.phase, 'review')
+      assert.ok(comments.includes(INTAKE_REASON))
+      assert.ok(!comments.includes(AUTO_READY_REASON))
+      assert.ok(!f.calls().includes('pr merge'))
+    } finally {
+      f.cleanup()
+    }
+  }
+  {
+    const { f, i, comments } = intakeFinish(true)
+    try {
+      assert.equal(readState('main').issues[i.key]?.phase, 'done')
+      assert.ok(f.calls().includes('pr merge 101 --repo acme/app --squash'))
+      assert.ok(!comments.includes(INTAKE_REASON))
+    } finally {
+      f.cleanup()
+    }
   }
 })

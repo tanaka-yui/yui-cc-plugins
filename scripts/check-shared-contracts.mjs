@@ -63,7 +63,8 @@ for (const [intakeKey, orcaKey] of [
   ['SPEC_MARKER_PREFIX', 'INTAKE_SPEC_MARKER_PREFIX'],
   ['SPEC_CANCEL_MARKER_PREFIX', 'INTAKE_SPEC_CANCEL_MARKER_PREFIX'],
 ])
-  if (intakeLabels[intakeKey] !== intakeSpec[orcaKey])
+  // 両方から消えた（undefined 同士）ときも違反にする
+  if (typeof intakeLabels[intakeKey] !== 'string' || intakeLabels[intakeKey] !== intakeSpec[orcaKey])
     problems.push(`${intakeKey} と ${orcaKey} が違います（slack-issue-intake と orca-team-dispatch-task）`)
 
 const intakePaths = await import(join(intake, 'lib/paths.ts'))
