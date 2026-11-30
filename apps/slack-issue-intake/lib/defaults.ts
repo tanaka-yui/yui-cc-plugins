@@ -265,6 +265,8 @@ export const STATUS_LABELS: ReadonlyArray<{ name: string; slug: string; color: s
   { name: 'Backlog', slug: 'backlog', color: 'ededed', description: '起票直後。人の判断待ち' },
 ]
 export const STATUS_BACKLOG = 'Backlog'
+export const STATUS_READY = 'Ready'
+export const STATUS_READY_ENG = 'Ready_Eng'
 // init がラベルを確かめたときの、ラベル名の一覧の指紋。今と一致するときだけ起票に Backlog を付ける
 export const META_LABELS_HASH = 'labels_hash'
 // ステータスの通知（spec 5.3）。orca-team-dispatch-task がラベルを動かすときのコメントの event ごとの文言と、メンションするか。
@@ -411,6 +413,25 @@ export const MSG_ANSWER_NO_SOURCE = 'ドキュメントで根拠を確かめら�
 export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドにそう返信してください'
 export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドに返信してください）'
 export const MSG_CLOSE_HANDOFF = '回答の上限（{n} 回）に達したので、ここからは担当者が対応します'
+// spec talk（メンションに答えて仕様を詰め、合意したら Ready にする。lib/spec-markers.ts）。話せるのはこの 2 つのステータスの Issue だけ
+export const SPEC_STATUSES = [STATUS_BACKLOG, STATUS_READY_ENG] as const
+// 合意で Ready にしたときのコメントの最終行の印と、人が先に動かしていて打ち消すときの印。
+// orca-team-dispatch-task が同じ形の写しを持つ（test/fixtures/intake-spec-ready.json で固定）
+export const SPEC_MARKER_PREFIX = 'slack-issue-intake:spec-ready'
+export const SPEC_CANCEL_MARKER_PREFIX = 'slack-issue-intake:spec-ready-cancel'
+// Claude が答える（reply と confirm）回数の上限。質問フォームの MAX_ANSWER_ROUNDS より多めにする
+export const SPEC_MAX_ROUNDS = 6
+export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
+export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
+export const SPEC_SECTION_HEADING = '## 確定した仕様'
+export const SPEC_TEXT = {
+  confirmFooter:
+    '（この内容でよければ、このスレッドでボットにメンションして「OK」と返信してください。直したいところがあれば、同じようにメンションして教えてください）',
+  ended: 'エンジニアの確認が必要です',
+  readyComment: '**仕様が決まったので Ready にしました**（[Slack のスレッド]({link})）',
+  readyThread: 'Ready にしました。実装が始まると、このスレッドでお知らせします',
+  sectionMeta: '{at} に {name} さんと合意しました',
+} as const
 export const GITHUB_BLOB_URL = 'https://github.com/{repo}/blob/{commit}/{path}'
 // 仕様の索引（knowledge）。ホームの下の knowledge/<owner>/<repo>/ に置く
 export const KNOWLEDGE_DIRNAME = 'knowledge'
