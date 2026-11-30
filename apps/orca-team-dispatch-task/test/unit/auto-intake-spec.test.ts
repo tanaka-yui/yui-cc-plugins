@@ -190,7 +190,8 @@ test('IR11 状態に記録の無い Issue が印付きの Ready で拾われる�
       return true
     })
     assert.deepEqual(asked, [])
-    // 読み切れなければ（上限のページまで満杯）、intake が戻した Issue として扱い、1 行出す
+    // 読み切れなければ（上限のページまで満杯）、merge の関門だけ intake が戻した Issue として扱い、1 行出す。
+    // returnedFromEng は制限をゆるめるので、合意を確かめられない capped では立てない（R28）
     const lines: string[] = []
     const capped = empty()
     syncIssues(
@@ -202,8 +203,37 @@ test('IR11 状態に記録の無い Issue が印付きの Ready で拾われる�
       () => 'capped',
     )
     assert.equal(capped.issues['acme/app#7']?.intakeReturned, true)
-    assert.equal(capped.issues['acme/app#7']?.returnedFromEng, true)
+    assert.equal(capped.issues['acme/app#7']?.returnedFromEng, false)
     assert.equal(lines.filter((line) => line.includes('acme/app#7')).length, 1)
+    // eng からの拾い直しで capped なら、returnedFromEng は eng から戻したことだけで立ち、eng-returned は書かない
+    const ended: string[] = []
+    tombstone(capped, 'acme/app#7', 'eng')
+    syncIssues(
+      capped,
+      [source],
+      new Set(),
+      () => {},
+      (_issue, outcome) => {
+        ended.push(outcome)
+      },
+      () => 'capped',
+    )
+    assert.equal(capped.issues['acme/app#7']?.generation, 2)
+    assert.equal(capped.issues['acme/app#7']?.intakeReturned, true)
+    assert.equal(capped.issues['acme/app#7']?.returnedFromEng, true)
+    assert.deepEqual(ended, [])
+    // stopped からの拾い直しで capped なら returnedFromEng は false
+    tombstone(capped, 'acme/app#7', 'stopped')
+    syncIssues(
+      capped,
+      [source],
+      new Set(),
+      () => {},
+      undefined,
+      () => 'capped',
+    )
+    assert.equal(capped.issues['acme/app#7']?.intakeReturned, true)
+    assert.equal(capped.issues['acme/app#7']?.returnedFromEng, false)
     // 古い状態（intakeReturned の無いもの）は false として読む
     const old = empty()
     syncIssues(old, [source])

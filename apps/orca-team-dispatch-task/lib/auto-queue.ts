@@ -149,13 +149,15 @@ export const syncIssues = (
   const candidates = new Map<string, ReadyIssue>()
   const now = autoNow()
   // Ready で拾う Issue の印を読む。予算切れと読めないときは null（この tick では拾わず、読めたときに決める）。
-  // 読み切れないときは、AI が merge しない側に倒して intake が戻したとみなす
-  const readIntake = (repo: string, number: number): boolean | null => {
+  // returned は merge の関門と学びに効かせる値、agreed は合意を確かめられたか。読み切れないときは、
+  // AI が merge しない側（returned）にだけ倒し、制限をゆるめる returnedFromEng は立てない（agreed: false）
+  const readIntake = (repo: string, number: number): { returned: boolean; agreed: boolean } | null => {
     if (!canAutoCall('同期')) return null
     const read = returnedByIntake(repo, number)
-    if (read !== 'capped') return read
-    log?.(`コメントを読み切れないので、intake が Ready にした Issue として扱います: ${repo}#${number}`)
-    return true
+    if (read === null) return null
+    if (read === 'capped')
+      log?.(`コメントを読み切れないので、merge の前に人が確認する Issue として扱います: ${repo}#${number}`)
+    return { returned: read !== false, agreed: read === true }
   }
   for (const source of sources) {
     if (!canAutoCall('同期')) {
@@ -179,8 +181,8 @@ export const syncIssues = (
         }
         state.issues[key] = {
           ...makeIssue(source.repo, row, source.pick),
-          intakeReturned: intake,
-          returnedFromEng: intake,
+          intakeReturned: intake.returned,
+          returnedFromEng: intake.agreed,
         }
         result.added.push(key)
       } else if (
@@ -196,7 +198,7 @@ export const syncIssues = (
         const from = issue.phase
         // 世代を進める前に、エンジニア行きを人が戻したことを残す。レビューからの拾い直しは作業の続きなので書かない
         // （次の世代の結果が数える）。intake が戻した世代は人の判断ではないので書かない
-        if (from === 'eng' && !intake) onEnd?.(issue, 'eng-returned', row.labels)
+        if (from === 'eng' && !intake.returned) onEnd?.(issue, 'eng-returned', row.labels)
         const hadBranches = Object.keys(issue.branches).length > 0 || issue.branch !== ''
         // 動作確認（Testing）から人が Ready に戻した Issue。成果はもう向き先に入っているので、前の枝から続けず
         // 向き先から始める（squash merge のあとで枝を reset すると、同じ変更をもう一度 PR に出してしまう）。
@@ -230,9 +232,9 @@ export const syncIssues = (
           startFailures: 0,
           startedAt: null,
           finishingSince: null,
-          returnedFromEng: from === 'eng' || intake,
+          returnedFromEng: from === 'eng' || intake.agreed,
           autoReady: false,
-          intakeReturned: intake,
+          intakeReturned: intake.returned,
           bases: {},
           baseAsked: false,
           host: null,
