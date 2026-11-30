@@ -468,6 +468,20 @@ export const saveSpecTalk = (db: Db, token: string, row: SpecTalkRow, now: strin
     )
     return true
   })
+// 行を消す。expect は今の行の state。違えば（行が無いときも）消さない
+export const deleteSpecTalk = (
+  db: Db,
+  token: string,
+  repo: string,
+  issueNumber: number,
+  now: string,
+  expect: SpecState,
+): boolean =>
+  inTransaction(db, () => {
+    if (!leaseValid(db, token, now) || getSpecTalk(db, repo, issueNumber)?.state !== expect) return false
+    db.prepare('DELETE FROM spec_talks WHERE repo=? AND issue_number=?').run(repo, issueNumber)
+    return true
+  })
 export const issueKey = (repo: string, number: number): string => `${repo}#${number}`
 export type TrackedIssue = {
   repo: string

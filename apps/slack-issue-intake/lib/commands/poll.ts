@@ -13,6 +13,7 @@ import { postReport } from '../report.ts'
 import { closeFinishedRunTabs } from '../run-tabs.ts'
 import { openRuntime } from '../runtime.ts'
 import { maskSecrets } from '../secrets.ts'
+import { settleSpecTalks } from '../spec-talk.ts'
 import { statusSync } from '../status-sync.ts'
 import { agentWorkCount, sync } from '../sync.ts'
 export const run = async (argv: string[]): Promise<void> => {
@@ -103,6 +104,13 @@ export const run = async (argv: string[]): Promise<void> => {
         !report.fatal && !report.leaseLost && deadline - Date.now() >= STATUS_MIN_REMAINING_MS
           ? await relayReplies(ctx).catch((e: Error) => ({ relayed: 0, errors: [String(e?.message ?? e)] }))
           : { relayed: 0, errors: [] }
+      // 仕様の相談をステータスの変化に合わせて閉じる。Claude を起こすかは agentWorkCount が pending の行で決める
+      const settled =
+        !report.fatal && !report.leaseLost && deadline - Date.now() >= STATUS_MIN_REMAINING_MS
+          ? await Promise.resolve()
+              .then(() => settleSpecTalks(ctx))
+              .catch((e: Error) => ({ ended: 0, errors: [String(e?.message ?? e)] }))
+          : { ended: 0, errors: [] }
       const adopted =
         !report.fatal && !report.leaseLost && deadline - Date.now() >= STATUS_MIN_REMAINING_MS
           ? await adoptExisting(ctx).catch((e: Error) => ({ adopted: 0, errors: [String(e?.message ?? e)] }))
@@ -121,6 +129,7 @@ export const run = async (argv: string[]): Promise<void> => {
         ...periodic.errors,
         ...learned.errors,
         ...relayed.errors,
+        ...settled.errors,
         ...adopted.errors,
         ...tabs.errors,
       ]

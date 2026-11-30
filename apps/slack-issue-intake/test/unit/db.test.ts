@@ -3,6 +3,7 @@ import {
   completeSlice,
   confirmInflightDead,
   countByState,
+  deleteSpecTalk,
   forgetRun,
   getIssueStatus,
   getMeta,
@@ -381,5 +382,20 @@ test('DB-SP3 pending は agent_work に数える', () => {
   assert.equal(agentWorkCount(db), before)
   assert.equal(saveSpecTalk(db, token, specTalk({ issueNumber: 43, state: 'pending' }), NOW, null), true)
   assert.equal(agentWorkCount(db), before + 1)
+  db.close()
+})
+
+test('DB-SP4 deleteSpecTalk は期待した state の行だけをリース付きで消す', () => {
+  const { db, token } = setup()
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'ended' }), NOW, null), true)
+  // 違う state を期待した
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 42, NOW, 'pending'), false)
+  // リースが無効
+  assert.equal(deleteSpecTalk(db, 'stale-token', 'acme/app', 42, NOW, 'ended'), false)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.state, 'ended')
+  // 行が無い
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 43, NOW, 'ended'), false)
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 42, NOW, 'ended'), true)
+  assert.equal(getSpecTalk(db, 'acme/app', 42), null)
   db.close()
 })
