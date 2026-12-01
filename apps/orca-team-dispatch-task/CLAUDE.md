@@ -736,3 +736,9 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - **その世代は判定役に `returnedFromEng: true` で渡し（新機能を Ready_Eng に固定しない。`auto-judge.md` の `returnedFromEng` の段）、仕上げの関門は auto-ready と同じく拾う元の `autoMerge` に従う**（理由は「Slack の話し合いで Ready にした Issue なので、merge の前に人が確認します。」）。`autoMerge` は `autoReady` のある拾う元にしか付けられないので、auto-ready を使わない拾う元では必ず In review になる（人が Ready_Eng から戻した Issue より厳しいが、ユーザーが決めた。2026-11-30）。`restrictedBase` はそのまま効く。学びには `eng-returned` を書かない。
 - コメントを読めない（`null`）・同期の予算が無いときは、その tick はその Issue を拾わず `unreadable` に入れる（黙って人が戻したと読まない）。上限のページまで満杯（`'capped'`）なら 1 行出し、AI が merge しない側にだけ倒す（`intakeReturned` は true で関門と学びに効くが、印から `returnedFromEng` は立てない）。既知の制限: 拾い直した世代を判定中・キューのあいだ（新しい世代の orca のコメントが付く前）に人が止めて Ready に戻すと、古い ready の印がもう一度数えられる（merge は関門のまま）。intake だけ新しい環境では印を読まずに人が戻したと扱うので、README で両方を同時に上げるよう書いた。
 - 回帰: IR1〜IR12（`test/unit/auto-intake-spec.test.ts`）。
+
+### Project の Status に足りない選択肢を知らせる（2026-12-01、3.29.0）
+
+- Testing（3.27.0）より前に Project を登録した拾う元では Status に Testing の選択肢が無く、Testing の Issue が Project では In review の列に残り続けた（利用者の問い合わせ。同期は tick の出力に「選択肢がありません」を 1 行書くだけで、人の目に入らなかった）。`make auto-setup` の Project の段は足りない選択肢を足すか聞くが、更新の案内は slack-issue-intake の README にしか無かった。
+- `syncProjects` は Project を読めたとき、ステータス 9 つのうち選択肢に無いものを状態の `projectMissing`（`owner/番号` → 名前の一覧）に残す。変わったときだけ保存し、全部そろえば鍵を消す。`orca-auto.ts status` がそれを 1 行ずつ出し、`make auto-setup <name>` か Project の画面で同じ名前の選択肢を足すよう案内する。選択肢の照合は名前だけ（`statusName` で大文字小文字をそろえる）なので、画面で足しても同期は動く。
+- 回帰: AU129 の missing の段（`test/unit/auto-project.test.ts`）、AU198（`test/test-auto.sh`）。

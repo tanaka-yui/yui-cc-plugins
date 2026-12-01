@@ -103,6 +103,8 @@ export type AutoState = {
   autoReadySince?: Record<string, string>
   // 遠くのマシンごとの空きディスクの最後の測定。測れなかったときも diskFreeMb: null で時刻を残し、間隔まで測り直さない
   hostDisk?: Record<string, { diskFreeMb: number | null; measuredAt: string }>
+  // Project（owner/番号）ごとの、Status に無いステータスの選択肢。同期が読めたときに書き直し、status が出す
+  projectMissing?: Record<string, string[]>
 }
 export const limitOf = (issue: Pick<IssueState, 'limitMinutes' | 'relayMinutes'>): number =>
   issue.limitMinutes + issue.relayMinutes
