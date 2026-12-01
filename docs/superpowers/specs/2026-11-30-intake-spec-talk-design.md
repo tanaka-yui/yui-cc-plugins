@@ -142,7 +142,7 @@ collect は `pending` の spec talk を、今の submission の item と同じ w
 
 - `reply` / `confirm` / `end`: スレッドに投稿し、状態を進める。投稿の作法（maskSecrets・メンションの付け方・締めの行）は質問フォームの answer に合わせる。
 - `ready`（`readying`）。次の順で、各段の成功をフェンス付きで記録しながら進める:
-  1. 本文の更新: 今の本文の、最後の行の印の手前に「確定した仕様」の節（見出し、合意した日時と合意した人の名前、`summary`）を足し、`gh issue edit --body-file` で書く。すでに節があれば置き換える（2 回目の合意）。
+  1. 本文の更新: 今の本文の、最後の行の印の手前に「確定した仕様」の節（見出し、合意した日時と合意した人の名前、`summary`、終わりの印 `<!-- slack-issue-intake:spec-section-end -->`）を足し、`gh issue edit --body-file` で書く。すでに節があれば、見出しから終わりの印までを置き換える（2 回目の合意）。
   2. コメント: 「仕様が決まったので Ready にしました」とスレッドへのリンクを書き、最後の行に intake の印（例: `<!-- slack-issue-intake:spec-ready:<channel>:<合意の ts> -->`）を置く。
   3. ラベル: Ready_Eng を外し、Ready を付ける。人が先に別のステータスにしていたら付け替えず、spec-ready を打ち消すコメント（最後の行に `<!-- slack-issue-intake:spec-ready-cancel:<channel>:<合意の ts> -->`）を書いてから `ended` にする（人の操作を上書きしない。あとで人が Ready にしたとき、orca が 2 のコメントを見て「intake が戻した」と取り違えないため）。本文の節は合意した仕様なので残す。（私の判断。builder check の 3）
   4. スレッドへの知らせ: 「Ready にしました。実装が始まると、このスレッドでお知らせします」。
@@ -203,11 +203,52 @@ collect は `pending` の spec talk を、今の submission の item と同じ w
 - 6.4: summary と confirmTs は、最後のボットの動きが confirm の間だけ非 null（waiting に入る遷移と、reply・end の投稿の前に消す）。
 - 6.2 / 6.3: engReason は、その判定より大きい世代の orca の印が後にあれば使わない（人が手で Ready_Eng にした Issue は答えるだけ）。
 - 6.7: 投稿は先、状態の保存は後。投稿が届いたのに失敗が返ると、同じメンションに 2 回答えうる（受け入れた代償）。summary は本文に入れるとき neutralizeMentions を通す。ラベルは `--add-label Ready` → `--remove-label Ready_Eng` の 2 回に分けて付け替える。上限まで失敗したら、自分の付けた Ready を外してから打ち消す。外せなければ打ち消さない（orca の merge の関門を残す）。この場合は両方のラベルが残り、人が直す。その間、statusSync はその Issue の通知を止める。
+- 6.7（0.17.1）: 節の終わりに `<!-- slack-issue-intake:spec-section-end -->` を置き、2 回目の合意では見出しからこの行までだけを置き換える。節の後ろに人が書き足した文と intake の印は残す。終わりの印を消された節は置き換えず、新しい節を足す（人の文を消さないほうを選んだ）。
 - 6.8: statusSync は spec-ready の印の直後の Ready_Eng → Ready を通知しない。
 - 7.1: orca は Ready を拾うとき（状態に無い Issue と、failed / stopped / eng / review / done からの拾い直し）にコメントを読む。印はそれより大きい世代の orca の印が後にあれば使用済み。読めなければその tick は拾わない。ページの上限に当たったときは merge の関門だけを効かせ、returnedFromEng は立てない。信じる書き手は OWNER / MEMBER / COLLABORATOR か intake の github.login なので、orca の gh アカウントもそのどれかである必要がある。
 
 残した点（実機で未確認、または受け入れた制限）
 
 - 失敗条件 5 は一部だけ満たす。届いたのに失敗が返った投稿による二重の答え、readying が打ち消しか上限で終わったときのその間のメンション、label の段の直後のメンションへの受け付けの返信が無いこと。
-- 2 回目の合意で、本文の最後の行が intake の印でないと、節の見出しから末尾までを置き換える（人が書き足した文と印の行も消える）。
 - 実際の Slack / GitHub / Orca では未確認: 新しい procedure に無人の Claude が従うこと、印だけのコメント、2 回に分けた付け替え、orca が印を読むこと。
+
+## 12. 先送りした細かい指摘（2026-12-01、作業の台帳から移した）
+
+実装とレビューの台帳は git の外にあったので、消す前に、まだ直していない指摘をここへ移す。どれも関門は厳しい側に倒れるか、害の小さいもの。直すときはこの節から消す。
+
+動作
+
+- 届いたのに失敗が返った投稿で、同じメンションに 2 回答える（R15 の代償）。投稿をやり直す前に、latestTs より後の自分の投稿をスレッドで探せば（relayedBefore と同じ考え）ほぼ消せる。
+- readying が打ち消しか上限で ended になると、その間に来たメンションに答えない（「転記しました」も出ない）。ended にするとき latestTs ≠ agreedTs なら、一言出すか pending に戻す。
+- label の段のあと、statusSync が読む前の短い間に来たメンションには受け付けの返信が出ず、settle が消す。
+- statusSync は「自分の最新のコメント」が ready の印かで判定するので、label の段が poll をまたいで遅れ、その間に転記のコメントが足されると、Ready の知らせが spec talk の知らせと重なりうる。spec の印を持つ自分のコメントのうち最新で判定すれば直る。
+- comment の段がラベルの今の状態を見ない（人が先に Ready にした Issue にも ready の印を書く）。打ち消しは label の段からだけ。閉じているかの確かめも label の段だけ。
+- statusSync の抑止は Issue が開いているかを見ない。ラベルの動かない spec-ready の印が残ると、のちの人の Ready_Eng → Ready の知らせを抑える。
+- comment の段の `since=stepAt` はローカルの時計（ずれると印のコメントが重なりうる）。
+- driveSpec がリースを失っても poll の leaseLost に出ない。リースを失ったあとの settle で ERROR_LEASE_LOST が重なる。
+- collectedTs を書いたあとに止まる・markCollected が失敗する場合（次の collect が上書きするので無害）。
+- readWork が engReason / confirmed / thread の形を確かめない（work.json は collect しか書かない）。
+- message の maskSecrets で伸びる分を長さの検査に数えない（メンションの 40 文字の見込みで吸収）。
+- orca が新しく拾う・拾い直すたびにコメントを読む（予算）。判定中・キューで止めて戻すと、古い印をもう一度数える（関門は厳しい側）。
+- orca の状態ファイルを作り直して世代が 1 に戻ると、古い ready の印を使い終えられない（関門は厳しい側）。
+
+コードの整理
+
+- spec-markers.ts の cancel を先に試す理由のコメントが紛らわしい。
+- poll.ts で同期の settleSpecTalks を Promise.resolve().then で包んでいる。
+- apply.ts の 'state changed' の文字列が ERROR_STATE_CHANGED と別になっている。
+- コメントのページ読みのループが 3 つ目の写しになっている。
+
+テストの不足
+
+- 壊れた印の読み取り。遷移（closed → ended、Backlog → Ready_Eng の継続、→ Backlog で waiting / pending が変わらない）。
+- SPK-C5 の `doesNotMatch(/secret/)` が何も確かめていない。SPK-D1 が key の有無しか見ていない。
+- 印の無い本文への追記、R20 の判定の順、R16 の新しい行での拒否、A11 と実際の ready コメント。
+- ST-SP3 で先送りした poll が行を保存しないこと。specReady のあとでラベルがほかへ動く場合。
+- CRLF の本文、壊れた intake の設定、二重の ready。autoReady の無い拾う元が必ず In review になること（auto-config.ts で構造的に保証）。
+- fixture `intake-spec-ready.json` を書き手の出力で固定していない（`specReadyMarker(...)` が fixture の最後の行と等しいと確かめる 1 行を足す）。
+
+文言
+
+- SKILL.md の relay の行が "without starting Claude" のまま（直後の文で補っている）。procedure.md は engReason を「null のとき」とだけ書くが、コードは空文字も無いとみなす。
+- README に capped の例外が無い。新しい段落を固定する SK の文書テストが無い。
