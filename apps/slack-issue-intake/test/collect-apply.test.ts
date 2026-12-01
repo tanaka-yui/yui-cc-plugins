@@ -107,7 +107,7 @@ test('CA4 askにメンション・エスケープ・案内を付けてwaiting', 
   assert.equal(f.read(id)?.rounds, 1)
   assert.equal(
     f.server.requests.at(-1)?.params.text,
-    '<@U012AB3CD> &lt;!channel&gt; こういうことですか？\n1. いつから？\n\n（このスレッドに返信してください。返信をもとに Issue を作成します）',
+    '<@U012AB3CD> &lt;!channel&gt; こういうことですか？\n1. いつから？\n\n（このスレッドでボットにメンションして返信してください。返信をもとに Issue を作成します）',
   )
   assert.ok(!existsSync(c.paths.dir))
 })

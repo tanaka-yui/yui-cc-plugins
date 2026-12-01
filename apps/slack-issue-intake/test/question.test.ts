@@ -16,7 +16,7 @@ import type { TranscriptEntry } from '../lib/types.ts'
 import type { SlackReply } from './helpers.ts'
 
 const COMMIT = 'abc123def456'
-const PROPOSE = '起票してほしい場合は、このスレッドにそう返信してください'
+const PROPOSE = '起票してほしい場合は、このスレッドでボットにメンションしてそう返信してください'
 const questionText = (kind: string, body = '請求書の締め日はいつですか？') =>
   kindText('質問', { 質問の種類: kind, 本文: body })
 const questionFields = (kind: string) => {

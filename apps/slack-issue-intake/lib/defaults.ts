@@ -403,7 +403,10 @@ export const ERROR_CHANNEL_NOT_FOUND = 'channel_not_found'
 export const REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/
 export const LABEL_WRITE_PERMISSIONS: readonly string[] = ['ADMIN', 'MAINTAIN', 'WRITE']
 // Slack に出す固定文言（{url} {problems} {label} {options} を置き換える）
-export const MSG_QUESTION_FOOTER = '（このスレッドに返信してください。返信をもとに Issue を作成します）'
+// スレッドでボットに返すときの案内は、どの場面でも「メンションして返信」にそろえる（起票したあとはメンションした返信だけを読むため）。
+// 起票前の聞き返しと「質問する」は、メンションの無い返信も今までどおり読む
+export const MSG_QUESTION_FOOTER =
+  '（このスレッドでボットにメンションして返信してください。返信をもとに Issue を作成します）'
 export const MSG_CREATED = 'Issue を作成しました: {url}'
 // 質問への回答（{n} {links} を置き換える）
 export const MAX_ANSWER_ROUNDS = 3
@@ -412,8 +415,8 @@ export const ANSWER_MAX_SOURCES = 5
 export const MSG_ANSWER_SOURCES = '根拠にしたドキュメント:\n{links}'
 export const MSG_ANSWER_NO_SOURCE = 'ドキュメントで根拠を確かめられませんでした。確認をお願いします'
 // 起票の提案の定型文。collect は自分の投稿にこの文があるかで、提案済みかを見分ける
-export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドにそう返信してください'
-export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドに返信してください）'
+export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドでボットにメンションしてそう返信してください'
+export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドでボットにメンションして返信してください）'
 export const MSG_CLOSE_HANDOFF = '回答の上限（{n} 回）に達したので、ここからは担当者が対応します'
 // spec talk（メンションに答えて仕様を詰め、合意したら Ready にする。lib/spec-markers.ts）。話せるのはこの 2 つのステータスの Issue だけ
 export const SPEC_STATUSES = [STATUS_BACKLOG, STATUS_READY_ENG] as const
