@@ -408,6 +408,8 @@ export const LABEL_WRITE_PERMISSIONS: readonly string[] = ['ADMIN', 'MAINTAIN', 
 export const MSG_QUESTION_FOOTER =
   '（このスレッドでボットにメンションして返信してください。返信をもとに Issue を作成します）'
 export const MSG_CREATED = 'Issue を作成しました: {url}'
+// 聞き返しに答えてもらってから作ったとき。答えを使ったことが分かるように言う（relink の語は末尾に残す）
+export const MSG_CREATED_ANSWERED = 'いただいた回答を反映して Issue を作成しました: {url}'
 // 質問への回答（{n} {links} を置き換える）
 export const MAX_ANSWER_ROUNDS = 3
 export const ANSWER_MAX_CHARS = 3000
@@ -736,7 +738,7 @@ export const adoptCursorKey = (repo: string): string => `adopt_cursor:${repo}`
 export const adoptSweepKey = (repo: string): string => `adopt_sweep:${repo}`
 export const MSG_ADOPTED = '📌 この Issue をスレッドで管理します: {repo}#{number} {title}\n{url}\nステータス: {status}'
 export const ADOPTED_CLOSED_NOTE = '（閉じています）'
-// relink がスレッドを見分ける語。MSG_CREATED / MSG_CREATED_TIMEOUT と MSG_ADOPTED の固定部分（RL1 が一致を確かめる）。
+// relink がスレッドを見分ける語。MSG_CREATED / MSG_CREATED_ANSWERED / MSG_CREATED_TIMEOUT と MSG_ADOPTED の固定部分（RL1 が一致を確かめる）。
 // 文言を変えるときは、前の版の投稿も見分けられるよう、ここは古い語のまま残す
 export const RELINK_CREATED_PHRASE = 'Issue を作成しました: '
 export const RELINK_ADOPTED_PHRASE = 'この Issue をスレッドで管理します: '

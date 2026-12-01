@@ -34,6 +34,7 @@ import {
   MSG_ANSWER_SOURCES,
   MSG_CLOSE_HANDOFF,
   MSG_CREATED,
+  MSG_CREATED_ANSWERED,
   MSG_CREATED_TIMEOUT,
   MSG_FAILED,
   MSG_QUESTION_FOOTER,
@@ -238,7 +239,11 @@ export const driveOne = async (ctx: DriveContext, s: Submission): Promise<DriveO
         : escapeMrkdwn(s.decision.message)
   } else if (s.state === 'notifying') {
     if (!s.issueUrl) return fail('Issue URL がありません')
-    text = (s.timedOutAt ? MSG_CREATED_TIMEOUT : MSG_CREATED).replace('{url}', s.issueUrl)
+    // 聞き返したうえで時間切れでなければ、答えをもとに作っている
+    text = (s.timedOutAt ? MSG_CREATED_TIMEOUT : s.rounds > 0 ? MSG_CREATED_ANSWERED : MSG_CREATED).replace(
+      '{url}',
+      s.issueUrl,
+    )
   } else if (s.state === 'rejecting')
     text = MSG_REJECTED.replace('{problems}', escapeMrkdwn(s.problems.join(PROBLEM_SEPARATOR)))
   if (!renew()) return out(ERROR_LEASE_LOST, true)
