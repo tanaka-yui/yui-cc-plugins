@@ -424,6 +424,8 @@ export const SPEC_MAX_ROUNDS = 6
 export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
 export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
 export const SPEC_SECTION_HEADING = '## 確定した仕様'
+// 本文の「確定した仕様」の節の終わりの印。2 回目の合意で、置き換える範囲をここまでに限る（後ろの人の文を残す）
+export const SPEC_SECTION_END = '<!-- slack-issue-intake:spec-section-end -->'
 // Slack の chat.postMessage の text の推奨の上限。超えると複数の投稿に分かれうる
 export const SLACK_TEXT_MAX = 4000
 // confirm の投稿の先頭に付けるメンション（<@ID> など）に見込む文字数

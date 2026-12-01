@@ -10,6 +10,7 @@ import {
   MAX_ACTION_ATTEMPTS,
   MAX_ITEMS_PER_RUN,
   SPEC_MAX_ROUNDS,
+  SPEC_SECTION_END,
   SPEC_SECTION_HEADING,
   SPEC_TEXT,
   STATUS_MAX_ATTEMPTS,
@@ -707,6 +708,8 @@ const section = (agreedSec: number, summary: string): string =>
       .replace('{name}', `name-${REPORTER}`),
     '',
     neutralizeMentions(summary),
+    '',
+    SPEC_SECTION_END,
   ].join('\n')
 const lastLine = (text: string): string | undefined =>
   text

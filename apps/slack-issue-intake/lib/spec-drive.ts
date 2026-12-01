@@ -8,6 +8,7 @@ import {
   ISSUE_SCAN_PER_PAGE,
   MSG_ANSWER_SOURCES,
   REPLY_TEXT,
+  SPEC_SECTION_END,
   SPEC_SECTION_HEADING,
   SPEC_TEXT,
   STATUS_MAX_ATTEMPTS,
@@ -54,24 +55,30 @@ const META_LINE = new RegExp(
   `^${SPEC_TEXT.sectionMeta.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\{(?:at|name)\\\}/g, '.+')}$`,
 )
 
-// 本文の「確定した仕様」の節を section にする。節は見出しの行とその次の空でない行（合意の行）で見分け、
-// 最後の行の印の手前（印が無ければ末尾）まで置き換える。無ければ印の手前に足す。同じ section で何度呼んでも同じ本文になる
+// 本文の「確定した仕様」の節を section にする。節は見出しの行とその次の空でない行（合意の行）で始まり、
+// SPEC_SECTION_END の行で終わる。終わりの印のある最後の節だけを置き換え、その後ろの文（人が書き足した文・intake の印）は
+// 残す。終わりの印の無い節（人が消した、など）は触らず、最後の行の印の手前（印が無ければ末尾）に新しい節を足す。
+// 同じ section で何度呼んでも同じ本文になる
 export const withSpecSection = (body: string, section: string, marker: string): string => {
   const lines = body.split(/\r?\n/)
-  const end = lastLineIsMarker(body, marker) ? lines.lastIndexOf(marker) : lines.length
-  const head = lines.slice(0, end)
-  const start = head.findIndex(
-    (l, i) =>
-      l.trim() === SPEC_SECTION_HEADING &&
-      META_LINE.test(
-        head
-          .slice(i + 1)
-          .find((n) => n.trim())
-          ?.trim() ?? '',
-      ),
-  )
-  const kept = (start >= 0 ? head.slice(0, start) : head).join('\n').trimEnd()
-  return [kept, section, lines.slice(end).join('\n')].filter(Boolean).join('\n\n')
+  const tail = lastLineIsMarker(body, marker) ? lines.lastIndexOf(marker) : lines.length
+  const head = lines.slice(0, tail)
+  const isStart = (i: number): boolean =>
+    head[i]?.trim() === SPEC_SECTION_HEADING &&
+    META_LINE.test(
+      head
+        .slice(i + 1)
+        .find((n) => n.trim())
+        ?.trim() ?? '',
+    )
+  const endOf = (i: number): number => head.findIndex((l, j) => j > i && l.trim() === SPEC_SECTION_END)
+  const start = head.findLastIndex((_, i) => isStart(i) && endOf(i) >= 0)
+  if (start < 0) return [head.join('\n').trimEnd(), section, lines.slice(tail).join('\n')].filter(Boolean).join('\n\n')
+  const after = lines
+    .slice(endOf(start) + 1)
+    .join('\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+  return [head.slice(0, start).join('\n').trimEnd(), section, after].filter(Boolean).join('\n\n')
 }
 
 // 本文に足す節。合意した時刻は合意のメンションの ts から作る（やり直しても同じ文にする）。summary は GitHub の
@@ -85,6 +92,8 @@ const sectionText = (row: SpecTalkRow, agreedTs: string, summary: string): strin
       .replace('{name}', () => headingName(row.agreedName ?? REPLY_TEXT.unknownName)),
     '',
     neutralizeMentions(summary),
+    '',
+    SPEC_SECTION_END,
   ].join('\n')
 
 // spec の決定を 1 件進める。reply・confirm・end は投稿してから状態を保存する（投稿に失敗したら pending のまま）。
