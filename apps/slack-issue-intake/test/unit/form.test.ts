@@ -7,6 +7,8 @@ import {
   FORM_TITLE_MAX_UNITS,
   MAX_FILES_PER_MESSAGE,
   PRIORITIES,
+  SLACK_APP_NAME,
+  SLACK_APP_NAME_MAX,
   SLACK_BOT_SCOPES,
 } from '../../lib/defaults.ts'
 import {
@@ -20,9 +22,10 @@ import {
   renderWorkflowMessage,
   triggerDefinition,
 } from '../../lib/form.ts'
-import { manifestObject, renderManifest } from '../../lib/guide.ts'
+import { appNameOf, manifestObject, renderManifest, slackAppName } from '../../lib/guide.ts'
 import { asArray, asObject, asString, get } from '../../lib/json.ts'
 import { parseSubmission } from '../../lib/parse.ts'
+import { homeForName } from '../../lib/paths.ts'
 import { manifestHash } from '../../lib/slack-cli.ts'
 import { CHANNEL, kindText, REPORTER } from '../fixtures/slack-messages.ts'
 
@@ -32,8 +35,9 @@ import { test } from 'node:test'
 import type { Json } from '../../lib/json.ts'
 import type { FormKind } from '../../lib/types.ts'
 
+const APP = 'Issue Intake (ws1)'
 const WORKFLOW_IDS = ['issue_intake_bug', 'issue_intake_request', 'issue_intake_feature', 'issue_intake_question']
-const workflowOf = (kind: FormKind): Json | undefined => get(formManifestObject([]), 'workflows', kind.workflowId)
+const workflowOf = (kind: FormKind): Json | undefined => get(formManifestObject(APP, []), 'workflows', kind.workflowId)
 const step = (kind: FormKind, index: number): Json | undefined => asArray(get(workflowOf(kind), 'steps'))?.[index]
 const elements = (kind: FormKind): Json[] => asArray(get(step(kind, 0), 'inputs', 'fields', 'elements')) ?? []
 const byName = (kind: FormKind, name: string): Json | undefined => elements(kind).find((e) => get(e, 'name') === name)
@@ -47,10 +51,10 @@ const asObjectOrEmpty = (v: Json | undefined): Record<string, Json> => asObject(
 const titleUnits = (s: string): number => [...s].reduce((n, c) => n + ((c.codePointAt(0) ?? 0) < 128 ? 1 : 3), 0)
 
 test('FM1 通常のマニフェストは変えず、フォーム付きは 3 つのワークフローと権限を足す', () => {
-  assert.equal(get(manifestObject(), 'settings', 'org_deploy_enabled'), false)
-  assert.equal(get(manifestObject(), 'workflows'), undefined)
-  assert.ok(!renderManifest().includes('triggers:write'))
-  const form = formManifestObject([])
+  assert.equal(get(manifestObject(APP), 'settings', 'org_deploy_enabled'), false)
+  assert.equal(get(manifestObject(APP), 'workflows'), undefined)
+  assert.ok(!renderManifest(APP).includes('triggers:write'))
+  const form = formManifestObject(APP, [])
   assert.equal(get(form, 'settings', 'org_deploy_enabled'), true)
   assert.equal(get(form, 'settings', 'token_rotation_enabled'), false)
   assert.deepEqual(get(form, 'oauth_config', 'scopes', 'bot'), [
@@ -65,8 +69,8 @@ test('FM1 通常のマニフェストは変えず、フォーム付きは 3 つ�
     [...FORM_EXTRA_SCOPES],
     ['channels:read', 'groups:read', 'chat:write.public', 'channels:join', 'bookmarks:write'],
   )
-  assert.ok(!renderFormManifest([]).includes('triggers:write'))
-  assert.deepEqual(get(form, 'display_information'), get(manifestObject(), 'display_information'))
+  assert.ok(!renderFormManifest(APP, []).includes('triggers:write'))
+  assert.deepEqual(get(form, 'display_information'), get(manifestObject(APP), 'display_information'))
   assert.deepEqual(Object.keys(asObjectOrEmpty(get(form, 'workflows'))), WORKFLOW_IDS)
   for (const kind of FORM_KINDS)
     assert.deepEqual(
@@ -147,7 +151,7 @@ test('FM5 おすすめにする ID は , でつないで 1 回で渡す', () => 
 
 test('FM6/FM7 複数リポジトリだけ任意の選択欄を作り、指紋へ反映する', () => {
   const repos = ['acme/app', 'acme/web']
-  const manifest = formManifestObject(repos)
+  const manifest = formManifestObject(APP, repos)
   for (const kind of FORM_KINDS) {
     const workflow = get(manifest, 'workflows', kind.workflowId)
     const steps = asArray(get(workflow, 'steps')) ?? []
@@ -158,10 +162,10 @@ test('FM6/FM7 複数リポジトリだけ任意の選択欄を作り、指紋へ
     assert.match(String(get(steps[1], 'inputs', 'message')), /\*リポジトリ:\* {{steps.0.fields.repo}}/)
     assert.equal(get(workflow, 'input_parameters', 'channel_id', 'is_required'), true)
   }
-  assert.ok(!renderFormManifest([]).includes('"name": "repo"'))
-  assert.ok(!renderFormManifest(['acme/app']).includes('"name": "repo"'))
-  assert.equal(manifestHash([]), manifestHash(['acme/app']))
-  assert.notEqual(manifestHash([]), manifestHash(repos))
+  assert.ok(!renderFormManifest(APP, []).includes('"name": "repo"'))
+  assert.ok(!renderFormManifest(APP, ['acme/app']).includes('"name": "repo"'))
+  assert.equal(manifestHash(APP, []), manifestHash(APP, ['acme/app']))
+  assert.notEqual(manifestHash(APP, []), manifestHash(APP, repos))
 })
 
 test('LK1 リンクはチーム ID の有無を扱い、チャンネルの側の手順を先にする', () => {
@@ -172,7 +176,7 @@ test('LK1 リンクはチーム ID の有無を扱い、チャンネルの側の
   assert.equal(channelLink('C0123456789', null), 'https://slack.com/app_redirect?channel=C0123456789')
   assert.equal(channelAppLink('C0123456789', 'T0ACME001'), 'slack://channel?team=T0ACME001&id=C0123456789')
   assert.equal(channelLink('C&1', 'T 1'), 'https://slack.com/app_redirect?channel=C%261&team=T%201')
-  const steps = featureSteps('C0123456789', 'T0ACME001')
+  const steps = featureSteps(APP, 'C0123456789', 'T0ACME001')
   assert.ok(
     steps.startsWith(
       '\n  1. 起票のチャンネルを開きます: https://slack.com/app_redirect?channel=C0123456789&team=T0ACME001\n     Slack のアプリで開くなら: slack://channel?team=T0ACME001&id=C0123456789\n  2. ',
@@ -187,7 +191,7 @@ test('LK1 リンクはチーム ID の有無を扱い、チャンネルの側の
   ])
     assert.ok(steps.includes(text), text)
   assert.ok(!steps.slice(steps.indexOf('管理画面')).includes('://'))
-  const noTeam = featureSteps('C0123456789', null)
+  const noTeam = featureSteps(APP, 'C0123456789', null)
   assert.ok(!noTeam.includes('team=') && !noTeam.includes('slack://'))
 })
 
@@ -205,12 +209,12 @@ test('FM8 「質問する」は題と優先度の欄を持たず、質問の種�
   const message = renderWorkflowMessage(kind, true)
   assert.ok(!message.includes('タイトル') && !message.includes('優先度'))
   assert.match(message, /^\*カテゴリ:\* 質問\n\*リポジトリ:\* {{steps.0.fields.repo}}$/m)
-  assert.ok(featureSteps(CHANNEL, null).includes(`の ${FORM_KINDS.length} つを選び`))
+  assert.ok(featureSteps(APP, CHANNEL, null).includes(`の ${FORM_KINDS.length} つを選び`))
 })
 
 test('FM9 向き先の候補があれば「質問する」以外に任意の向き先の選択を出し、指紋へ反映する', () => {
   const branches = ['develop', 'main']
-  const manifest = formManifestObject(['acme/app'], branches)
+  const manifest = formManifestObject(APP, ['acme/app'], branches)
   for (const kind of FORM_KINDS) {
     const workflow = get(manifest, 'workflows', kind.workflowId)
     const steps = asArray(get(workflow, 'steps')) ?? []
@@ -238,7 +242,7 @@ test('FM9 向き先の候補があれば「質問する」以外に任意の向�
     assert.ok(r.kind === 'ok' && r.fields.base === 'main', kind.key)
   }
   // 複数リポジトリなら、リポジトリの欄の次に置く
-  const both = formManifestObject(['acme/app', 'acme/web'], branches)
+  const both = formManifestObject(APP, ['acme/app', 'acme/web'], branches)
   const bug = asArray(
     get(asArray(get(both, 'workflows', 'issue_intake_bug', 'steps'))?.[0], 'inputs', 'fields', 'elements'),
   )
@@ -246,10 +250,13 @@ test('FM9 向き先の候補があれば「質問する」以外に任意の向�
     bug?.slice(0, 4).map((e) => get(e, 'name')),
     ['title', 'priority', 'repo', 'base'],
   )
-  assert.equal(renderFormManifest([]), renderFormManifest([], []))
-  assert.equal(manifestHash(['acme/app']), manifestHash(['acme/app'], []))
-  assert.notEqual(manifestHash(['acme/app']), manifestHash(['acme/app'], branches))
-  assert.notEqual(manifestHash(['acme/app'], branches), manifestHash(['acme/app'], ['develop', 'main', 'release']))
+  assert.equal(renderFormManifest(APP, []), renderFormManifest(APP, [], []))
+  assert.equal(manifestHash(APP, ['acme/app']), manifestHash(APP, ['acme/app'], []))
+  assert.notEqual(manifestHash(APP, ['acme/app']), manifestHash(APP, ['acme/app'], branches))
+  assert.notEqual(
+    manifestHash(APP, ['acme/app'], branches),
+    manifestHash(APP, ['acme/app'], ['develop', 'main', 'release']),
+  )
 })
 test('FM10 任意の複数行の項目だけ、未入力のときに出す「記載なし」を既定値にする', () => {
   for (const kind of FORM_KINDS)
@@ -261,4 +268,21 @@ test('FM10 任意の複数行の項目だけ、未入力のときに出す「記
       )
   assert.equal(get(byName(kindOf('bug'), 'error_log'), 'default'), '記載なし')
   assert.equal(get(byName(kindOf('bug'), 'symptom'), 'default'), undefined)
+})
+
+test('FM11 アプリとボットの名前にホームの名前を付け、Slack の上限の 35 文字に収める', () => {
+  assert.equal(slackAppName(null), SLACK_APP_NAME)
+  assert.equal(slackAppName('sandbox'), 'Issue Intake (sandbox)')
+  assert.equal(appNameOf(homeForName('sandbox')), 'Issue Intake (sandbox)')
+  assert.equal(appNameOf(homeForName(null)), SLACK_APP_NAME)
+  const fits = 'a'.repeat(20)
+  assert.equal(slackAppName(fits), `Issue Intake (${fits})`)
+  assert.equal(slackAppName(fits).length, SLACK_APP_NAME_MAX)
+  const long = slackAppName('b'.repeat(32))
+  assert.equal(long.length, SLACK_APP_NAME_MAX)
+  assert.ok(long.endsWith('…)'))
+  assert.equal(get(manifestObject(APP), 'display_information', 'name'), APP)
+  assert.equal(get(manifestObject(APP), 'features', 'bot_user', 'display_name'), APP)
+  // 名前が変わればマニフェストの指紋も変わり、次の setup が deploy し直す
+  assert.notEqual(manifestHash(APP, []), manifestHash(SLACK_APP_NAME, []))
 })

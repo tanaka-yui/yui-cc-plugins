@@ -30,11 +30,11 @@ import {
   REPO_PATTERN,
   SETUP_STEPS,
   SETUP_TEXT,
-  SLACK_APP_NAME,
   SLACK_TOKEN_INVALID_ERRORS,
 } from '../defaults.ts'
 import { channelAppLink, channelLink, featureSteps, formTitles } from '../form.ts'
 import { createGh, findGhPath, ghAuthOk, labelsHash, repoInfo } from '../github.ts'
+import { appNameOf } from '../guide.ts'
 import { asArray, asString, get, parseJson } from '../json.ts'
 import { knowledgeDir, readKnowledgeMeta } from '../knowledge.ts'
 import { runOrca } from '../orca.ts'
@@ -155,14 +155,17 @@ const pickChannel = async (p: Prompter, token: string): Promise<Picked<string>> 
     }
     if (!found.ok) return { ok: false, code: fail(fill(SETUP_TEXT.channelFailed, { error: found.error })) }
     if (!found.channel) {
-      say(fill(SETUP_TEXT.channelNotFound, { app: SLACK_APP_NAME }))
+      say(fill(SETUP_TEXT.channelNotFound, { app: appNameOf(intakeHome()) }))
       continue
     }
     const channel = found.channel
     if (!channel.isPrivate && !channel.isMember) {
       const joined = await joinChannel(slack, channel.id, deadline())
       if (!joined.ok)
-        return { ok: false, code: fail(fill(SETUP_TEXT.joinFailed, { error: joined.error, app: SLACK_APP_NAME })) }
+        return {
+          ok: false,
+          code: fail(fill(SETUP_TEXT.joinFailed, { error: joined.error, app: appNameOf(intakeHome()) })),
+        }
     }
     say(fill(SETUP_TEXT.channelChosen, { name: channel.name, id: channel.id }))
     return { ok: true, value: channel.id }
@@ -444,7 +447,11 @@ const wizard = async (): Promise<number> => {
   const project = slackProject(home)
   const app = deployedApp(project)
   const existing = loadConfig(home)
-  const hash = manifestHash(existing ? formRepos(existing) : [], existing ? formBranches(existing) : [])
+  const hash = manifestHash(
+    appNameOf(home),
+    existing ? formRepos(existing) : [],
+    existing ? formBranches(existing) : [],
+  )
   let token = loadToken(paths.secrets)
   const manualApp = Boolean(token) && !app
   const deploy = (expected: string, teamId: string | null): number => {
@@ -654,7 +661,7 @@ const wizard = async (): Promise<number> => {
     heading(8, SETUP_TEXT.stepKnowledge)
     if (child(['knowledge']) !== 0) say(fill(SETUP_TEXT.knowledgeFailed, { knowledge: makeCommand(home, 'knowledge') }))
   }
-  const formHash = manifestHash(formRepos(formConfig), formBranches(formConfig))
+  const formHash = manifestHash(appNameOf(home), formRepos(formConfig), formBranches(formConfig))
   if (!manualApp && readDeployedHash(project) !== formHash) {
     const code = deploy(formHash, deployedApp(project)?.teamId || formConfig.slack.teamId)
     if (code !== 0) return code
@@ -676,7 +683,11 @@ const wizard = async (): Promise<number> => {
   if (approved !== 0) return approved
   // ボットでは入力欄にボタンを出せなかったときは、9段目の出力が流れているので、画面での手順をもう一度示す
   if (readMeta(paths.db, FORM_META_FEATURED) === FORM_FEATURED_MANUAL)
-    say(fill(SETUP_TEXT.featureByHand, { steps: featureSteps(config.channel, config.slack.teamId || null) }))
+    say(
+      fill(SETUP_TEXT.featureByHand, {
+        steps: featureSteps(appNameOf(home), config.channel, config.slack.teamId || null),
+      }),
+    )
   say(fill(SETUP_TEXT.finished, { title: formTitles(), inspect: cliCommand(home, 'inspect --raw') }))
   say(fill(SETUP_TEXT.finishedLink, { link: channelLink(config.channel, config.slack.teamId || null) }))
   if (config.slack.teamId)

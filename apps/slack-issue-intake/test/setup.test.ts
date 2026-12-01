@@ -1,6 +1,7 @@
 import { loadConfig, saveConfig } from '../lib/config.ts'
 import { openDb, setMeta } from '../lib/db.ts'
 import { FORM_META_TRIGGER_ID, labelsHashKey, SETUP_STEPS } from '../lib/defaults.ts'
+import { appNameOf } from '../lib/guide.ts'
 import { asObject, get } from '../lib/json.ts'
 import { homePaths } from '../lib/paths.ts'
 import { permissionStatus } from '../lib/permissions.ts'
@@ -469,7 +470,10 @@ test('SU26 初回に複数のリポジトリを設定し、フォームを deplo
     assert.ok(ghCalls(f.gh.log).some((c) => c.argv[0] === 'label' && c.argv[1] === 'list' && c.argv.includes(repo)))
   assert.equal(f.cliCalls('deploy').length, 2)
   const { manifestHash } = await import('../lib/slack-cli.ts')
-  assert.equal(readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(), manifestHash(['acme/app', 'acme/web']))
+  assert.equal(
+    readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
+    manifestHash(appNameOf(f.home), ['acme/app', 'acme/web']),
+  )
   assert.ok(!r.stdout.includes('ターミナルで make setup'))
 })
 test('SU27 リポジトリを追加し、既存のボタンを重ねず deploy し直す', async (t) => {
@@ -762,7 +766,7 @@ test('SU29 既定ブランチと develop / main / master が 2 つ以上あれ�
   const { manifestHash } = await import('../lib/slack-cli.ts')
   assert.equal(
     readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
-    manifestHash(['acme/app'], ['main', 'develop']),
+    manifestHash(appNameOf(f.home), ['acme/app'], ['main', 'develop']),
   )
   // 候補を持つリポジトリは再実行で聞き直さない
   const deploys = f.cliCalls('deploy').length

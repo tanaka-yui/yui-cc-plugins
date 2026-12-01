@@ -10,7 +10,6 @@ import {
   FORM_SUBMIT_LABEL,
   MAX_FILES_PER_MESSAGE,
   PRIORITIES,
-  SLACK_APP_NAME,
   SLACK_APP_REDIRECT_URL,
   SLACK_BOT_SCOPES,
   SLACK_CHANNEL_DEEP_LINK,
@@ -118,8 +117,12 @@ export const formWorkflow = (
 })
 
 // guide のマニフェストに、フォームのワークフローとボタン用の権限を足す。新規の作成も既存への deploy と同じ v1 で検証させるため _metadata は書かない。workflows を持つアプリは org_deploy_enabled が必須
-export const formManifestObject = (repos: readonly string[], branches: readonly string[] = []): JsonObject => {
-  const base = manifestObject()
+export const formManifestObject = (
+  app: string,
+  repos: readonly string[],
+  branches: readonly string[] = [],
+): JsonObject => {
+  const base = manifestObject(app)
   return {
     ...base,
     oauth_config: { scopes: { bot: [...SLACK_BOT_SCOPES, ...FORM_EXTRA_SCOPES] } },
@@ -127,8 +130,8 @@ export const formManifestObject = (repos: readonly string[], branches: readonly 
     workflows: Object.fromEntries(FORM_KINDS.map((kind) => [kind.workflowId, formWorkflow(kind, repos, branches)])),
   }
 }
-export const renderFormManifest = (repos: readonly string[], branches: readonly string[] = []): string =>
-  JSON.stringify(formManifestObject(repos, branches), null, 2)
+export const renderFormManifest = (app: string, repos: readonly string[], branches: readonly string[] = []): string =>
+  JSON.stringify(formManifestObject(app, repos, branches), null, 2)
 
 // Slack CLI の trigger create --trigger-def に渡す定義。投稿先は押した場所によらず設定のチャンネルに固定する
 export const triggerDefinition = (channel: string, kind: FormKind): JsonObject => ({
@@ -149,10 +152,10 @@ export const channelLink = (channel: string, teamId: string | null): string =>
   `${SLACK_APP_REDIRECT_URL}?channel=${encodeURIComponent(channel)}${teamId ? `&team=${encodeURIComponent(teamId)}` : ''}`
 export const channelAppLink = (channel: string, teamId: string): string =>
   `${SLACK_CHANNEL_DEEP_LINK}?team=${encodeURIComponent(teamId)}&id=${encodeURIComponent(channel)}`
-export const featureSteps = (channel: string, teamId: string | null): string =>
+export const featureSteps = (app: string, channel: string, teamId: string | null): string =>
   FORM_FEATURE_STEPS.replaceAll('{title}', formTitles())
     .replaceAll('{count}', String(FORM_KINDS.length))
-    .replaceAll('{app}', SLACK_APP_NAME)
+    .replaceAll('{app}', app)
     .replace('{link}', channelLink(channel, teamId))
     .replace('{appLink}', teamId ? `\n     Slack のアプリで開くなら: ${channelAppLink(channel, teamId)}` : '')
 

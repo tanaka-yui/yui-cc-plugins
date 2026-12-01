@@ -1,6 +1,7 @@
 import { getMeta, openDb, setMeta } from '../lib/db.ts'
 import { FORM_KINDS, FORM_META_FEATURED, FORM_META_TRIGGER_ID, FORM_META_URL, formMetaKey } from '../lib/defaults.ts'
 import { renderFormManifest } from '../lib/form.ts'
+import { appNameOf } from '../lib/guide.ts'
 import { asObject, get } from '../lib/json.ts'
 import { homePaths } from '../lib/paths.ts'
 import { BOT_ID, BOT_USER, CHANNEL, TEAM_ID, TEAM_URL } from './fixtures/slack-messages.ts'
@@ -164,7 +165,7 @@ test('FO5 --manifest は設定なしで出し、make setup のアプリが無け
   const env = { SLACK_ISSUE_INTAKE_HOME: tempHome(), SLACK_ISSUE_INTAKE_API_BASE: 'http://127.0.0.1:9/api' }
   const printed = await runCliAsync(['form', '--manifest'], env)
   assert.equal(printed.code, 0, printed.stderr)
-  assert.equal(printed.stdout, `${renderFormManifest([])}\n`)
+  assert.equal(printed.stdout, `${renderFormManifest(appNameOf(env.SLACK_ISSUE_INTAKE_HOME), [])}\n`)
   const missing = await runCliAsync(['form'], env)
   assert.equal(missing.code, 2)
   const f = await fixture(t, { seed: false })

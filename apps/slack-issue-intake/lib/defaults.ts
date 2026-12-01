@@ -82,6 +82,8 @@ export const ERROR_CREATE_SETTLING = 'create settling'
 export const ERROR_GH_ACCOUNT_CHANGED = 'gh account changed'
 export const ERROR_GATE_REFUSED = 'gate refused'
 export const SLACK_APP_NAME = 'Issue Intake'
+// Slack のマニフェストの display_information.name の上限（bot_user.display_name は 80 文字なので、こちらに合わせる）
+export const SLACK_APP_NAME_MAX = 35
 export const SLACK_BOT_SCOPES: readonly string[] = [
   'channels:history',
   'groups:history',

@@ -120,8 +120,10 @@ export const deployedApp = (project: SlackProject): { appId: string; teamId: str
   }
 }
 
-export const manifestHash = (repos: readonly string[], branches: readonly string[] = []): string =>
-  createHash('sha256').update(renderFormManifest(repos, branches)).digest('hex')
+export const manifestHash = (app: string, repos: readonly string[], branches: readonly string[] = []): string =>
+  createHash('sha256')
+    .update(renderFormManifest(app, repos, branches))
+    .digest('hex')
 export const readDeployedHash = (project: SlackProject): string | null => {
   try {
     return readFileSync(project.manifestHash, 'utf8').trim() || null

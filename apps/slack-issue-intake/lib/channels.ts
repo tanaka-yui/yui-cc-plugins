@@ -4,7 +4,6 @@ import {
   ERROR_CHANNEL_NOT_FOUND,
   ERROR_MISSING_SCOPE,
   SETUP_TEXT,
-  SLACK_APP_NAME,
 } from './defaults.ts'
 import { asArray, asObject, asString, get } from './json.ts'
 import { createSlackClient } from './slack-api.ts'
@@ -83,6 +82,7 @@ export const resolveChannel = async (
   slack: SlackClient,
   input: string,
   deadline: number,
+  app: string,
 ): Promise<{ ok: true; id: string } | { ok: false; error: string }> => {
   const found = await findChannel(slack, input, deadline)
   if (!found.ok) {
@@ -92,13 +92,13 @@ export const resolveChannel = async (
     }
     return { ok: false, error: SETUP_TEXT.channelFailed.replace('{error}', found.error) }
   }
-  if (!found.channel) return { ok: false, error: SETUP_TEXT.channelNotFound.replace('{app}', SLACK_APP_NAME) }
+  if (!found.channel) return { ok: false, error: SETUP_TEXT.channelNotFound.replace('{app}', app) }
   if (!found.channel.isPrivate && !found.channel.isMember) {
     const joined = await joinChannel(slack, found.channel.id, deadline)
     if (!joined.ok)
       return {
         ok: false,
-        error: SETUP_TEXT.joinFailed.replace('{error}', joined.error).replace('{app}', SLACK_APP_NAME),
+        error: SETUP_TEXT.joinFailed.replace('{error}', joined.error).replace('{app}', app),
       }
   }
   return { ok: true, id: found.channel.id }
