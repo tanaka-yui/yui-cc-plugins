@@ -24,6 +24,10 @@ export const slackAppName = (name: string | null): string => {
   return `${SLACK_APP_NAME} (${name.length > room ? `${name.slice(0, room - 1)}…` : name})`
 }
 export const appNameOf = (home: string): string => slackAppName(nameOfHome(home))
+// ワークフローとボタンの名前。アプリの名前と同じく、別のホームのものと見分けられるようホームの名前を付ける
+// （フォームの題は Slack の上限が 24 文字と短いので付けない）
+export const withHomeName = (title: string, name: string | null): string =>
+  name === null ? title : `${title} (${name})`
 export const manifestObject = (app: string): JsonObject => ({
   display_information: { name: app },
   features: { bot_user: { display_name: app, always_online: false } },

@@ -1,9 +1,8 @@
 import { loadConfig, saveConfig } from '../lib/config.ts'
 import { openDb, setMeta } from '../lib/db.ts'
 import { FORM_META_TRIGGER_ID, labelsHashKey, SETUP_STEPS } from '../lib/defaults.ts'
-import { appNameOf } from '../lib/guide.ts'
 import { asObject, get } from '../lib/json.ts'
-import { homePaths } from '../lib/paths.ts'
+import { homePaths, nameOfHome } from '../lib/paths.ts'
 import { permissionStatus } from '../lib/permissions.ts'
 import { loadToken, saveToken } from '../lib/secrets.ts'
 import { slackProject } from '../lib/slack-cli.ts'
@@ -472,7 +471,7 @@ test('SU26 初回に複数のリポジトリを設定し、フォームを deplo
   const { manifestHash } = await import('../lib/slack-cli.ts')
   assert.equal(
     readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
-    manifestHash(appNameOf(f.home), ['acme/app', 'acme/web']),
+    manifestHash(nameOfHome(f.home), ['acme/app', 'acme/web']),
   )
   assert.ok(!r.stdout.includes('ターミナルで make setup'))
 })
@@ -766,7 +765,7 @@ test('SU29 既定ブランチと develop / main / master が 2 つ以上あれ�
   const { manifestHash } = await import('../lib/slack-cli.ts')
   assert.equal(
     readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
-    manifestHash(appNameOf(f.home), ['acme/app'], ['main', 'develop']),
+    manifestHash(nameOfHome(f.home), ['acme/app'], ['main', 'develop']),
   )
   // 候補を持つリポジトリは再実行で聞き直さない
   const deploys = f.cliCalls('deploy').length

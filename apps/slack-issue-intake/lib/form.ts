@@ -15,7 +15,7 @@ import {
   SLACK_CHANNEL_DEEP_LINK,
 } from './defaults.ts'
 import { BASE_SLOT, REPO_SLOT, REPORTER_SLOT, renderKindMessage } from './form-message.ts'
-import { manifestObject } from './guide.ts'
+import { manifestObject, slackAppName, withHomeName } from './guide.ts'
 import { asObject } from './json.ts'
 
 import type { JsonObject } from './json.ts'
@@ -49,10 +49,11 @@ const inputParam = (name: string, type: string, title: string): JsonObject => ({
 // branches は向き先の欄の選択肢（formBranches）。空なら欄を出さず、「質問する」には出さない
 export const formWorkflow = (
   kind: FormKind,
+  name: string | null,
   repos: readonly string[],
   branches: readonly string[] = [],
 ): JsonObject => ({
-  title: kind.title,
+  title: withHomeName(kind.title, name),
   description: kind.description,
   input_parameters: {
     [INPUT.interactivity]: inputParam(INPUT.interactivity, 'slack#/types/interactivity', 'Interactivity'),
@@ -118,25 +119,30 @@ export const formWorkflow = (
 
 // guide のマニフェストに、フォームのワークフローとボタン用の権限を足す。新規の作成も既存への deploy と同じ v1 で検証させるため _metadata は書かない。workflows を持つアプリは org_deploy_enabled が必須
 export const formManifestObject = (
-  app: string,
+  name: string | null,
   repos: readonly string[],
   branches: readonly string[] = [],
 ): JsonObject => {
-  const base = manifestObject(app)
+  const base = manifestObject(slackAppName(name))
   return {
     ...base,
     oauth_config: { scopes: { bot: [...SLACK_BOT_SCOPES, ...FORM_EXTRA_SCOPES] } },
     settings: { ...(asObject(base.settings) ?? {}), org_deploy_enabled: true },
-    workflows: Object.fromEntries(FORM_KINDS.map((kind) => [kind.workflowId, formWorkflow(kind, repos, branches)])),
+    workflows: Object.fromEntries(
+      FORM_KINDS.map((kind) => [kind.workflowId, formWorkflow(kind, name, repos, branches)]),
+    ),
   }
 }
-export const renderFormManifest = (app: string, repos: readonly string[], branches: readonly string[] = []): string =>
-  JSON.stringify(formManifestObject(app, repos, branches), null, 2)
+export const renderFormManifest = (
+  name: string | null,
+  repos: readonly string[],
+  branches: readonly string[] = [],
+): string => JSON.stringify(formManifestObject(name, repos, branches), null, 2)
 
 // Slack CLI の trigger create --trigger-def に渡す定義。投稿先は押した場所によらず設定のチャンネルに固定する
-export const triggerDefinition = (channel: string, kind: FormKind): JsonObject => ({
+export const triggerDefinition = (channel: string, kind: FormKind, name: string | null): JsonObject => ({
   type: 'shortcut',
-  name: kind.title,
+  name: withHomeName(kind.title, name),
   description: kind.description,
   workflow: `#/workflows/${kind.workflowId}`,
   inputs: {
@@ -147,15 +153,16 @@ export const triggerDefinition = (channel: string, kind: FormKind): JsonObject =
 })
 
 // ボタンの題を「」で囲んで並べたもの（「バグを報告」「要望を送る」…）。画面での手順や完了の案内に使う
-export const formTitles = (): string => FORM_KINDS.map((k) => `「${k.title}」`).join('')
+export const formTitles = (name: string | null): string =>
+  FORM_KINDS.map((k) => `「${withHomeName(k.title, name)}」`).join('')
 export const channelLink = (channel: string, teamId: string | null): string =>
   `${SLACK_APP_REDIRECT_URL}?channel=${encodeURIComponent(channel)}${teamId ? `&team=${encodeURIComponent(teamId)}` : ''}`
 export const channelAppLink = (channel: string, teamId: string): string =>
   `${SLACK_CHANNEL_DEEP_LINK}?team=${encodeURIComponent(teamId)}&id=${encodeURIComponent(channel)}`
-export const featureSteps = (app: string, channel: string, teamId: string | null): string =>
-  FORM_FEATURE_STEPS.replaceAll('{title}', formTitles())
+export const featureSteps = (name: string | null, channel: string, teamId: string | null): string =>
+  FORM_FEATURE_STEPS.replaceAll('{title}', formTitles(name))
     .replaceAll('{count}', String(FORM_KINDS.length))
-    .replaceAll('{app}', app)
+    .replaceAll('{app}', slackAppName(name))
     .replace('{link}', channelLink(channel, teamId))
     .replace('{appLink}', teamId ? `\n     Slack のアプリで開くなら: ${channelAppLink(channel, teamId)}` : '')
 

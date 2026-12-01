@@ -448,7 +448,7 @@ const wizard = async (): Promise<number> => {
   const app = deployedApp(project)
   const existing = loadConfig(home)
   const hash = manifestHash(
-    appNameOf(home),
+    nameOfHome(home),
     existing ? formRepos(existing) : [],
     existing ? formBranches(existing) : [],
   )
@@ -661,7 +661,7 @@ const wizard = async (): Promise<number> => {
     heading(8, SETUP_TEXT.stepKnowledge)
     if (child(['knowledge']) !== 0) say(fill(SETUP_TEXT.knowledgeFailed, { knowledge: makeCommand(home, 'knowledge') }))
   }
-  const formHash = manifestHash(appNameOf(home), formRepos(formConfig), formBranches(formConfig))
+  const formHash = manifestHash(nameOfHome(home), formRepos(formConfig), formBranches(formConfig))
   if (!manualApp && readDeployedHash(project) !== formHash) {
     const code = deploy(formHash, deployedApp(project)?.teamId || formConfig.slack.teamId)
     if (code !== 0) return code
@@ -685,10 +685,10 @@ const wizard = async (): Promise<number> => {
   if (readMeta(paths.db, FORM_META_FEATURED) === FORM_FEATURED_MANUAL)
     say(
       fill(SETUP_TEXT.featureByHand, {
-        steps: featureSteps(appNameOf(home), config.channel, config.slack.teamId || null),
+        steps: featureSteps(nameOfHome(home), config.channel, config.slack.teamId || null),
       }),
     )
-  say(fill(SETUP_TEXT.finished, { title: formTitles(), inspect: cliCommand(home, 'inspect --raw') }))
+  say(fill(SETUP_TEXT.finished, { title: formTitles(nameOfHome(home)), inspect: cliCommand(home, 'inspect --raw') }))
   say(fill(SETUP_TEXT.finishedLink, { link: channelLink(config.channel, config.slack.teamId || null) }))
   if (config.slack.teamId)
     say(fill(SETUP_TEXT.finishedAppLink, { link: channelAppLink(config.channel, config.slack.teamId) }))

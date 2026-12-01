@@ -97,7 +97,7 @@ test('SC6 createTrigger / grantTriggerAccess / deleteTrigger は決まった引�
   writeProject(p)
   const kind = FORM_KINDS[0]
   if (!kind) throw new Error('no form kind')
-  const defPath = writeTriggerDef(p, 'C0TARGET01', kind)
+  const defPath = writeTriggerDef(p, 'C0TARGET01', kind, null)
   assert.equal(defPath, triggerDefPath(p, kind))
   const created = createTrigger(cli.path, p, 'T0TEAM001', defPath)
   assert.deepEqual(created, {
