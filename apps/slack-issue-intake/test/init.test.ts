@@ -256,6 +256,55 @@ test('IN22 gh のアカウントは切り替えられる。作成中の起票が
     ['acme/app'],
   )
 })
+test('IN23 gh-account は automation を止め、init で切り替え、有効だったら戻す', async (t) => {
+  const f = await setup(t)
+  assert.equal((await f.init()).code, 0)
+  const before = orcaCalls(f.orca.log).length
+  const r = await runCliAsync(['gh-account'], { ...f.env, FAKE_GH_LOGIN: 'intake-bot-2', FAKE_ORCA_ENABLED: '1' })
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(
+    r.stdout,
+    /automation を止めました[\s\S]*github=intake-bot -> intake-bot-2[\s\S]*automation を有効に戻しました/,
+  )
+  assert.match(r.stdout, /^github=intake-bot-2$/m)
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot-2')
+  const calls = orcaCalls(f.orca.log).slice(before)
+  const disabled = calls.findIndex((c) => c[1] === 'edit' && c.includes('--disabled'))
+  const enabled = calls.findIndex((c) => c[1] === 'edit' && c.includes('--enabled'))
+  assert.ok(disabled >= 0 && enabled > disabled, JSON.stringify(calls))
+  // 無効だった automation は無効のまま（有効にする呼び出しが増えない）
+  const enables = () => orcaCalls(f.orca.log).filter((c) => c[1] === 'edit' && c.includes('--enabled')).length
+  const enablesBefore = enables()
+  const off = await runCliAsync(['gh-account'], { ...f.env, FAKE_GH_LOGIN: 'intake-bot-3' })
+  assert.equal(off.code, 0, off.stderr)
+  assert.equal(enables(), enablesBefore)
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot-3')
+})
+test('IN24 gh-account は作成中の起票があれば切り替えず、automation を止めたままにする', async (t) => {
+  const f = await setup(t)
+  assert.equal((await f.init()).code, 0)
+  await seedSubmission(f.home, { ts: tsAt(100), state: 'creating' })
+  const before = orcaCalls(f.orca.log).length
+  const r = await runCliAsync(['gh-account'], { ...f.env, FAKE_GH_LOGIN: 'intake-bot-2', FAKE_ORCA_ENABLED: '1' })
+  assert.notEqual(r.code, 0)
+  assert.ok(r.stderr.includes(MSG_GH_SWITCH_BUSY))
+  assert.ok(r.stderr.includes('automation は止めたままです'))
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot')
+  const calls = orcaCalls(f.orca.log).slice(before)
+  assert.ok(calls.some((c) => c[1] === 'edit' && c.includes('--disabled')))
+  assert.ok(!calls.some((c) => c[1] === 'edit' && c.includes('--enabled')))
+})
+test('IN25 gh-account は動いている poll のリースが空くまで待ってから切り替える', async (t) => {
+  const f = await setup(t)
+  assert.equal((await f.init()).code, 0)
+  const db = openDb(homePaths(f.home).db)
+  assert.ok(acquireLease(db, 'run', 'r', new Date(), 2000).ok)
+  db.close()
+  const r = await runCliAsync(['gh-account'], { ...f.env, FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /確認（poll）が終わるのを待っています/)
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot-2')
+})
 test('IN17 thread の開始時刻は初回だけ記録し、引数を検査する', async (t) => {
   const f = await setup(t)
   const args = [

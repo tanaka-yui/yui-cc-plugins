@@ -27,7 +27,7 @@ help:
 	@echo 'make manifest    フォーム付きの Slack アプリのマニフェストを表示する（make manifest | pbcopy でコピー）'
 	@echo 'make slack-form  init のあとに、対象チャンネルへフォームのボタン（ブックマーク）を置く。始めに仕様の索引も作り直す'
 	@echo 'make knowledge   「質問する」に答えるための仕様の索引（リポジトリのドキュメントの写しと AI のまとめ）だけを作り直す'
-	@echo 'make gh-account  gh auth login で変えた gh のアカウントに、設定を切り替える（Slack のアプリは deploy し直さない）'
+	@echo 'make gh-account  gh auth login で変えた gh のアカウントに切り替える。automation を止め、init し、有効なら戻すまでを 1 回で行う（Slack のアプリは deploy し直さない）'
 	@echo 'make init        設定を保存して automation を登録し直す（引数なしなら今の設定のまま。ARGS="--channel <ID> --repo <owner/name>" で渡せる）'
 	@echo '<名前>           ワークスペースの名前（ホームは ~/.slack-issue-intake-<名前>）。setup・manifest・slack-form・knowledge・gh-account・init の後ろに書く。無ければ端末で聞く（例: make setup ws2）'
 
@@ -43,9 +43,10 @@ slack-form:
 knowledge:
 	@$(CLI)$(NAME_ARG) knowledge
 
-# 今の設定のまま init をやり直す。gh のアカウントが変わっていれば設定を書き換える（作成中の起票があれば断る）
+# gh のアカウントの切り替えを 1 回で行う。automation を止め、動いている poll を待ち、init で設定を書き換え、
+# 有効だったら有効に戻す（作成中の起票があれば断り、止めたままにする）
 gh-account:
-	@$(CLI)$(NAME_ARG) init
+	@$(CLI)$(NAME_ARG) gh-account
 
 # init に渡す引数（例: make init ws2 ARGS="--channel C0123 --repo acme/app --every 5"）。無ければ今の設定のまま
 ARGS ?=

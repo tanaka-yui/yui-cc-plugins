@@ -889,6 +889,21 @@ export const MSG_NO_CONFIG = '{home} に設定がありません。{setup} を�
 export const MSG_NO_TOKEN = '{home} にトークンがありません。{setup} を実行するか、{setToken} で登録してください'
 export const MSG_NO_AUTOMATION = '{home} の automation が登録されていません。{setup} を実行してください'
 export const MSG_DESTINATION_FIXED = '送り先は変更できません。{home} を退避してから設定し直してください'
+// make gh-account が、止める前に始まった poll（リース）の終わりを待つ上限と、見に行く間隔
+export const GH_ACCOUNT_LEASE_WAIT_MS = 10 * 60_000
+export const GH_ACCOUNT_LEASE_POLL_MS = 3000
+export const GH_ACCOUNT_TEXT = {
+  listFailed: 'Orca の automation を確かめられません（{error}）。Orca が起動しているか確かめてください',
+  stopFailed: 'automation を止められません（{error}）',
+  stopped: 'automation を止めました',
+  waiting: '動いている確認（poll）が終わるのを待っています…',
+  busy: '確認（poll）が終わりません。automation は止めたままです。少し待ってから {retry} をやり直してください',
+  keptStopped:
+    'アカウントを切り替えられなかったので、automation は止めたままです。理由を直してから {retry} をやり直してください',
+  enableFailed: 'automation を有効に戻せません（{error}）。Orca で有効にしてください',
+  enabled: 'automation を有効に戻しました',
+  done: 'github={login}',
+} as const
 // 作成中の起票は、作り始めたアカウントの Issue を探して二重に作らないようにしている。終わるまでアカウントは切り替えない
 export const MSG_GH_SWITCH_BUSY =
   '作成中の起票があるので、gh のアカウントを切り替えられません。前のアカウントに戻して poll で作成を終えてから、もう一度実行してください'

@@ -21,7 +21,10 @@ else if (args[0] === 'automations') {
     }
     result = { automation: { id: args[2] } }
   } else if (args[1] === 'list')
-    result = { automations: process.env.FAKE_ORCA_EDIT === 'gone' ? [] : [{ id: 'auto-1' }] }
+    result = {
+      automations:
+        process.env.FAKE_ORCA_EDIT === 'gone' ? [] : [{ id: 'auto-1', enabled: process.env.FAKE_ORCA_ENABLED === '1' }],
+    }
   else if (args[1] === 'runs') {
     if (process.env.FAKE_ORCA_RUNS === 'fail') fail('履歴失敗')
     result = { runs: JSON.parse(process.env.FAKE_ORCA_RUNS ?? '[]') }
