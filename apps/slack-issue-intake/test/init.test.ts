@@ -1,11 +1,11 @@
 import { loadConfig, saveConfig } from '../lib/config.ts'
 import { getIssueStatus, getMeta, openDb, trackedIssues } from '../lib/db.ts'
-import { adoptAfterKey, LABEL_SPECS, labelsHashKey } from '../lib/defaults.ts'
+import { adoptAfterKey, LABEL_SPECS, labelsHashKey, MSG_GH_SWITCH_BUSY } from '../lib/defaults.ts'
 import { labelsHash } from '../lib/github.ts'
 import { acquireLease, readLease } from '../lib/lease.ts'
 import { homePaths } from '../lib/paths.ts'
 import { saveToken } from '../lib/secrets.ts'
-import { BOT_ID, BOT_USER, CHANNEL, NOW, NOW_SEC, TEAM_ID, TEAM_URL } from './fixtures/slack-messages.ts'
+import { BOT_ID, BOT_USER, CHANNEL, NOW, NOW_SEC, TEAM_ID, TEAM_URL, tsAt } from './fixtures/slack-messages.ts'
 import {
   fakeGh,
   fakeOrca,
@@ -14,6 +14,7 @@ import {
   runCli,
   runCliAsync,
   seedLegacyDb,
+  seedSubmission,
   startSlack,
   tempHome,
 } from './helpers.ts'
@@ -128,13 +129,12 @@ test('IN7 Orca失敗時は設定を保ち、再実行で完了', async (t) => {
   assert.ok(loadConfig(f.home))
   assert.equal((await f.init()).code, 0)
 })
-test('IN8 送り先・ワークスペース・アカウントを変更しない', async (t) => {
+test('IN8 送り先・ワークスペースを変更しない（gh のアカウントの切り替えは IN22）', async (t) => {
   const f = await setup(t)
   assert.equal((await f.init()).code, 0)
   const before = readFileSync(homePaths(f.home).config, 'utf8')
   for (const args of [['--channel', 'C0999999999']]) assert.equal((await f.init(args)).code, 1)
   assert.equal(readFileSync(homePaths(f.home).config, 'utf8'), before)
-  assert.equal((await f.init([], { FAKE_GH_LOGIN: 'someone' })).code, 1)
   f.changeTeam()
   assert.equal((await f.init()).code, 1)
   assert.equal(readFileSync(homePaths(f.home).config, 'utf8'), before)
@@ -232,6 +232,29 @@ test('IN16 リポジトリは追加できるが削除とチャンネル変更は
   assert.ok(removed.stderr.includes(`送り先は変更できません。${f.home} を退避してから設定し直してください`))
   assert.deepEqual(loadConfig(f.home), before)
   assert.equal((await f.init(['--channel', 'C0OTHER001'])).code, 1)
+})
+test('IN22 gh のアカウントは切り替えられる。作成中の起票があるあいだは断る', async (t) => {
+  const f = await setup(t)
+  assert.equal((await f.init()).code, 0)
+  const id = await seedSubmission(f.home, { ts: tsAt(100), state: 'creating' })
+  const busy = await f.init([], { FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.equal(busy.code, 1, busy.stderr)
+  assert.ok(busy.stderr.includes(MSG_GH_SWITCH_BUSY))
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot')
+  // 作成が終われば切り替えられる。チャンネルとリポジトリはそのまま
+  const db = openDb(homePaths(f.home).db)
+  db.prepare("UPDATE submissions SET state = 'created' WHERE id = ?").run(id)
+  db.close()
+  const switched = await f.init([], { FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.equal(switched.code, 0, switched.stderr)
+  assert.match(switched.stdout, /github=intake-bot -> intake-bot-2/)
+  const config = loadConfig(f.home)
+  assert.equal(config?.github.login, 'intake-bot-2')
+  assert.equal(config?.channel, CHANNEL)
+  assert.deepEqual(
+    config?.repos.map((r) => r.name),
+    ['acme/app'],
+  )
 })
 test('IN17 thread の開始時刻は初回だけ記録し、引数を検査する', async (t) => {
   const f = await setup(t)

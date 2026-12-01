@@ -1,7 +1,7 @@
 import { createArgs, editArgs, isAllowedEvery, repoAddArgs, shellQuote } from '../automation.ts'
 import { die, parseFlags, parseNow } from '../cli.ts'
 import { DEFAULT_REPORT, loadConfig, readExisting, repoSetting, saveConfig, validBranches } from '../config.ts'
-import { getMeta, migrateToRepos, openDb, setMeta } from '../db.ts'
+import { getMeta, listByStates, migrateToRepos, openDb, setMeta } from '../db.ts'
 import {
   ADMIN_LEASE_MS,
   adoptAfterKey,
@@ -14,6 +14,7 @@ import {
   MSG_CONFIG_BROKEN,
   MSG_CONFIG_CHANGED,
   MSG_DESTINATION_FIXED,
+  MSG_GH_SWITCH_BUSY,
   MSG_PUSH_REQUIRED,
   MSG_THREAD_TO_ACTIVE,
   REPO_PATTERN,
@@ -235,7 +236,11 @@ export const run = async (argv: string[]): Promise<void> => {
     if (!(await ghAuthOk(gh, deadline))) throw new Error('gh auth login を実行してください')
     const login = await viewerLogin(gh, deadline)
     if (!login) throw new Error('GitHub のログイン名が取れません')
-    if (base && login !== base.github.login) throw new Error(destinationError(home))
+    // gh のアカウントは切り替えられる。作成中の起票だけは作り始めたアカウントで探し直すので、残っていれば断る
+    if (base && login !== base.github.login) {
+      if (listByStates(db, ['creating']).length > 0) throw new Error(MSG_GH_SWITCH_BUSY)
+      console.log(`github=${base.github.login} -> ${login}`)
+    }
     for (const repo of names) {
       const repository = await repoInfo(gh, repo, deadline)
       if (!repository.ok) throw new Error(repository.error)

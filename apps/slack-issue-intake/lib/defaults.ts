@@ -717,6 +717,9 @@ export const SETUP_TEXT = {
   currentConfig:
     '今の設定: チャンネル {channel}、リポジトリ {repos}（既定の起票先 {default}）、確認の間隔 {every} 分。チャンネルは変えられません。リポジトリは足せますが、外せません。間隔を変えるなら新しい値を入力し、そのままなら Enter を押してください',
   automationGone: 'Orca に automation {id} が見つからないので、init で作り直します',
+  ghChanged:
+    'gh のアカウントが {from} から {to} に変わっています。これからの起票・コメント・ラベルの変更は {to} で行います',
+  confirmGhSwitch: '{to} に切り替えますか',
   badEvery: '60 の約数（1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60）を入力してください',
   declined: '承認されなかったので、この段では何も変えずに止めました。もう一度 {setup} を実行すると、ここから再開します',
   manualForm: 'フォームのボタンは作りません。README の「Workflow Builder で手で作る」の手順でフォームを作ってください',
@@ -886,6 +889,9 @@ export const MSG_NO_CONFIG = '{home} に設定がありません。{setup} を�
 export const MSG_NO_TOKEN = '{home} にトークンがありません。{setup} を実行するか、{setToken} で登録してください'
 export const MSG_NO_AUTOMATION = '{home} の automation が登録されていません。{setup} を実行してください'
 export const MSG_DESTINATION_FIXED = '送り先は変更できません。{home} を退避してから設定し直してください'
+// 作成中の起票は、作り始めたアカウントの Issue を探して二重に作らないようにしている。終わるまでアカウントは切り替えない
+export const MSG_GH_SWITCH_BUSY =
+  '作成中の起票があるので、gh のアカウントを切り替えられません。前のアカウントに戻して poll で作成を終えてから、もう一度実行してください'
 
 export const REPO_ANSWER_COMMAS = /[、，]/g
 

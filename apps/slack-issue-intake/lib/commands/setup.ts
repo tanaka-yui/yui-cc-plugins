@@ -33,7 +33,7 @@ import {
   SLACK_TOKEN_INVALID_ERRORS,
 } from '../defaults.ts'
 import { channelAppLink, channelLink, featureSteps, formTitles } from '../form.ts'
-import { createGh, findGhPath, ghAuthOk, labelsHash, repoInfo } from '../github.ts'
+import { createGh, findGhPath, ghAuthOk, labelsHash, repoInfo, viewerLogin } from '../github.ts'
 import { appNameOf } from '../guide.ts'
 import { asArray, asString, get, parseJson } from '../json.ts'
 import { knowledgeDir, readKnowledgeMeta } from '../knowledge.ts'
@@ -537,6 +537,15 @@ const wizard = async (): Promise<number> => {
     )
     const choice = await pickRepo(p, ready.ghPath, existing.repos, existing.defaultRepo, existing.everyMinutes)
     if (!choice.ok) return choice.code
+    // gh のアカウントが変わっていれば、確かめてから init で設定を切り替える（作成中の起票があれば init が断る）
+    const login = await viewerLogin(createGh(ready.ghPath), deadline())
+    const ghChanged = login !== null && login !== existing.github.login
+    if (ghChanged) {
+      say(fill(SETUP_TEXT.ghChanged, { from: existing.github.login, to: login }))
+      const accepted = p.confirm(fill(SETUP_TEXT.confirmGhSwitch, { to: login }))
+      if (accepted === null) return exhausted()
+      if (!accepted) return fail(fill(SETUP_TEXT.declined, { setup: makeCommand(home, 'setup') }))
+    }
     // プラグインの更新でラベルが増えたときは、間隔が同じでも init でラベルを作り直す
     const labelsCurrent = existing.repos.every((r) => readMeta(paths.db, labelsHashKey(r.name)) === labelsHash())
     // 候補を足したときも init で保存する
@@ -546,7 +555,8 @@ const wizard = async (): Promise<number> => {
       reposKept &&
       choice.value.every === existing.everyMinutes &&
       labelsCurrent &&
-      !automationGone
+      !automationGone &&
+      !ghChanged
     )
       heading(5, SETUP_TEXT.stepInit, true)
     else {
