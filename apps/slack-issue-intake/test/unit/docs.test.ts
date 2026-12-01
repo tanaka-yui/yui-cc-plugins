@@ -30,7 +30,8 @@ test('DO4 READMEの案内はguideの出力そのもので、make setupとフォ�
   assert.ok(readme.includes('make setup'))
   for (const scope of FORM_EXTRA_SCOPES) assert.ok(readme.includes(scope))
   const makefile = readFileSync(join(root, 'Makefile'), 'utf8')
-  for (const target of ['setup', 'slack-form', 'manifest']) assert.match(makefile, new RegExp(`^${target}:`, 'm'))
+  for (const target of ['setup', 'slack-form', 'manifest', 'gh-account'])
+    assert.match(makefile, new RegExp(`^${target}:`, 'm'))
   assert.ok(!renderGuide('<名前>').includes('form --manifest'))
   for (const kind of FORM_KINDS) {
     assert.ok(renderGuide('<名前>').includes(kind.title), kind.title)
