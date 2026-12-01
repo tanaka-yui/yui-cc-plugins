@@ -447,21 +447,30 @@ export const runSetup = (
           continue
         }
         const ref = { owner: match[1], number: Number(match[2]) }
-        source.project = null
-        if (ghHasProjectScope() !== true) {
-          say('gh auth refresh -h github.com -s project を実行してからやり直してください')
-          break
+        // 読めるかは Project を実際に読んで決める（fine-grained token や GH_TOKEN は scope の一覧が空でも読める）。
+        // 読めないときは前の登録を外さない（権限の不足だけで黙って外れ、そのまま保存されていた）
+        const previous = source.project
+        const keep = () => {
+          if (previous) say(`前の登録（${previous.owner}/${previous.number}）のままにします`)
         }
         const options = readStatusOptions(ref)
         if ('error' in options) {
-          say(options.error)
+          say(
+            ghHasProjectScope() === false
+              ? 'gh auth refresh -h github.com -s project を実行してからやり直してください'
+              : options.error,
+          )
+          keep()
           break
         }
         const missing = missingStatusOptions(options)
         if (missing.length) {
           for (const label of STATUS_LABELS.filter((l) => missing.includes(l.name)))
             say(`  ${label.name}: ${PROJECT_STATUS_COLORS[label.name]} / ${label.description}`)
-          if (!confirm('この Status の選択肢を足しますか') || !addStatusOptions(options, missing)) break
+          if (!confirm('この Status の選択肢を足しますか') || !addStatusOptions(options, missing)) {
+            keep()
+            break
+          }
         }
         source.project = ref
         break

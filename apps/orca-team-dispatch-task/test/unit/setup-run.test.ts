@@ -2,6 +2,7 @@ import { LEARN_PLUGIN_REPO } from '../../lib/auto-learn.ts'
 import { autoDir } from '../../lib/auto-paths.ts'
 import { runSetup } from '../../lib/auto-setup.ts'
 import { releaseLock, takeLock } from '../../lib/auto-state.ts'
+import { STATUS_LABELS } from '../../lib/status.ts'
 import { fixture } from '../lib/auto-fixture.ts'
 import { readClaudeStubArgs, readClaudeStubPwd, writeClaudeStub } from '../lib/claude-stub.ts'
 
@@ -205,6 +206,35 @@ test('SU29 missing project scope records no project and explains recovery', () =
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.equal(f.config().sources[0]?.project, null)
     assert.match(result.stdout, /gh auth refresh -h github.com -s project/)
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU29b Project は scope の一覧でなく実際に読めるかで決め、読めなければ前の登録を外さない', () => {
+  const f = prepare()
+  try {
+    assert.equal(f.fresh().status, 0)
+    // fine-grained token などは scope の一覧が空でも Project を読める
+    f.respond('auth_status', { hosts: { 'github.com': [{ active: true, state: 'success', scopes: '' }] } })
+    const options = STATUS_LABELS.map((l) => ({ id: l.slug, name: l.name, color: 'GRAY', description: '' }))
+    f.respond('api_graphql', {
+      data: {
+        repositoryOwner: {
+          projectV2: { field: { __typename: 'ProjectV2SingleSelectField', id: 'F', options } },
+        },
+      },
+    })
+    const added = f.rerun({ 'acme/app の Project': 'acme/3', 'config.json を書きますか': 'y', 有効にしますか: 'y' })
+    assert.equal(added.code, 0, added.output)
+    assert.deepEqual(f.config().sources[0]?.project, { owner: 'acme', number: 3 })
+    // 読めなくなっても（権限の不足など）、前の登録を外して保存しない
+    f.hook('api_graphql', 'echo INSUFFICIENT_SCOPES >&2')
+    writeFileSync(join(f.gh, 'api_graphql.rc'), '1')
+    const kept = f.rerun({ 'acme/app の Project': 'acme/3', 'config.json を書きますか': 'y', 有効にしますか: 'y' })
+    assert.equal(kept.code, 0, kept.output)
+    assert.match(kept.output, /gh auth refresh -h github.com -s project/)
+    assert.match(kept.output, /前の登録（acme\/3）のままにします/)
+    assert.deepEqual(f.config().sources[0]?.project, { owner: 'acme', number: 3 })
   } finally {
     f.cleanup()
   }
