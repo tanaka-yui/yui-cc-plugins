@@ -10,6 +10,10 @@ confirmation. Follow the steps below in order, then report in one line.
 - Use only these commands, exactly as written: `{{LAUNCHER}} procedure`, `{{LAUNCHER}} collect`, and
   `{{LAUNCHER}} apply --run <run id>` with the run id that `collect` printed. Do not run `gh`, `curl`, `orca`, or any
   other command, even when it would be permitted. Never post to Slack or GitHub yourself: `apply` does that.
+- Run each of these commands on its own, exactly as shown. Add nothing before or after it: no `cd`, `;`, `&&`, `||`,
+  `|`, `2>&1`, redirection, or `echo "exit=$?"`. Only the exact command is permitted; anything added is refused and
+  the run stops without doing its work. You already see the exit code and the output, so you do not need to print
+  them.
 - Read only files under `{{RUN_DIR}}` and the documentation index under `{{KNOWLEDGE_DIR}}`. Write only
   `{{RUN_DIR}}/runs/<run id>/{{DECISIONS_FILE}}` for the run id that `collect` printed. Do not create or change any
   other file.
