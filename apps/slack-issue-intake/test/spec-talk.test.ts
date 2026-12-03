@@ -9,7 +9,6 @@ import { getSpecTalk, openDb, saveSpecTalk } from '../lib/db.ts'
 import {
   MAX_ACTION_ATTEMPTS,
   MAX_ITEMS_PER_RUN,
-  SPEC_MAX_ROUNDS,
   SPEC_SECTION_END,
   SPEC_SECTION_HEADING,
   SPEC_TEXT,
@@ -462,8 +461,6 @@ test('SPK-C1 work.json に specs が入る', async (t) => {
   assert.equal(spec?.approverName, `name-${REPORTER}`)
   assert.equal(spec?.latestFromApprover, true)
   assert.equal(spec?.roundsAnswered, 0)
-  assert.equal(spec?.maxRounds, SPEC_MAX_ROUNDS)
-  assert.equal(spec?.mustEnd, false)
   assert.equal(spec?.knowledge?.repo, 'acme/app')
   // apply が「collect のあとに新しいメンションが来たか」を見分けられるよう、材料にした ts を残す
   const row = f.talk()
@@ -548,17 +545,17 @@ test('SPK-C11 判定のあとに orca がより新しい世代の印を書いて
   )
 })
 
-test('SPK-C4 rounds が SPEC_MAX_ROUNDS に達した行は mustEnd が true', async (t) => {
+test('SPK-C4 何度答えた行も打ち切らず、答えた回数だけを渡す', async (t) => {
   const f = await fixture(t, { labels: ['Backlog'] })
   await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('まだ相談です') }])
-  f.setTalk({ rounds: SPEC_MAX_ROUNDS, summary: '前に出したまとめ', confirmTs: later(5) })
+  f.setTalk({ rounds: 50, summary: '前に出したまとめ', confirmTs: later(5) })
   const { work } = await f.collect()
   const spec = work?.specs[0]
   assert.equal(spec?.status, 'Backlog')
   assert.equal(spec?.engReason, null)
-  assert.equal(spec?.roundsAnswered, SPEC_MAX_ROUNDS)
-  assert.equal(spec?.mustEnd, true)
+  assert.equal(spec?.roundsAnswered, 50)
   assert.equal(spec?.confirmed, '前に出したまとめ')
+  assert.equal(f.talk()?.state, 'pending')
 })
 
 test('SPK-C5 読めない行は飛ばして attempts を数え、上限で ended にする', async (t) => {
@@ -660,7 +657,7 @@ test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わ�
     decisions: [],
     specs: [
       { key: 'acme/app#42', action: 'ready' },
-      { key: 'xoxb-123-secret', action: 'end', message: '締め' },
+      { key: 'xoxb-123-secret', action: 'reply', message: '答え', sources: [] },
     ],
   })
   assert.equal(bad.code, 3)
@@ -865,20 +862,25 @@ test('SPK-A6 本文を書いた直後に落ちても、次の poll で節を二�
   assert.equal(f.talk()?.state, 'ready')
 })
 
-test('SPK-A7 end は config.mention にメンションして投稿し、ended になる', async (t) => {
+test('SPK-A7 答えた回数に上限は無く、何度答えたあとでも reply を投稿し、end は断る', async (t) => {
   const f = await specFixture(t, { groupId: 'S0ENG0001' })
   await f.poll()
-  const runId = await mentionAndCollect(f, [], later(10), 'まだ決まりません')
+  f.reply([{ ts: later(10), user: REPORTER, text: mention('まだ決まりません') }])
+  assert.match((await f.poll()).stdout, /agent_work=1/)
+  // collect はリースを持つので、その前に何度も答えた会話にしておく
+  f.setTalk({ rounds: 50 })
+  const { work } = await f.collect()
+  const runId = work?.runId ?? assert.fail('work.json がありません')
   const before = f.posts().length
-  const r = await decide(f, runId, { action: 'end', message: 'ここまでにします' })
+  const refused = await decide(f, runId, { action: 'end', message: 'ここまでにします' })
+  assert.equal(refused.code, 3)
+  assert.equal(f.posts().length, before)
+  const r = await decide(f, runId, { action: 'reply', message: 'もう少し聞かせてください', sources: [] })
   assert.equal(r.code, 0, r.stderr)
-  assert.match(r.stdout, /^spec key=acme\/app#42 state=ended$/m)
-  assert.deepEqual(f.posts().slice(before), [
-    { text: `ここまでにします\n\n<!subteam^S0ENG0001> ${SPEC_TEXT.ended}`, thread: f.thread },
-  ])
-  assert.equal(f.talk()?.state, 'ended')
-  assert.equal(f.talk()?.summary, null)
-  assert.equal(f.talk()?.confirmTs, null)
+  assert.match(r.stdout, /^spec key=acme\/app#42 state=waiting$/m)
+  assert.equal(f.posts().length, before + 1)
+  assert.equal(f.talk()?.state, 'waiting')
+  assert.equal(f.talk()?.rounds, 51)
 })
 
 test('SPK-A8 2 回目の合意は節を置き換える', async (t) => {

@@ -10,7 +10,6 @@ const item = (id: number, mustCreate: boolean): WorkItem => ({
   id,
   kind: 'new',
   mustCreate,
-  mustClose: false,
   questionKind: null,
   issueProposed: false,
   knowledge: null,
@@ -70,7 +69,7 @@ const question = (id: number, patch: Partial<WorkItem> = {}): WorkItem => ({
   category: '質問',
   categoryKey: 'question',
   questionKind: 'spec',
-  maxRounds: 3,
+  maxRounds: null,
   knowledge: {
     repo: 'acme/app',
     index: '/k/INDEX.md',
@@ -116,10 +115,10 @@ test('DE5 質問の answer は索引にある根拠だけを受け、permalink �
   for (const action of ['answer', 'close'])
     assert.ok(!decide([item(1, false)], [{ id: 1, action, message: 'x', sources: [] }]).ok, action)
 })
-test('DE6 回答の上限に達した質問は close だけ', () => {
-  const full = question(1, { mustClose: true, kind: 'answered' })
-  assert.ok(decide([full], [{ id: 1, action: 'close', message: '締め' }]).ok)
-  assert.ok(!decide([full], [{ id: 1, action: 'answer', message: 'x', sources: [] }]).ok)
+test('DE6 何度答えた質問にも answer と close の両方を使える', () => {
+  const many = question(1, { roundsAsked: 10, kind: 'answered' })
+  assert.ok(decide([many], [{ id: 1, action: 'close', message: '締め' }]).ok)
+  assert.ok(decide([many], [{ id: 1, action: 'answer', message: 'x', sources: [] }]).ok)
 })
 test('DE7 質問からの create は unsure・提案済み・返信ありで、題が要る', () => {
   const create = { id: 1, action: 'create', title: '題', summary: '要約', details: '詳細', unresolved: [] }

@@ -7,7 +7,6 @@ import {
   MAX_ACTION_ATTEMPTS,
   SPEC_ENG_REASON_EVENT,
   SPEC_FILES_DIR_PREFIX,
-  SPEC_MAX_ROUNDS,
   SPEC_STATUSES,
   STATUS_READY_ENG,
 } from './defaults.ts'
@@ -47,8 +46,6 @@ export type SpecWorkItem = {
   approverName: string | null
   latestFromApprover: boolean
   roundsAnswered: number
-  maxRounds: number
-  mustEnd: boolean
   knowledge: WorkKnowledge | null
 }
 export type SpecWorkResult = { specs: SpecWorkItem[]; stop: string | null }
@@ -217,8 +214,6 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       approverName: material.approverName,
       latestFromApprover: row.latestUser === row.approverId,
       roundsAnswered: row.rounds,
-      maxRounds: SPEC_MAX_ROUNDS,
-      mustEnd: row.rounds >= SPEC_MAX_ROUNDS,
       knowledge: workKnowledge(rt.home, row.repo, ctx.now()),
     })
   }

@@ -411,7 +411,6 @@ export const MSG_CREATED = 'Issue を作成しました: {url}'
 // 聞き返しに答えてもらってから作ったとき。答えを使ったことが分かるように言う（relink の語は末尾に残す）
 export const MSG_CREATED_ANSWERED = 'いただいた回答を反映して Issue を作成しました: {url}'
 // 質問への回答（{n} {links} を置き換える）
-export const MAX_ANSWER_ROUNDS = 3
 export const ANSWER_MAX_CHARS = 3000
 export const ANSWER_MAX_SOURCES = 5
 export const MSG_ANSWER_SOURCES = '根拠にしたドキュメント:\n{links}'
@@ -419,15 +418,12 @@ export const MSG_ANSWER_NO_SOURCE = 'ドキュメントで根拠を確かめら�
 // 起票の提案の定型文。collect は自分の投稿にこの文があるかで、提案済みかを見分ける
 export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドでボットにメンションしてそう返信してください'
 export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドでボットにメンションして返信してください）'
-export const MSG_CLOSE_HANDOFF = '回答の上限（{n} 回）に達したので、ここからは担当者が対応します'
 // spec talk（メンションに答えて仕様を詰め、合意したら Ready にする。lib/spec-markers.ts）。話せるのはこの 2 つのステータスの Issue だけ
 export const SPEC_STATUSES = [STATUS_BACKLOG, STATUS_READY_ENG] as const
 // 合意で Ready にしたときのコメントの最終行の印と、人が先に動かしていて打ち消すときの印。
 // orca-team-dispatch-task が同じ形の写しを持つ（test/fixtures/intake-spec-ready.json で固定）
 export const SPEC_MARKER_PREFIX = 'slack-issue-intake:spec-ready'
 export const SPEC_CANCEL_MARKER_PREFIX = 'slack-issue-intake:spec-ready-cancel'
-// Claude が答える（reply と confirm）回数の上限。質問フォームの MAX_ANSWER_ROUNDS より多めにする
-export const SPEC_MAX_ROUNDS = 6
 export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
 export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
 export const SPEC_SECTION_HEADING = '## 確定した仕様'
@@ -444,7 +440,6 @@ export const SPEC_FILES_DIR_PREFIX = 'spec-'
 export const SPEC_TEXT = {
   confirmFooter:
     '（この内容でよければ、このスレッドでボットにメンションして「OK」と返信してください。直したいところがあれば、同じようにメンションして教えてください）',
-  ended: 'エンジニアの確認が必要です',
   readyComment: '**仕様が決まったので Ready にしました**（[Slack のスレッド]({link})）',
   readyThread: 'Ready にしました。実装が始まると、このスレッドでお知らせします',
   sectionMeta: '{at} に {name} さんと合意しました',

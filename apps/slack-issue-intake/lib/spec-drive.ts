@@ -1,4 +1,3 @@
-import { mentionPrefix } from './config.ts'
 import { forgetRun, getSpecTalk, issueKey, listSpecTalks, registerRun, saveSpecTalk } from './db.ts'
 import {
   ERROR_DEADLINE,
@@ -96,7 +95,7 @@ const sectionText = (row: SpecTalkRow, agreedTs: string, summary: string): strin
     SPEC_SECTION_END,
   ].join('\n')
 
-// spec の決定を 1 件進める。reply・confirm・end は投稿してから状態を保存する（投稿に失敗したら pending のまま）。
+// spec の決定を 1 件進める。reply・confirm は投稿してから状態を保存する（投稿に失敗したら pending のまま）。
 // ready は今の行で合意の条件を確かめ直してから readying にし、driveSpec で Ready にする
 export const applySpecDecision = async (
   ctx: DriveContext,
@@ -142,7 +141,7 @@ export const applySpecDecision = async (
     if (!saveSpecTalk(rt.db, token, readying, at, 'pending')) return changed(ctx)
     return driveSpec(ctx, readying)
   }
-  // reply と confirm は最新のメンションの書き手に、end は config.mention に知らせる（質問フォームの引き継ぎと同じ）
+  // reply と confirm は最新のメンションの書き手に知らせる
   const sources =
     d.action === 'reply' && d.links.length
       ? [MSG_ANSWER_SOURCES.replace('{links}', () => d.links.map((l) => `• ${l}`).join('\n'))]
@@ -150,9 +149,7 @@ export const applySpecDecision = async (
   const text =
     d.action === 'reply'
       ? `<@${row.latestUser}> ${[escapeMrkdwn(d.message), ...sources].join('\n\n')}`
-      : d.action === 'confirm'
-        ? `<@${row.latestUser}> ${confirmPostText(d.message, d.summary)}`
-        : `${escapeMrkdwn(d.message)}\n\n${mentionPrefix(rt.config)}${SPEC_TEXT.ended}`
+      : `<@${row.latestUser}> ${confirmPostText(d.message, d.summary)}`
   // 投稿の前に前のまとめを消す。届いたのに失敗が返った・保存の前に落ちたときに、人が見ていない古いまとめで
   // ready を通さない（confirm のまとめは投稿に成功してから保存する）
   if (row.summary !== null) {
@@ -163,14 +160,12 @@ export const applySpecDecision = async (
   const posted = await postThread(rt.slack, row.channel, row.threadTs, text, ctx.deadline)
   const current = getSpecTalk(rt.db, row.repo, row.issueNumber) ?? row
   if (!posted.ok) return failed(ctx, current, posted.error)
-  // reply と end は summary を消す（確認のあとに答え直したら、合意の前にまとめを出し直させる）。confirm は投稿の ts を
+  // reply は summary を消す（確認のあとに答え直したら、合意の前にまとめを出し直させる）。confirm は投稿の ts を
   // 残し、それより後のメンションだけを合意として扱う
   const patch: Partial<SpecTalkRow> =
     d.action === 'reply'
       ? { state: 'waiting', rounds: current.rounds + 1, summary: null, confirmTs: null }
-      : d.action === 'confirm'
-        ? { state: 'confirming', rounds: current.rounds + 1, summary: d.summary, confirmTs: posted.ts }
-        : { state: 'ended', summary: null, confirmTs: null }
+      : { state: 'confirming', rounds: current.rounds + 1, summary: d.summary, confirmTs: posted.ts }
   const at = now()
   return saveSpecTalk(
     rt.db,

@@ -55,11 +55,9 @@ test('DO2 手順書のplaceholderをprocedureがすべて置き換えられる',
     'UNRESOLVED_MAX_ITEMS',
     'UNRESOLVED_ITEM_MAX_CHARS',
     'KNOWLEDGE_DIR',
-    'MAX_ANSWERS',
     'ANSWER_MAX_CHARS',
     'ANSWER_MAX_SOURCES',
     'MAX_TITLE_CHARS',
-    'SPEC_MAX_ROUNDS',
     'SPEC_MESSAGE_MAX_CHARS',
     'SPEC_SUMMARY_MAX_CHARS',
     'SLACK_TEXT_MAX',
@@ -87,7 +85,7 @@ test('DO5 README は 9 つのステータスラベル名と usergroups:read と�
   assert.ok(readme.includes('### 0.3 からの更新'))
 })
 
-test('DO6 README は複数リポジトリ・更新手順・report を含み、版は 0.19.1', () => {
+test('DO6 README は複数リポジトリ・更新手順・report を含み、版は 0.20.0', () => {
   const readme = readFileSync(join(root, 'README.md'), 'utf8')
   for (const text of ['slack-thread', '0.4 からの更新', 'report --source', '--hide-form'])
     assert.ok(readme.includes(text), text)
@@ -95,8 +93,8 @@ test('DO6 README は複数リポジトリ・更新手順・report を含み、�
   const market = JSON.parse(readFileSync(join(root, '../../.claude-plugin/marketplace.json'), 'utf8')) as {
     plugins: { name: string; version: string }[]
   }
-  assert.equal(plugin.version, '0.19.1')
-  assert.equal(market.plugins.find((p) => p.name === 'slack-issue-intake')?.version, '0.19.1')
+  assert.equal(plugin.version, '0.20.0')
+  assert.equal(market.plugins.find((p) => p.name === 'slack-issue-intake')?.version, '0.20.0')
   for (const text of [
     '### 0.7.0 以前からの更新',
     'make knowledge <名前>',

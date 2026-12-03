@@ -5,7 +5,6 @@ import {
   ERROR_LEASE_LOST,
   ERROR_THREAD_NOT_FOUND,
   MAX_ACTION_ATTEMPTS,
-  MAX_ANSWER_ROUNDS,
   MAX_ITEMS_PER_RUN,
   MAX_QUESTION_ROUNDS,
   MSG_ANSWER_PROPOSE,
@@ -40,13 +39,12 @@ export type WorkItem = {
   id: number
   kind: 'new' | 'answered' | 'timed_out'
   mustCreate: boolean
-  // 質問のときだけ意味を持つ。roundsAsked / maxRounds は質問では回答した回数と回答の上限
-  mustClose: boolean
+  // 質問のときだけ意味を持つ。roundsAsked は質問では回答した回数で、maxRounds は null（回答の回数に上限は無い）
   questionKind: QuestionKindKey | null
   issueProposed: boolean
   knowledge: WorkKnowledge | null
   roundsAsked: number
-  maxRounds: number
+  maxRounds: number | null
   title: string
   category: Category
   categoryKey: CategoryKey
@@ -237,13 +235,12 @@ export const buildWork = async (
       id: s.id,
       kind: s.state as WorkItem['kind'],
       mustCreate: !questionKind && (s.state === 'timed_out' || s.rounds >= MAX_QUESTION_ROUNDS),
-      mustClose: Boolean(questionKind) && s.rounds >= MAX_ANSWER_ROUNDS,
       questionKind: questionKind ? QUESTION_KIND_KEYS[questionKind] : null,
       issueProposed:
         Boolean(questionKind) && transcript.some((e) => e.from === 'bot' && e.text.includes(MSG_ANSWER_PROPOSE)),
       knowledge: questionKind ? workKnowledge(rt.home, s.repo ?? rt.config.defaultRepo, ctx.now()) : null,
       roundsAsked: s.rounds,
-      maxRounds: questionKind ? MAX_ANSWER_ROUNDS : MAX_QUESTION_ROUNDS,
+      maxRounds: questionKind ? null : MAX_QUESTION_ROUNDS,
       title: s.fields.title,
       category: s.fields.category,
       categoryKey: CATEGORY_KEYS[s.fields.category],
@@ -266,8 +263,7 @@ export const readWork = (file: string): WorkFile | null => {
       typeof item.id !== 'number' ||
       !Number.isSafeInteger(item.id) ||
       !['new', 'answered', 'timed_out'].includes(asString(item.kind) ?? '') ||
-      typeof item.mustCreate !== 'boolean' ||
-      typeof item.mustClose !== 'boolean'
+      typeof item.mustCreate !== 'boolean'
     )
       return null
   }
@@ -291,8 +287,7 @@ export const readWork = (file: string): WorkFile | null => {
       typeof issue.title !== 'string' ||
       typeof issue.body !== 'string' ||
       !asArray(spec.thread) ||
-      typeof spec.latestFromApprover !== 'boolean' ||
-      typeof spec.mustEnd !== 'boolean'
+      typeof spec.latestFromApprover !== 'boolean'
     )
       return null
   }

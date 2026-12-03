@@ -21,8 +21,6 @@ const spec = (patch: Partial<SpecWorkItem> = {}): SpecWorkItem => ({
   approverName: '起票者',
   latestFromApprover: true,
   roundsAnswered: 1,
-  maxRounds: 6,
-  mustEnd: false,
   knowledge: {
     repo: 'o/r',
     index: null,
@@ -126,13 +124,12 @@ test('SPK-D5 伏せ字になる summary・長すぎる summary は断る', () =>
   assert.ok(confirmPostText('a<b', '- c&d').includes('- c&amp;d'))
 })
 
-test('SPK-D6 mustEnd の item は end か、条件を満たす ready だけ', () => {
-  const item = spec({ mustEnd: true, roundsAnswered: 6 })
-  assert.ok(check({ key: KEY, action: 'end', message: '締め' }, item).ok)
+test('SPK-D6 答えた回数に上限は無く、何度答えたあとでも reply・confirm・ready を受け、end は無い', () => {
+  const item = spec({ roundsAnswered: 50 })
+  assert.ok(check({ key: KEY, action: 'reply', message: '答え', sources: [] }, item).ok)
+  assert.ok(check(confirm, item).ok)
   assert.ok(check(ready, item).ok)
-  assert.ok(!check(ready, { ...item, latestFromApprover: false }).ok)
-  assert.ok(errors(check(confirm, item)).some((e) => e.includes('end')))
-  assert.ok(!check({ key: KEY, action: 'reply', message: '答え', sources: [] }, item).ok)
+  assert.ok(!check({ key: KEY, action: 'end', message: '締め' }, item).ok)
 })
 
 test('SPK-D7 specs が空の work では、specs の鍵が無い決定ファイルでも通る', () => {
@@ -155,7 +152,6 @@ test('SPK-D8 reply の sources・決定の欠け・重複・知らない key', (
   })
   assert.ok(errors(check({ ...reply, sources: ['docs/x.md'] })).some((e) => e.includes('docs/x.md')))
   assert.ok(!check({ ...reply, message: ' ' }).ok)
-  assert.ok(!check({ key: KEY, action: 'end', message: '' }).ok)
   assert.ok(!check({ key: KEY, action: 'other' }).ok)
   const all = validateSpecDecisions(
     { specs: [reply, reply, { ...reply, key: 'o/r#8' }] },

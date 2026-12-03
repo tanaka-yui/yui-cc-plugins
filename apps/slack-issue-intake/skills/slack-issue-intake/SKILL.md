@@ -244,10 +244,9 @@ value in chat. `--from-stdin` is available for a human-operated pipe, not for pu
   `slack-issue-intake:spec-ready` marker, add `Ready`, then remove `Ready_Eng`, and tell the thread; the status
   notification for that change is not posted again. If a person moved the Issue to another status (or closed it)
   first, the label is left alone and a `slack-issue-intake:spec-ready-cancel` marker comment is written instead.
-  `Backlog` Issues, and `Ready_Eng` Issues without orca's judgment comment, only get answers. Claude answers at most
-  six times per talk (`SPEC_MAX_ROUNDS`); then it hands the talk to the configured group, and later mentions are only
-  copied until the status leaves `Backlog`/`Ready_Eng` and comes back. A status change outside those two, or closing
-  the Issue, ends the talk without a post. orca-team-dispatch-task 3.28.0 or later reads the marker and treats the
+  `Backlog` Issues, and `Ready_Eng` Issues without orca's judgment comment, only get answers. There is no limit on
+  how many times Claude answers in a talk. A status change outside those two, or closing the Issue, ends the talk
+  without a post. orca-team-dispatch-task 3.28.0 or later reads the marker and treats the
   generation as returned by intake, not by a person; upgrade both plugins together.
 - Existing-issue policy is per repository: `skip` ignores issues not created from Slack; `thread` creates a
   top-level management post and adds `slack-thread`. Old issues need a status label; newly created issues do not.

@@ -26,13 +26,11 @@ import {
   ERROR_STATE_CHANGED,
   labelsHashKey,
   MAX_ACTION_ATTEMPTS,
-  MAX_ANSWER_ROUNDS,
   MAX_TITLE_CHARS,
   MSG_ANSWER_FOOTER,
   MSG_ANSWER_NO_SOURCE,
   MSG_ANSWER_PROPOSE,
   MSG_ANSWER_SOURCES,
-  MSG_CLOSE_HANDOFF,
   MSG_CREATED,
   MSG_CREATED_ANSWERED,
   MSG_CREATED_TIMEOUT,
@@ -232,11 +230,7 @@ export const driveOne = async (ctx: DriveContext, s: Submission): Promise<DriveO
     else return fail('質問の決定内容がありません')
   } else if (s.state === 'closing') {
     if (s.decision?.action !== 'close') return fail('締めの決定内容がありません')
-    // 回答の上限に達して閉じるときは、担当者にメンションして人へ渡す
-    text =
-      s.rounds >= MAX_ANSWER_ROUNDS
-        ? `${escapeMrkdwn(s.decision.message)}\n\n${mentionPrefix(rt.config)}${MSG_CLOSE_HANDOFF.replace('{n}', String(MAX_ANSWER_ROUNDS))}`
-        : escapeMrkdwn(s.decision.message)
+    text = escapeMrkdwn(s.decision.message)
   } else if (s.state === 'notifying') {
     if (!s.issueUrl) return fail('Issue URL がありません')
     // 聞き返したうえで時間切れでなければ、答えをもとに作っている

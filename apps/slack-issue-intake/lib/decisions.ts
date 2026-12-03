@@ -73,7 +73,6 @@ export const validateDecisions = (
   // 質問の item。answer / close / create（起票を提案済みで、種類が「バグか仕様なのかわからない」の返信のときだけ）
   const question = (id: number, o: JsonObject, item: WorkItem): void => {
     const unsure = item.questionKind === QUESTION_KIND_KEYS[QUESTION_KIND_UNSURE]
-    if (item.mustClose && o.action !== 'close') errors.push(`id=${id} は close が必要です`)
     if (o.action === 'answer') {
       const message = text(id, o.message, 'message', ANSWER_MAX_CHARS)
       const { paths, links } = checkSources(`id=${id}`, o.sources, item.knowledge, errors)

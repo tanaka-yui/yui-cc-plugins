@@ -20,7 +20,6 @@ export type SpecDecision =
   | { key: string; action: 'reply'; message: string; sources: string[]; links: string[] }
   | { key: string; action: 'confirm'; message: string; summary: string }
   | { key: string; action: 'ready' }
-  | { key: string; action: 'end'; message: string }
 
 // confirm で Slack に出す本文（メンションを除く）。検査と投稿で同じ文字列を使う
 export const confirmPostText = (message: string, summary: string): string =>
@@ -49,7 +48,7 @@ export const validateSpecDecisions = (
   // confirm と ready は、orca が足りないと判定した Ready_Eng の Issue だけ（空の判定の理由は無いとみなす）
   const judged = (item: SpecWorkItem): boolean => item.status === STATUS_READY_ENG && Boolean(item.engReason?.trim())
   // 設計書 6.4 の「直前の状態が confirming」を、pending の行の summary で見分ける。summary は最後の投稿が confirm の
-  // 間だけ null でない（reply・end と waiting への移り・Ready のあとの新しい会話で消す）。合意のメンションは、まとめの
+  // 間だけ null でない（reply と waiting への移り・Ready のあとの新しい会話で消す）。合意のメンションは、まとめの
   // 投稿（confirmTs）より後のものだけ（まとめを見る前に書かれた「OK」を合意にしない）
   const readyProblem = (key: string, item: SpecWorkItem): string | null => {
     const row = current(key)
@@ -62,7 +61,6 @@ export const validateSpecDecisions = (
     return null
   }
   const decide = (key: string, o: JsonObject, item: SpecWorkItem): void => {
-    if (item.mustEnd && o.action !== 'end' && o.action !== 'ready') errors.push(`key=${key} は end が必要です`)
     if (o.action === 'reply') {
       const message = text(key, o.message, 'message', SPEC_MESSAGE_MAX_CHARS)
       const { paths, links } = checkSources(`key=${key}`, o.sources, item.knowledge, errors)
@@ -80,9 +78,7 @@ export const validateSpecDecisions = (
       const problem = readyProblem(key, item)
       if (problem) errors.push(`key=${key} ${problem}`)
       decisions.push({ key, action: 'ready' })
-    } else if (o.action === 'end')
-      decisions.push({ key, action: 'end', message: text(key, o.message, 'message', SPEC_MESSAGE_MAX_CHARS) })
-    else errors.push(`key=${key} action は reply・confirm・ready・end のどれかにしてください`)
+    } else errors.push(`key=${key} action は reply・confirm・ready のどれかにしてください`)
   }
   for (const entry of entries ?? []) {
     const o = asObject(entry)
