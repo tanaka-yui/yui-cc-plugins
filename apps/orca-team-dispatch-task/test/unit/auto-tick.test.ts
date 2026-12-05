@@ -132,7 +132,7 @@ test('AU76c/AU76d persisted uncertain starts hold every resource operation until
     assert.ok(current)
     current.startAttempt = { at: '2026-11-13T05:00:00Z', pid: 123, host: 'test' }
     writeState('main', s)
-    process.env.ORCA_AUTO_NOW = '2026-11-13T07:00:00Z'
+    f.overdue(i)
     f.childRc('orca-wait', 9)
     const r = f.cli('tick')
     assert.ok(r.stdout.includes('保留'))

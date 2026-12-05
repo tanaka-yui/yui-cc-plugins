@@ -1,6 +1,6 @@
 import { syncIssues } from '../../lib/auto-queue.ts'
 import { slugOf } from '../../lib/auto-request.ts'
-import { type IssueState, type Phase, readState, writeState } from '../../lib/auto-state.ts'
+import { type IssueState, limitOf, type Phase, readState, writeState } from '../../lib/auto-state.ts'
 import { fixture } from './auto-fixture.ts'
 
 import { spawnSync } from 'node:child_process'
@@ -114,6 +114,16 @@ export const runtimeFixture = () => {
 printf 'worker-stop ORCA_TERMINAL_HANDLE=%s\\n' "$ORCA_TERMINAL_HANDLE" >> '${children}/calls.log'`,
       f.orca,
     )
+  }
+  // 見積もり超えを 2 回知らせ済みにし、時刻を起点から見積もりの 3 倍を過ぎたところにする（次の tick で止める）
+  const overdue = (i: IssueState): void => {
+    const s = readState('main')
+    const current = s.issues[i.key]
+    if (!current) throw new Error('issue')
+    current.estimateNotices = 2
+    writeState('main', s)
+    const start = Date.parse(current.estimateFrom ?? current.startedAt ?? '2026-11-13T05:00:00Z')
+    process.env.ORCA_AUTO_NOW = new Date(start + (limitOf(current) * 3 + 1) * 60_000).toISOString()
   }
   const track = (phase: Phase = 'queued', number = 7): IssueState => {
     f.respond('issue_list', [{ number, title: '題', labels: [], updatedAt: '2026-01-01' }])
@@ -276,6 +286,7 @@ printf 'worker-stop ORCA_TERMINAL_HANDLE=%s\\n' "$ORCA_TERMINAL_HANDLE" >> '${ch
     childRc,
     liveWorker,
     track,
+    overdue,
     second,
     trackMulti,
     prViews,

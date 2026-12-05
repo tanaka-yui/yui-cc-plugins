@@ -11,6 +11,9 @@ export type AutoEvent =
   | 'failed'
   | 'stalled'
   | 'needs-base'
+  | 'over-estimate'
+  | 'estimate-extended'
+  | 'estimate-stopped'
 type Pr = { repo: string; number: number; url: string }
 export type CommentInput = {
   event: AutoEvent
@@ -42,6 +45,13 @@ export type CommentInput = {
   backFailures?: Array<{ repo: string; why: string }>
   // auto-ready: 条件がそろえば AI が merge する Issue か（人が確認してから merge する Issue か）
   autoMerge?: boolean
+  // over-estimate / estimate-stopped: tick が事実から組み立てた今の状態の行と、勧め
+  facts?: string[]
+  advice?: string
+  // over-estimate: 何回目の知らせか、次に知らせる経過（分）と、返事が無ければ止める経過（分）
+  notice?: number
+  nextMinutes?: number
+  stopMinutes?: number
 }
 const TESTING_NEXT = '確認が済んだら Done にしてください。'
 const clean = (text: string): string =>
@@ -50,7 +60,15 @@ const clean = (text: string): string =>
     .replaceAll('<!--', '＜!--')
     .replaceAll('-->', '--＞')
 export const limitBreakdown = (limitMinutes: number, relayMinutes = 0): string =>
-  relayMinutes > 0 ? `（見積もり ${limitMinutes} 分 + 取り次ぎ ${relayMinutes} 分）` : ''
+  relayMinutes > 0 ? `（作業 ${limitMinutes} 分 + 取り次ぎ ${relayMinutes} 分）` : ''
+// 見積もり時間（判定の値 + 取り次ぎの余裕）と内訳
+export const estimateText = (limitMinutes: number, relayMinutes = 0): string =>
+  `${limitMinutes + relayMinutes} 分${limitBreakdown(limitMinutes, relayMinutes)}`
+// 見積もり超えの知らせへの答え方（Slack の返信は slack-issue-intake がコメントに転記したものを tick が読む）
+export const ESTIMATE_HOW_TO_ANSWER = [
+  '止めるときは、Slack のスレッドでボットにメンションして「止めて」とだけ返信するか、Issue のステータスを Failed にしてください。',
+  '見積もりを延ばして続けるときは「続けて」とだけ返信してください。そこから見積もり時間を数え直します。',
+]
 const list = (title: string, items?: string[]): string =>
   items?.length ? `${title}:\n${items.map((d) => `- ${clean(d)}`).join('\n')}` : ''
 const link = (p: Pr): string => `[${clean(p.repo)}#${p.number}](${clean(p.url)})`
@@ -60,6 +78,9 @@ export const statusOfEvent = (event: AutoEvent): string =>
     judged: STATUS.readyEng,
     started: STATUS.inProgress,
     stalled: STATUS.inProgress,
+    'over-estimate': STATUS.inProgress,
+    'estimate-extended': STATUS.inProgress,
+    'estimate-stopped': STATUS.failed,
     'needs-base': STATUS.backlog,
     'needs-review': STATUS.inReview,
     'partial-merge': STATUS.inReview,
@@ -77,6 +98,7 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
     : input.branch
       ? `ブランチ: \`${clean(input.branch)}\``
       : ''
+  const elapsed = `経過時間: ${input.elapsedMinutes ?? 0} 分 / 見積もり時間: ${estimateText(input.limitMinutes ?? 0, input.relayMinutes)}`
   let body: string
   switch (event) {
     case 'auto-ready':
@@ -87,9 +109,7 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
           ? 'AI が自動で対応できると判断しました。条件がそろえば AI が merge します。'
           : 'AI が自動で対応できると判断しました。PR は人が確認してから merge します。',
         input.reason ? `判定の理由: ${clean(input.reason)}` : '',
-        input.limitMinutes
-          ? `推奨の上限時間: ${input.limitMinutes + (input.relayMinutes ?? 0)} 分${limitBreakdown(input.limitMinutes, input.relayMinutes)}`
-          : '',
+        input.limitMinutes ? `見積もり時間: ${estimateText(input.limitMinutes, input.relayMinutes)}` : '',
       ]
         .filter((line, i) => line !== '' || i === 1)
         .join('\n')
@@ -99,9 +119,7 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
         '**Ready_Eng にしました**',
         '',
         input.reason ? `判定の理由: ${clean(input.reason)}` : '',
-        input.limitMinutes
-          ? `推奨の上限時間: ${input.limitMinutes + (input.relayMinutes ?? 0)} 分${limitBreakdown(input.limitMinutes, input.relayMinutes)}`
-          : '',
+        input.limitMinutes ? `見積もり時間: ${estimateText(input.limitMinutes, input.relayMinutes)}` : '',
       ]
         .filter((line, i) => line !== '' || i === 1)
         .join('\n')
@@ -111,9 +129,7 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
         '**実装を始めました**',
         '',
         input.reason ? `判定の理由: ${clean(input.reason)}` : '',
-        input.limitMinutes
-          ? `上限時間: ${input.limitMinutes + (input.relayMinutes ?? 0)} 分${limitBreakdown(input.limitMinutes, input.relayMinutes)}`
-          : '',
+        input.limitMinutes ? `見積もり時間: ${estimateText(input.limitMinutes, input.relayMinutes)}` : '',
         branch,
       ]
         .filter((line, i) => line !== '' || i === 1)
@@ -161,7 +177,36 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
         .join('\n')
       break
     case 'stalled':
-      body = `**作業が進んでいません**${input.reason ? `\n\n理由: ${clean(input.reason)}` : ''}\n\n経過時間: ${input.elapsedMinutes} 分 / 上限時間: ${(input.limitMinutes ?? 0) + (input.relayMinutes ?? 0)} 分${limitBreakdown(input.limitMinutes ?? 0, input.relayMinutes)}`
+      body = `**作業が進んでいません**${input.reason ? `\n\n理由: ${clean(input.reason)}` : ''}\n\n${elapsed}`
+      break
+    case 'over-estimate':
+      body = [
+        `**見積もり時間を超えました${(input.notice ?? 1) > 1 ? `（${input.notice} 回目）` : ''}**`,
+        [elapsed, ...(input.facts ?? []).map(clean), input.advice ? `おすすめ: ${clean(input.advice)}` : '']
+          .filter(Boolean)
+          .join('\n'),
+        [
+          `続けるなら何もしなくてかまいません。${(input.nextMinutes ?? 0) < (input.stopMinutes ?? 0) ? `経過 ${input.nextMinutes} 分でもう一度知らせ、` : ''}経過 ${input.stopMinutes} 分を過ぎても返事が無ければ止めて、ここまでの変更を draft PR にします。`,
+          ...ESTIMATE_HOW_TO_ANSWER,
+        ].join('\n'),
+      ].join('\n\n')
+      break
+    case 'estimate-extended':
+      body = `**見積もり時間を延ばして続けます**\n\nSlack の返信を受けて、ここから見積もり時間（${estimateText(input.limitMinutes ?? 0, input.relayMinutes)}）を数え直します。`
+      break
+    case 'estimate-stopped':
+      body = [
+        '**見積もり時間を超えたので止めました**',
+        '',
+        input.reason ? `理由: ${clean(input.reason)}` : '',
+        elapsed,
+        ...(input.facts ?? []).map(clean),
+        prs ? `ここまでの変更: draft PR ${prs}` : 'ここまでの変更: ありません',
+        branch ? `${branch}（${input.pushed ? 'push 済み' : 'push できていません'}）` : '',
+        input.advice ? `これから: ${clean(input.advice)}` : '',
+      ]
+        .filter((line, i) => line !== '' || i === 1)
+        .join('\n')
       break
     case 'needs-base': {
       const labels = (input.candidates ?? []).map((c) => `\`base:${clean(c)}\``)

@@ -27,6 +27,7 @@ export type Phase =
   | 'stopped'
   | 'eng'
 export type PrRef = { repo: string; number: number; url: string }
+export type EstimateStop = 'slack' | 'auto' | 'label'
 export type IssueState = {
   key: string
   repo: string
@@ -53,6 +54,14 @@ export type IssueState = {
   worktrees: number
   startedAt: string | null
   stalledNotified: boolean
+  // 見積もり時間を数える起点。null は startedAt。Slack で「続けて」と答えると今の時刻にする
+  estimateFrom: string | null
+  // 起点から書いた見積もり超えの知らせ（over-estimate）の数
+  estimateNotices: number
+  // 最後に使った Slack の答え（転記の印の channel:ts）。同じ返信を二度使わない
+  estimateAnswer: string | null
+  // 見積もりで止めた理由（Slack の「止めて」・返事が無いまま 3 倍・人が Failed にした）。止めていなければ null
+  estimateStop: EstimateStop | null
   startFailures: number
   startAttempt: { at: string; pid: number; host: string } | null
   prs: PrRef[]
@@ -173,6 +182,21 @@ export const readState = (name: string): AutoState => {
     }
     if (issue.baseAsked === undefined) issue.baseAsked = false
     else if (typeof issue.baseAsked !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
+    for (const field of ['estimateFrom', 'estimateAnswer']) {
+      if (issue[field] === undefined) issue[field] = null
+      else if (issue[field] !== null && typeof issue[field] !== 'string')
+        throw new Error(`状態ファイルが壊れています: ${key}`)
+    }
+    if (issue.estimateNotices === undefined) issue.estimateNotices = 0
+    else if (
+      typeof issue.estimateNotices !== 'number' ||
+      !Number.isInteger(issue.estimateNotices) ||
+      issue.estimateNotices < 0
+    )
+      throw new Error(`状態ファイルが壊れています: ${key}`)
+    if (issue.estimateStop === undefined) issue.estimateStop = null
+    else if (issue.estimateStop !== null && !['slack', 'auto', 'label'].includes(String(issue.estimateStop)))
+      throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.failEnv === undefined) issue.failEnv = false
     else if (typeof issue.failEnv !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.learn === undefined) issue.learn = null

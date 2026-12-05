@@ -33,10 +33,43 @@ const inputs: CommentInput[] = [
     summary: 'ログイン画面でパスワードの空白を取り除くようにした。',
   },
   { event: 'human-merged', generation: 1, prs: [pr('acme/app', 101)] },
-  { event: 'failed', generation: 2, reason: '上限時間（60 分）を超えました。', branch: 'auto/issue-42', pushed: true },
+  { event: 'failed', generation: 2, reason: 'worker が失敗を報告しました。', branch: 'auto/issue-42', pushed: true },
   { event: 'stalled', generation: 1, elapsedMinutes: 45, limitMinutes: 60 },
   { event: 'auto-ready', generation: 1, reason: '文言の誤字を直すだけの明確な修正です。', limitMinutes: 30 },
   { event: 'needs-base', generation: 1, candidates: ['main', 'develop'], fallback: 'main' },
+  {
+    event: 'over-estimate',
+    generation: 1,
+    notice: 1,
+    elapsedMinutes: 61,
+    limitMinutes: 60,
+    facts: [
+      '役の状態: design は working',
+      '変更: acme/app のブランチ auto/issue-42 にコミット 2 件・変更したファイル 5 件',
+      '最後に動いた時刻: 3 分前',
+    ],
+    advice: '続ける（最後に動いてから 3 分で、まだ進んでいます）',
+    nextMinutes: 120,
+    stopMinutes: 180,
+  },
+  { event: 'estimate-extended', generation: 1, limitMinutes: 60 },
+  {
+    event: 'estimate-stopped',
+    generation: 1,
+    reason: '見積もり時間の 3 倍（経過 180 分）を過ぎても返事がありませんでした。',
+    elapsedMinutes: 181,
+    limitMinutes: 60,
+    facts: [
+      '役の状態: design は working',
+      '変更: acme/app のブランチ auto/issue-42 にコミット 2 件・変更したファイル 5 件',
+      '最後に動いた時刻: 95 分前',
+    ],
+    prs: [pr('acme/app', 103)],
+    branch: 'auto/issue-42',
+    pushed: true,
+    advice:
+      'worker が途中で止まっていた可能性があります。AI に続けさせるときは Issue を Ready に戻してください（このブランチから続けます）。人が仕上げるときは draft PR を引き取ってください。',
+  },
 ]
 const fixtures: Array<{ event: string; status: string; body: string }> = JSON.parse(
   readFileSync(new URL('../fixtures/orca-auto-comments.json', import.meta.url), 'utf8'),
@@ -123,7 +156,7 @@ test('AC7 merged and partially merged comments retain decisions without changing
 test('AC8 effective limits show relay allowance while zero preserves shared comments', () => {
   assert.ok(
     renderComment({ event: 'started', generation: 1, limitMinutes: 60, relayMinutes: 55 }).body.includes(
-      '上限時間: 115 分（見積もり 60 分 + 取り次ぎ 55 分）',
+      '見積もり時間: 115 分（作業 60 分 + 取り次ぎ 55 分）',
     ),
   )
   assert.ok(
@@ -133,11 +166,11 @@ test('AC8 effective limits show relay allowance while zero preserves shared comm
       elapsedMinutes: 61,
       limitMinutes: 60,
       relayMinutes: 55,
-    }).body.includes('経過時間: 61 分 / 上限時間: 115 分（見積もり 60 分 + 取り次ぎ 55 分）'),
+    }).body.includes('経過時間: 61 分 / 見積もり時間: 115 分（作業 60 分 + 取り次ぎ 55 分）'),
   )
   assert.ok(
     renderComment({ event: 'judged', generation: 1, limitMinutes: 240, relayMinutes: 125 }).body.includes(
-      '推奨の上限時間: 365 分（見積もり 240 分 + 取り次ぎ 125 分）',
+      '見積もり時間: 365 分（作業 240 分 + 取り次ぎ 125 分）',
     ),
   )
   for (const event of ['judged', 'started', 'stalled']) {

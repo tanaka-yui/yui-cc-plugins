@@ -1,7 +1,7 @@
 import { backMergeInput } from './auto-backmerge.ts'
 import { actualBases, restrictedBase } from './auto-base.ts'
 import { autoCleanup, confirmStopped, pushBranches, unrecordedWorker } from './auto-cleanup.ts'
-import { limitBreakdown, renderComment } from './auto-comment.ts'
+import { renderComment } from './auto-comment.ts'
 import {
   type AutoConfig,
   intakeActiveRepos,
@@ -12,6 +12,19 @@ import {
   sourceAutoMerge,
 } from './auto-config.ts'
 import { ensureCoordinator, openCoordinator } from './auto-coordinator.ts'
+import {
+  ESTIMATE_STOP_FACTOR,
+  estimateDue,
+  estimateElapsedMs,
+  estimateFacts,
+  estimateNoticesPosted,
+  estimateSchedule,
+  latestEstimateAnswer,
+  noticeAdvice,
+  openDraftPrs,
+  readIssueComments,
+  stopAdvice,
+} from './auto-estimate.ts'
 import { continuationOf, github, type PrStatus, prStatus, readGithub, viewIssue } from './auto-github.ts'
 import { envArgs, hostAvailableMemoryMb, hostKey, hostsOf, LOCAL_HOST } from './auto-hosts.ts'
 import {
@@ -49,7 +62,16 @@ import { awaitingBase, markUnlabeledBacklog, orderQueue, syncIssues } from './au
 import { buildReport } from './auto-report.ts'
 import { buildRequest, readAutoResult, readPlanResult, slugOf } from './auto-request.ts'
 import { closeFinishedRunTabs } from './auto-run-tabs.ts'
-import { type AutoState, type IssueState, limitOf, readState, releaseLock, takeLock, writeState } from './auto-state.ts'
+import {
+  type AutoState,
+  type EstimateStop,
+  type IssueState,
+  limitOf,
+  readState,
+  releaseLock,
+  takeLock,
+  writeState,
+} from './auto-state.ts'
 import { hasCommentMarker, resumeTransition, transition } from './auto-transition.ts'
 import { roleNames } from './config.ts'
 import { readJson, writeAtomic } from './fs.ts'
@@ -60,7 +82,7 @@ import { runOrca as orcaWithin, receiptArray, receiptOk } from './orca.ts'
 import { fetchBranch } from './remote-branch.ts'
 import { listRemoteRepos, probeRemote } from './setup-host.ts'
 import { worktreeCost } from './setup-lanes.ts'
-import { STATUS } from './status.ts'
+import { STATUS, STATUS_LABELS } from './status.ts'
 import { availableMemoryMb, envCount, runNode as runProcessNode } from './sys.ts'
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statfsSync } from 'node:fs'
@@ -94,6 +116,8 @@ type Tick = {
   deferred: Set<string>
   reachable: Map<string, boolean>
   unreachable: Set<string>
+  // この tick で見積もり時間を確かめた Issue（コメントを 1 tick に 1 回だけ読む）
+  estimated: Set<string>
 }
 const error = (tick: Tick, message: string): void => {
   tick.errors++
@@ -644,17 +668,102 @@ const markFailure = (tick: Tick, issue: IssueState, reason: string): void => {
     stopRoles(tick, issue)
   }
 }
-const overLimit = (issue: IssueState): string =>
-  `上限時間（${limitOf(issue)} 分）を超えました${limitBreakdown(issue.limitMinutes, issue.relayMinutes)}。`
-const timedOut = (issue: IssueState): boolean =>
-  Boolean(
-    issue.startedAt &&
-      ['running', 'dispatching'].includes(issue.phase) &&
-      issue.pendingLabel?.event !== 'failed' &&
-      Date.parse(autoNow()) - Date.parse(issue.startedAt) > limitOf(issue) * 60_000,
+const ESTIMATE_STOP_REASON: Record<EstimateStop, (issue: IssueState) => string> = {
+  slack: () => 'Slack で止めるよう返信がありました。',
+  auto: (issue) =>
+    `見積もり時間の ${ESTIMATE_STOP_FACTOR} 倍（経過 ${estimateSchedule(issue, ESTIMATE_STOP_FACTOR).stopMinutes} 分）を過ぎても返事がありませんでした。`,
+  label: () => 'ステータスが Failed に変えられました。',
+}
+// 見積もり時間で止める。失敗の仕上げ（finishFailure）が push のあとで draft PR を作り、estimate-stopped を書く
+const stopForEstimate = (tick: Tick, issue: IssueState, by: EstimateStop): void => {
+  issue.estimateStop = by
+  markFailure(tick, issue, ESTIMATE_STOP_REASON[by](issue))
+}
+const elapsedMinutes = (issue: IssueState): number =>
+  Math.floor((Date.parse(autoNow()) - Date.parse(issue.startedAt ?? autoNow())) / 60_000)
+const checkoutOf = (tick: Tick, issue: IssueState): string => tick.config.repos[issue.targets[0] ?? '']?.checkout ?? ''
+// 見積もり超えの知らせ。同じ回の知らせが既にあれば（応答が届かずに書けたか分からなかった）書き直さない
+const notifyEstimate = (tick: Tick, issue: IssueState, posted: number): void => {
+  const unit = limitOf(issue) * 60_000
+  const elapsed = estimateElapsedMs(issue, autoNow()) ?? 0
+  const notice = Math.min(Math.floor(elapsed / unit), ESTIMATE_STOP_FACTOR - 1)
+  if (notice <= issue.estimateNotices) return
+  if (posted < notice) {
+    const facts = estimateFacts(issue, checkoutOf(tick, issue), autoNow())
+    const body = renderComment({
+      event: 'over-estimate',
+      generation: issue.generation,
+      notice,
+      elapsedMinutes: elapsedMinutes(issue),
+      limitMinutes: issue.limitMinutes,
+      relayMinutes: issue.relayMinutes,
+      facts: facts.facts,
+      advice: noticeAdvice(facts.idleMinutes, tick.config.limits.stallMinutes),
+      ...estimateSchedule(issue, notice),
+    }).body
+    if (github(['issue', 'comment', String(issue.number), '--repo', issue.repo, '--body', body]).rc !== 0) return
+  }
+  issue.estimateNotices = notice
+  tick.save()
+}
+// 見積もり時間を確かめる（1 tick に 1 回）。知らせたあとは Slack の答えを先に読み、続けるなら起点を今にし、
+// 止めるなら止める。答えが無ければ、起点から 3 倍で止め、見積もり時間の境目ごとに知らせる
+const checkEstimate = (tick: Tick, issue: IssueState): void => {
+  if (
+    tick.estimated.has(issue.key) ||
+    issue.failReason ||
+    issue.estimateStop ||
+    !issue.startedAt ||
+    !['running', 'dispatching'].includes(issue.phase) ||
+    issue.pendingLabel?.event === 'failed'
   )
+    return
+  const asked = issue.estimateNotices > 0 || issue.estimateFrom !== null
+  if (!asked && estimateDue(issue, autoNow()) === null) return
+  if (!canAutoCall('見積もり時間')) return
+  tick.estimated.add(issue.key)
+  const comments = readIssueComments(issue.repo, issue.number)
+  if (!comments) return
+  if (asked) {
+    const found = latestEstimateAnswer(comments, issue.generation, intakeLogins(tick.config), issue.estimateAnswer)
+    if (found?.answer === 'stop') {
+      issue.estimateAnswer = found.id
+      stopForEstimate(tick, issue, 'slack')
+      return
+    }
+    if (found?.answer === 'continue') {
+      const body = renderComment({
+        event: 'estimate-extended',
+        generation: issue.generation,
+        limitMinutes: issue.limitMinutes,
+        relayMinutes: issue.relayMinutes,
+      }).body
+      // 書けなければ次の tick で同じ返信からやり直す
+      if (github(['issue', 'comment', String(issue.number), '--repo', issue.repo, '--body', body]).rc !== 0) return
+      issue.estimateAnswer = found.id
+      issue.estimateFrom = autoNow()
+      issue.estimateNotices = 0
+      tick.save()
+      return
+    }
+  }
+  const due = estimateDue(issue, autoNow())
+  if (due === 'stop') stopForEstimate(tick, issue, 'auto')
+  else if (due === 'notice') notifyEstimate(tick, issue, estimateNoticesPosted(comments, issue.generation))
+}
 const humanStop = (tick: Tick, issue: IssueState, labels: string[] = []): void => {
   if (!canAutoCall('人の変更')) return
+  if (issue.estimateStop === 'label') return
+  // 見積もり超えを知らせたあと（「続けて」で数え直している間も）で人が Failed にしたら、止めたうえで draft PR と状態を知らせる
+  if ((issue.estimateNotices > 0 || issue.estimateFrom !== null) && issue.phase === 'running' && !issue.failReason) {
+    const view = labels.length ? { state: 'OPEN', labels } : viewIssue(issue.repo, issue.number)
+    if (!view) return
+    const statuses = view.labels.filter((l) => STATUS_LABELS.some((s) => s.name === l))
+    if (view.state === 'OPEN' && statuses.length === 1 && statuses[0] === STATUS.failed) {
+      stopForEstimate(tick, issue, 'label')
+      return
+    }
+  }
   issue.phase = 'stopped'
   issue.pendingLabel = null
   issue.failReason = null
@@ -710,12 +819,17 @@ const progress = (tick: Tick, issue: IssueState): void => {
     issue.phase = 'finishing'
     issue.finishingSince = autoNow()
     tick.save()
-  } else if (waited.rc === 5) {
+    return
+  }
+  if (waited.rc === 5) {
     markFailure(tick, issue, 'worker が失敗を報告しました。')
     finishFailure(tick, issue)
     clean(tick, issue)
-  } else if (timedOut(issue)) {
-    markFailure(tick, issue, overLimit(issue))
+    return
+  }
+  // ★ 完了を先に読んでから見積もり時間を確かめる（C1-1。tick の間に終わった worker を時刻だけで止めない）
+  checkEstimate(tick, issue)
+  if (issue.failReason) {
     finishFailure(tick, issue)
     clean(tick, issue)
   } else if (waited.rc === 9 && !tick.startUsed) {
@@ -808,22 +922,28 @@ const finishFailure = (tick: Tick, issue: IssueState): void => {
   const view = viewIssue(issue.repo, issue.number)
   if (!view) return
   const from = view.labels.includes(STATUS.inProgress) ? STATUS.inProgress : STATUS.ready
+  const branches = multi
+    ? {
+        branches: issue.targets.flatMap((repo) =>
+          issue.branches[repo] ? [{ repo, branch: issue.branches[repo] ?? '' }] : [],
+        ),
+      }
+    : {}
+  if (issue.estimateStop) {
+    finishEstimateStop(
+      tick,
+      issue,
+      checkout,
+      { reason, branch: issue.branch, pushed: pushed.pushed, ...branches },
+      from,
+    )
+    return
+  }
   if (
     transition(
       issue,
       'failed',
-      {
-        reason,
-        branch: issue.branch,
-        pushed: pushed.pushed,
-        ...(multi
-          ? {
-              branches: issue.targets.flatMap((repo) =>
-                issue.branches[repo] ? [{ repo, branch: issue.branches[repo] ?? '' }] : [],
-              ),
-            }
-          : {}),
-      },
+      { reason, branch: issue.branch, pushed: pushed.pushed, ...branches },
       from,
       STATUS.failed,
       false,
@@ -833,6 +953,52 @@ const finishFailure = (tick: Tick, issue: IssueState): void => {
     )
   )
     tick.finished++
+}
+// 見積もり時間で止めた Issue の仕上げ（push のあと）。変更があれば draft PR を作り、状態と勧めを書く。
+// 人が Failed にして止めたときはラベルを動かさずコメントだけ書く（ラベルは人が付けた Failed のまま）
+const finishEstimateStop = (
+  tick: Tick,
+  issue: IssueState,
+  checkout: string,
+  input: { reason: string; branch: string; pushed: boolean; branches?: Array<{ repo: string; branch: string }> },
+  from: string,
+): void => {
+  const facts = estimateFacts(issue, checkout, autoNow())
+  if (!issue.prs.length) {
+    const drafts = openDraftPrs(issue, checkout, facts.facts)
+    for (const reason of drafts.reasons) console.log(`${issue.key}: ${reason}`)
+    issue.prs = drafts.prs
+    tick.save()
+  }
+  const comment = {
+    ...input,
+    elapsedMinutes: elapsedMinutes(issue),
+    limitMinutes: issue.limitMinutes,
+    relayMinutes: issue.relayMinutes,
+    facts: facts.facts,
+    prs: issue.prs,
+    advice: stopAdvice(issue.prs.length, facts.idleMinutes, tick.config.limits.stallMinutes),
+  }
+  if (issue.estimateStop !== 'label') {
+    if (transition(issue, 'estimate-stopped', comment, from, STATUS.failed, false, 'failed', tick.save, tick.onEnd))
+      tick.finished++
+    return
+  }
+  const body = renderComment({ ...comment, event: 'estimate-stopped', generation: issue.generation }).body
+  const found = hasCommentMarker(issue, body.split('\n').at(-1) ?? '')
+  if (
+    found === null ||
+    (found === false &&
+      github(['issue', 'comment', String(issue.number), '--repo', issue.repo, '--body', body]).rc !== 0)
+  )
+    return
+  issue.phase = 'failed'
+  issue.failReason = null
+  issue.endedAt = autoNow()
+  issue.updatedAt = autoNow()
+  tick.onEnd(issue, 'stopped', [STATUS.failed])
+  tick.finished++
+  tick.save()
 }
 const needsReview = (tick: Tick, issue: IssueState, reason: string): void => {
   if (
@@ -886,6 +1052,12 @@ const handoverPrs = (issue: IssueState, multi: boolean): { ok: boolean; reasons:
       return { ok: false, reasons }
   }
   return { ok: true, reasons }
+}
+// 前の世代の PR を同じブランチで拾ったら draft を外す。見積もり時間で止めた世代は draft PR を残すが、draft のままでは
+// merge できない。draft でない PR にも打つが、gh は何も変えない（結果は見ない）
+const readyReused = (issue: IssueState, pr: { repo: string; number: number }): void => {
+  if (issue.prevPrs.some((p) => p.repo === pr.repo && p.number === pr.number))
+    github(['pr', 'ready', String(pr.number), '--repo', pr.repo])
 }
 const LEARN_GATE_REASON = '判定の基準を変える PR は人が merge します。'
 const finish = (tick: Tick, issue: IssueState): void => {
@@ -959,6 +1131,7 @@ const finish = (tick: Tick, issue: IssueState): void => {
         return
       }
       issue.prs.push({ repo: target.repo, number: pr.number, url: pr.url })
+      readyReused(issue, { repo: target.repo, number: pr.number })
       issue.prs.sort(
         (a, b) => targets.findIndex((t) => t.repo === a.repo) - targets.findIndex((t) => t.repo === b.repo),
       )
@@ -988,6 +1161,7 @@ const finish = (tick: Tick, issue: IssueState): void => {
       return
     }
     issue.prs = [{ repo, number: pr.number, url: pr.url }]
+    readyReused(issue, { repo, number: pr.number })
     tick.save()
   }
   const handover = handoverPrs(issue, multi)
@@ -1306,6 +1480,7 @@ export const runTick = (name: string): number => {
       finished: 0,
       startUsed: false,
       deferred: new Set(),
+      estimated: new Set(),
       reachable: new Map(),
       unreachable: new Set(),
     }
@@ -1348,10 +1523,9 @@ export const runTick = (name: string): number => {
           issue.failReason ||
           issue.startAttempt ||
           issue.cleanupPending) &&
-        timedOut(issue) &&
-        canAutoCall('上限時間')
+        issue.phase !== 'finishing'
       )
-        markFailure(tick, issue, overLimit(issue))
+        checkEstimate(tick, issue)
     for (const issue of Object.values(state.issues)) {
       if (
         issue.pendingLabel &&
@@ -1399,10 +1573,12 @@ export const runTick = (name: string): number => {
     for (const issue of Object.values(state.issues)) {
       if (issue.phase !== 'running' || blocked.has(issue.key)) continue
       progress(tick, issue)
-      if (!issue.failReason && timedOut(issue) && canAutoCall('上限時間')) {
-        markFailure(tick, issue, overLimit(issue))
-        finishFailure(tick, issue)
-        clean(tick, issue)
+      if (issue.phase === 'running' && !issue.failReason) {
+        checkEstimate(tick, issue)
+        if (issue.failReason) {
+          finishFailure(tick, issue)
+          clean(tick, issue)
+        }
       }
     }
     for (const issue of Object.values(state.issues))

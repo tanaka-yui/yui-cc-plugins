@@ -2,12 +2,12 @@
   {
     "event": "judged",
     "status": "ready-eng",
-    "body": "**Ready_Eng にしました**\n\n判定の理由: 対象リポジトリが 3 つあり、API の形を変える必要があります。\n推奨の上限時間: 180 分\n\n<!-- orca-auto:ready-eng:1:judged -->"
+    "body": "**Ready_Eng にしました**\n\n判定の理由: 対象リポジトリが 3 つあり、API の形を変える必要があります。\n見積もり時間: 180 分\n\n<!-- orca-auto:ready-eng:1:judged -->"
   },
   {
     "event": "started",
     "status": "in-progress",
-    "body": "**実装を始めました**\n\n上限時間: 60 分\nブランチ: `auto/issue-42`\n\n<!-- orca-auto:in-progress:1:started -->"
+    "body": "**実装を始めました**\n\n見積もり時間: 60 分\nブランチ: `auto/issue-42`\n\n<!-- orca-auto:in-progress:1:started -->"
   },
   {
     "event": "needs-review",
@@ -32,21 +32,36 @@
   {
     "event": "failed",
     "status": "failed",
-    "body": "**失敗しました**\n\n理由: 上限時間（60 分）を超えました。\nブランチ: `auto/issue-42`（push 済み）\n\n<!-- orca-auto:failed:2:failed -->"
+    "body": "**失敗しました**\n\n理由: worker が失敗を報告しました。\nブランチ: `auto/issue-42`（push 済み）\n\n<!-- orca-auto:failed:2:failed -->"
   },
   {
     "event": "stalled",
     "status": "in-progress",
-    "body": "**作業が進んでいません**\n\n経過時間: 45 分 / 上限時間: 60 分\n\n<!-- orca-auto:in-progress:1:stalled -->"
+    "body": "**作業が進んでいません**\n\n経過時間: 45 分 / 見積もり時間: 60 分\n\n<!-- orca-auto:in-progress:1:stalled -->"
   },
   {
     "event": "auto-ready",
     "status": "ready",
-    "body": "**Ready にしました**\n\nAI が自動で対応できると判断しました。PR は人が確認してから merge します。\n判定の理由: 文言の誤字を直すだけの明確な修正です。\n推奨の上限時間: 30 分\n\n<!-- orca-auto:ready:1:auto-ready -->"
+    "body": "**Ready にしました**\n\nAI が自動で対応できると判断しました。PR は人が確認してから merge します。\n判定の理由: 文言の誤字を直すだけの明確な修正です。\n見積もり時間: 30 分\n\n<!-- orca-auto:ready:1:auto-ready -->"
   },
   {
     "event": "needs-base",
     "status": "backlog",
     "body": "向き先のブランチを決められませんでした。`base:main` か `base:develop` のどちらかのラベルを付けてください。ラベルを付けずに Ready に戻すと main で進めます。\n\n<!-- orca-auto:backlog:1:needs-base -->"
+  },
+  {
+    "event": "over-estimate",
+    "status": "in-progress",
+    "body": "**見積もり時間を超えました**\n\n経過時間: 61 分 / 見積もり時間: 60 分\n役の状態: design は working\n変更: acme/app のブランチ auto/issue-42 にコミット 2 件・変更したファイル 5 件\n最後に動いた時刻: 3 分前\nおすすめ: 続ける（最後に動いてから 3 分で、まだ進んでいます）\n\n続けるなら何もしなくてかまいません。経過 120 分でもう一度知らせ、経過 180 分を過ぎても返事が無ければ止めて、ここまでの変更を draft PR にします。\n止めるときは、Slack のスレッドでボットにメンションして「止めて」とだけ返信するか、Issue のステータスを Failed にしてください。\n見積もりを延ばして続けるときは「続けて」とだけ返信してください。そこから見積もり時間を数え直します。\n\n<!-- orca-auto:in-progress:1:over-estimate -->"
+  },
+  {
+    "event": "estimate-extended",
+    "status": "in-progress",
+    "body": "**見積もり時間を延ばして続けます**\n\nSlack の返信を受けて、ここから見積もり時間（60 分）を数え直します。\n\n<!-- orca-auto:in-progress:1:estimate-extended -->"
+  },
+  {
+    "event": "estimate-stopped",
+    "status": "failed",
+    "body": "**見積もり時間を超えたので止めました**\n\n理由: 見積もり時間の 3 倍（経過 180 分）を過ぎても返事がありませんでした。\n経過時間: 181 分 / 見積もり時間: 60 分\n役の状態: design は working\n変更: acme/app のブランチ auto/issue-42 にコミット 2 件・変更したファイル 5 件\n最後に動いた時刻: 95 分前\nここまでの変更: draft PR [acme/app#103](https://github.com/acme/app/pull/103)\nブランチ: `auto/issue-42`（push 済み）\nこれから: worker が途中で止まっていた可能性があります。AI に続けさせるときは Issue を Ready に戻してください（このブランチから続けます）。人が仕上げるときは draft PR を引き取ってください。\n\n<!-- orca-auto:failed:1:estimate-stopped -->"
   }
 ]

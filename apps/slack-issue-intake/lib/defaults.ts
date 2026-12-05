@@ -294,9 +294,26 @@ export const STATUS_EVENTS: Record<string, { mention: boolean; template: string 
   failed: { mention: true, template: 'AI の対応が失敗しました（Failed）\n{issue}\n\n{comment}' },
   stalled: { mention: true, template: 'AI の作業が進んでいません\n{issue}\n\n{comment}' },
   'needs-base': { mention: true, template: '向き先のブランチを教えてください\n{issue}\n\n{comment}' },
+  // 見積もり時間を超えた。止めずに、続けるか止めるかを尋ねる（答え方はコメントに書いてある）
+  'over-estimate': {
+    mention: true,
+    template: 'AI の作業が見積もり時間を超えました。続けるか止めるか決めてください\n{issue}\n\n{comment}',
+  },
+  'estimate-extended': { mention: false, template: '見積もり時間を延ばして続けます\n{issue}\n\n{comment}' },
+  'estimate-stopped': {
+    mention: true,
+    template: '見積もり時間を超えたので AI の作業を止めました（Failed）\n{issue}\n\n{comment}',
+  },
 }
-// ステータスが変わらなくても書く event（stalled はラベルが In progress のまま、needs-base は Backlog のまま）
-export const STATUS_EVENTS_WITHOUT_CHANGE: readonly string[] = ['stalled', 'needs-base']
+// ステータスが変わらなくても書く event（stalled・over-estimate・estimate-extended はラベルが In progress のまま、
+// needs-base は Backlog のまま、estimate-stopped は人が先に Failed にしたときラベルの変化と別の回に届く）
+export const STATUS_EVENTS_WITHOUT_CHANGE: readonly string[] = [
+  'stalled',
+  'needs-base',
+  'over-estimate',
+  'estimate-extended',
+  'estimate-stopped',
+]
 export const MSG_STATUS_DONE = '完了しました\n{issue}'
 export const MSG_STATUS_CHANGED = 'ステータスが {from} から {to} に変わりました\n{issue}'
 export const MSG_STATUS_REOPENED = 'Issue が開き直されました（{to}）\n{issue}'

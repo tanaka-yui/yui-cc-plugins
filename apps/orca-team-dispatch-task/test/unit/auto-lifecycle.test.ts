@@ -100,10 +100,10 @@ test('AU59i started comment failure never suppresses the time limit', () => {
     f.put(join(f.gh, 'issue_comment.rc'), 1)
     f.cli('tick')
     f.liveWorker()
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:31:00Z'
+    f.overdue(i)
     f.cli('tick')
     const current = readState('main').issues[i.key]
-    assert.ok(current?.failReason?.includes('上限時間'))
+    assert.ok(current?.failReason?.includes('見積もり時間'))
     assert.ok(f.calls(f.orca).includes('worker-stop --dispatch ctx_design'))
     assert.notEqual(current?.pendingLabel?.event, 'started')
   } finally {
@@ -148,7 +148,7 @@ test('AU59k/AU58g failed cleanup never repeats failed notification or starts a n
       f.orca,
     )
     f.put(join(f.orca, 'worktree_rm.rc'), 1)
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     assert.equal(readState('main').issues[i.key]?.phase, 'failed')
     const previous = f.calls()
@@ -182,7 +182,7 @@ test('AU59b failed push is stated truthfully and preserves resources', () => {
     f.git('-C', f.checkout, 'commit', '-m', 'last')
     f.git('-C', f.checkout, 'checkout', 'main')
     f.git('-C', f.checkout, 'remote', 'set-url', '--push', 'origin', join(f.dir, 'missing'))
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     assert.equal(readState('main').issues[i.key]?.phase, 'failed')
     assert.ok(bodies(f.dir).some((body) => body.includes('push できていません')))
@@ -216,7 +216,7 @@ test('AU59l a human status change while stop is unconfirmed cancels failure noti
     )
     f.respond('orchestration_worker-show', { ok: true, result: { worker: { state: 'active' } } }, f.orca)
     f.put(join(f.orca, 'orchestration_worker-stop.rc'), 1)
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     assert.ok(readState('main').issues[i.key]?.failReason)
     assert.ok(!f.calls().includes('issue comment'))
@@ -261,7 +261,7 @@ test('AU59m a human restoration after a persisted failed label cancels failure p
       labeled: true,
       then,
     }
-    current.failReason = '上限時間'
+    current.failReason = '見積もり時間'
     writeState('main', s)
     f.respond('issue_view', { state: 'OPEN', title: '題', labels: [{ name: 'In progress' }] })
     const previous = f.calls()
@@ -363,7 +363,7 @@ test('AU58g failed push cleanup finishes before a restored Ready can begin anoth
     f.git('-C', f.checkout, 'commit', '-m', 'last push')
     f.git('-C', f.checkout, 'checkout', 'main')
     f.git('-C', f.checkout, 'remote', 'set-url', '--push', 'origin', join(f.dir, 'missing'))
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(issue)
     f.cli('tick')
     assert.equal(readState('main').issues[issue.key]?.phase, 'failed')
     f.respond('issue_list', [
