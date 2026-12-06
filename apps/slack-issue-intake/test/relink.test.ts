@@ -2,6 +2,7 @@ import { openDb, trackedIssues } from '../lib/db.ts'
 import {
   MSG_ADOPTED,
   MSG_CREATED,
+  MSG_CREATED_ANSWERED,
   MSG_CREATED_TIMEOUT,
   RELINK_ADOPTED_PHRASE,
   RELINK_CREATED_PHRASE,
@@ -114,6 +115,7 @@ const fixture = async (t: { after: (fn: () => Promise<void>) => void }) => {
 test('RL1 見分ける語は、今の投稿の文言（作成・時間切れの作成・取り込み）の固定部分と一致する', () => {
   assert.ok(MSG_CREATED.includes(RELINK_CREATED_PHRASE))
   assert.ok(MSG_CREATED_TIMEOUT.includes(RELINK_CREATED_PHRASE))
+  assert.ok(MSG_CREATED_ANSWERED.includes(RELINK_CREATED_PHRASE))
   assert.ok(MSG_ADOPTED.includes(RELINK_ADOPTED_PHRASE))
 })
 

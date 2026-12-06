@@ -16,7 +16,7 @@ const endingOf = (event: string, issue: IssueState): Outcome | null =>
     ? 'merged-ai'
     : event === 'human-merged'
       ? 'merged-human'
-      : event === 'failed'
+      : event === 'failed' || event === 'estimate-stopped'
         ? issue.failEnv
           ? 'failed-env'
           : 'failed'

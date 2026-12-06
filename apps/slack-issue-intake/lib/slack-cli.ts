@@ -120,8 +120,10 @@ export const deployedApp = (project: SlackProject): { appId: string; teamId: str
   }
 }
 
-export const manifestHash = (repos: readonly string[], branches: readonly string[] = []): string =>
-  createHash('sha256').update(renderFormManifest(repos, branches)).digest('hex')
+export const manifestHash = (name: string | null, repos: readonly string[], branches: readonly string[] = []): string =>
+  createHash('sha256')
+    .update(renderFormManifest(name, repos, branches))
+    .digest('hex')
 export const readDeployedHash = (project: SlackProject): string | null => {
   try {
     return readFileSync(project.manifestHash, 'utf8').trim() || null
@@ -163,10 +165,15 @@ export const runLink = (bin: string, project: SlackProject, appId: string, teamI
 
 export const triggerDefPath = (project: SlackProject, kind: FormKind): string =>
   join(project.dir, `${TRIGGER_DEF_PREFIX}${kind.key}.json`)
-export const writeTriggerDef = (project: SlackProject, channel: string, kind: FormKind): string => {
+export const writeTriggerDef = (
+  project: SlackProject,
+  channel: string,
+  kind: FormKind,
+  name: string | null,
+): string => {
   ensurePrivateDir(project.dir)
   const path = triggerDefPath(project, kind)
-  writeJson(path, triggerDefinition(channel, kind), 0o600)
+  writeJson(path, triggerDefinition(channel, kind, name), 0o600)
   return path
 }
 

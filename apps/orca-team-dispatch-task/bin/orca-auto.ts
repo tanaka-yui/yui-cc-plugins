@@ -151,6 +151,12 @@ const main = (argv: string[]): number => {
       issue.statusDir ? terminalRows(issue.statusDir, issue.key) : [],
     )
     if (rows.length > 0) process.stdout.write(`\n${terminalTable(rows)}`)
+    // Project の Status に足りない選択肢。足りない Status の Issue は Project では前の列に残る
+    for (const [project, missing] of Object.entries(state.projectMissing ?? {}))
+      if (Array.isArray(missing) && missing.length > 0)
+        console.log(
+          `\nProject ${project} の Status に ${missing.join('・')} の選択肢がありません。その Status の Issue は Project では前の列に残ります。make auto-setup ${name} をやり直して足すか、Project の画面で同じ名前の選択肢を足してください`,
+        )
     // 学びの有効な規則。読めなくても上の出力は残す
     try {
       const rules = readStore(name).rules.filter((rule) => rule.status === 'active')

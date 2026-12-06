@@ -2,7 +2,7 @@ import { loadConfig, saveConfig } from '../lib/config.ts'
 import { openDb, setMeta } from '../lib/db.ts'
 import { FORM_META_TRIGGER_ID, labelsHashKey, SETUP_STEPS } from '../lib/defaults.ts'
 import { asObject, get } from '../lib/json.ts'
-import { homePaths } from '../lib/paths.ts'
+import { homePaths, nameOfHome } from '../lib/paths.ts'
 import { permissionStatus } from '../lib/permissions.ts'
 import { loadToken, saveToken } from '../lib/secrets.ts'
 import { slackProject } from '../lib/slack-cli.ts'
@@ -469,7 +469,10 @@ test('SU26 初回に複数のリポジトリを設定し、フォームを deplo
     assert.ok(ghCalls(f.gh.log).some((c) => c.argv[0] === 'label' && c.argv[1] === 'list' && c.argv.includes(repo)))
   assert.equal(f.cliCalls('deploy').length, 2)
   const { manifestHash } = await import('../lib/slack-cli.ts')
-  assert.equal(readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(), manifestHash(['acme/app', 'acme/web']))
+  assert.equal(
+    readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
+    manifestHash(nameOfHome(f.home), ['acme/app', 'acme/web']),
+  )
   assert.ok(!r.stdout.includes('ターミナルで make setup'))
 })
 test('SU27 リポジトリを追加し、既存のボタンを重ねず deploy し直す', async (t) => {
@@ -762,7 +765,7 @@ test('SU29 既定ブランチと develop / main / master が 2 つ以上あれ�
   const { manifestHash } = await import('../lib/slack-cli.ts')
   assert.equal(
     readFileSync(slackProject(f.home).manifestHash, 'utf8').trim(),
-    manifestHash(['acme/app'], ['main', 'develop']),
+    manifestHash(nameOfHome(f.home), ['acme/app'], ['main', 'develop']),
   )
   // 候補を持つリポジトリは再実行で聞き直さない
   const deploys = f.cliCalls('deploy').length
@@ -789,6 +792,22 @@ test('SU29 既定ブランチと develop / main / master が 2 つ以上あれ�
   const dash = await none.setup('\n#Issue-Intake\nacme/app\n\n\n-\n\n\ny\n', BRANCHES)
   assert.equal(dash.code, 0, dash.stderr + dash.stdout)
   assert.deepEqual(loadConfig(none.home)?.repos, [{ name: 'acme/app', form: true, existing: 'skip' }])
+})
+
+test('SU32 gh のアカウントが変わっていれば、確かめてから 5 段で init をやり直して切り替える。断れば何も変えない', async (t) => {
+  const f = await fixture(t)
+  assert.equal((await f.setup(FULL_INPUT)).code, 0)
+  const declined = await f.setup('\n\nn\n', { FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.equal(declined.code, 1, declined.stderr + declined.stdout)
+  assert.ok(declined.stdout.includes('gh のアカウントが intake-bot から intake-bot-2 に変わっています'))
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot')
+  const r = await f.setup('\n\ny\n', { FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.equal(r.code, 0, r.stderr + r.stdout)
+  assert.match(r.stdout, new RegExp(`\\[5/${SETUP_STEPS}\\] [^\\n]*init[^\\n…]*\\n`))
+  assert.equal(loadConfig(f.home)?.github.login, 'intake-bot-2')
+  assert.equal(loadConfig(f.home)?.channel, 'C0TARGET01')
+  const again = await f.setup('\n\n', { FAKE_GH_LOGIN: 'intake-bot-2' })
+  assert.match(again.stdout, new RegExp(`\\[5/${SETUP_STEPS}\\] [^\\n]*済み`))
 })
 
 test('SU30 設定の automation が Orca から消えていれば、変更が無くても 5 段で init をやり直して作り直す', async (t) => {

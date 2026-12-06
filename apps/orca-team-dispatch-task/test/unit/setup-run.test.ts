@@ -2,6 +2,7 @@ import { LEARN_PLUGIN_REPO } from '../../lib/auto-learn.ts'
 import { autoDir } from '../../lib/auto-paths.ts'
 import { runSetup } from '../../lib/auto-setup.ts'
 import { releaseLock, takeLock } from '../../lib/auto-state.ts'
+import { STATUS_LABELS } from '../../lib/status.ts'
 import { fixture } from '../lib/auto-fixture.ts'
 import { readClaudeStubArgs, readClaudeStubPwd, writeClaudeStub } from '../lib/claude-stub.ts'
 
@@ -205,6 +206,35 @@ test('SU29 missing project scope records no project and explains recovery', () =
     assert.equal(result.status, 0, result.stdout + result.stderr)
     assert.equal(f.config().sources[0]?.project, null)
     assert.match(result.stdout, /gh auth refresh -h github.com -s project/)
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU29b Project は scope の一覧でなく実際に読めるかで決め、読めなければ前の登録を外さない', () => {
+  const f = prepare()
+  try {
+    assert.equal(f.fresh().status, 0)
+    // fine-grained token などは scope の一覧が空でも Project を読める
+    f.respond('auth_status', { hosts: { 'github.com': [{ active: true, state: 'success', scopes: '' }] } })
+    const options = STATUS_LABELS.map((l) => ({ id: l.slug, name: l.name, color: 'GRAY', description: '' }))
+    f.respond('api_graphql', {
+      data: {
+        repositoryOwner: {
+          projectV2: { field: { __typename: 'ProjectV2SingleSelectField', id: 'F', options } },
+        },
+      },
+    })
+    const added = f.rerun({ 'acme/app の Project': 'acme/3', 'config.json を書きますか': 'y', 有効にしますか: 'y' })
+    assert.equal(added.code, 0, added.output)
+    assert.deepEqual(f.config().sources[0]?.project, { owner: 'acme', number: 3 })
+    // 読めなくなっても（権限の不足など）、前の登録を外して保存しない
+    f.hook('api_graphql', 'echo INSUFFICIENT_SCOPES >&2')
+    writeFileSync(join(f.gh, 'api_graphql.rc'), '1')
+    const kept = f.rerun({ 'acme/app の Project': 'acme/3', 'config.json を書きますか': 'y', 有効にしますか: 'y' })
+    assert.equal(kept.code, 0, kept.output)
+    assert.match(kept.output, /gh auth refresh -h github.com -s project/)
+    assert.match(kept.output, /前の登録（acme\/3）のままにします/)
+    assert.deepEqual(f.config().sources[0]?.project, { owner: 'acme', number: 3 })
   } finally {
     f.cleanup()
   }
@@ -1193,6 +1223,25 @@ test('SU47 the machine prompt says several numbers are allowed and first selects
     assert.equal(seen.length, 1)
     assert.ok(seen[0]?.q.includes('カンマ区切りで複数可'), seen[0]?.q)
     assert.equal(seen[0]?.fallback, '1,2')
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU53 the source prompt says several numbers are allowed and first selects every intake repository', () => {
+  const f = prepare()
+  try {
+    const ws1 = join(f.userHome, '.slack-issue-intake-ws1', 'config.json')
+    mkdirSync(dirname(ws1), { recursive: true })
+    f.put(ws1, { repos: [{ name: 'acme/app' }, { name: 'acme/api' }, { name: 'acme/www' }] })
+    rmSync(f.configFile)
+    // 番号は既定、ほかは無し、拾う元は既定（Enter）、拾う条件と auto-ready を 3 つずつ、学びの Issue、次の段で入力が尽きる
+    const result = f.invoke(['', '', '', '', '', '', '', '', '', ''])
+    assert.equal(result.status, 2, result.stdout + result.stderr)
+    assert.match(result.stdout, /拾う元の番号（カンマ区切りで複数可） \[1,2,3\]/)
+    assert.deepEqual(
+      draftOf().values.sources?.map((s) => s.repo),
+      ['acme/app', 'acme/api', 'acme/www'],
+    )
   } finally {
     f.cleanup()
   }

@@ -3,19 +3,23 @@ import {
   completeSlice,
   confirmInflightDead,
   countByState,
+  deleteSpecTalk,
   forgetRun,
   getIssueStatus,
   getMeta,
   getScan,
+  getSpecTalk,
   getSubmission,
   insertSubmission,
   listByStates,
+  listSpecTalks,
   migrateToRepos,
   olderRuns,
   openDb,
   registerRun,
   saveIssueStatus,
   saveScan,
+  saveSpecTalk,
   saveUserName,
   setInflight,
   setInflightChild,
@@ -26,14 +30,16 @@ import {
 } from '../../lib/db.ts'
 import { acquireLease, claimApply, markCollected, readLease, releaseLease, renewLease } from '../../lib/lease.ts'
 import { parseSubmission } from '../../lib/parse.ts'
+import { agentWorkCount } from '../../lib/sync.ts'
 import { CHANNEL, NOW, templateText, textMessage } from '../fixtures/slack-messages.ts'
 import { seedLegacyDb, tempHome } from '../helpers.ts'
 
 import assert from 'node:assert/strict'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 
-import type { NewSubmission } from '../../lib/db.ts'
+import type { NewSubmission, SpecTalkRow } from '../../lib/db.ts'
 
 const sample = (ts: string): NewSubmission => {
   const p = parseSubmission(templateText(), null, [])
@@ -288,4 +294,131 @@ test('DB12 同じ番号をリポジトリ別に記録し、投稿のある adopt
   assert.equal(trackedIssues(db, 'acme/app').get('acme/app#42')?.label, 'from-slack')
   assert.equal(trackedIssues(db, 'acme/app').get('acme/app#42')?.ts, '4.0')
   db.close()
+})
+
+const specTalk = (over: Partial<SpecTalkRow> = {}): SpecTalkRow => ({
+  repo: 'acme/app',
+  issueNumber: 42,
+  channel: CHANNEL,
+  threadTs: '1.0',
+  state: 'pending',
+  approverId: 'U1',
+  latestTs: '2.0',
+  latestUser: 'U2',
+  collectedTs: null,
+  rounds: 0,
+  summary: null,
+  confirmTs: null,
+  agreedTs: null,
+  agreedName: null,
+  step: null,
+  stepAt: null,
+  attempts: 0,
+  lastError: null,
+  updatedAt: NOW,
+  ...over,
+})
+
+test('DB-SP1 spec_talks を書いて読み戻せる', () => {
+  const { db, token } = setup()
+  assert.equal(getSpecTalk(db, 'acme/app', 42), null)
+  const full = specTalk({
+    state: 'readying',
+    collectedTs: '2.0',
+    rounds: 2,
+    summary: '仕様の要約',
+    confirmTs: '2.5',
+    agreedTs: '3.0',
+    agreedName: 'Yui',
+    step: 'comment',
+    stepAt: NOW,
+    attempts: 1,
+    lastError: 'boom',
+  })
+  assert.equal(saveSpecTalk(db, token, full, NOW, null), true)
+  assert.deepEqual(getSpecTalk(db, 'acme/app', 42), full)
+  assert.equal(getSpecTalk(db, 'acme/web', 42), null)
+  db.close()
+})
+
+test('DB-SP2 期待と違う state なら書かない', () => {
+  const { db, token } = setup()
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'waiting' }), NOW, null), true)
+  // 行があるのに「無い」を期待した
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'ended' }), NOW, null), false)
+  // 違う state を期待した
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'ended' }), NOW, 'pending'), false)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.state, 'waiting')
+  // 行が無いのに state を期待した
+  assert.equal(saveSpecTalk(db, token, specTalk({ issueNumber: 43 }), NOW, 'pending'), false)
+  assert.equal(getSpecTalk(db, 'acme/app', 43), null)
+  // 合っていれば書ける
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'confirming' }), NOW, 'waiting'), true)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.state, 'confirming')
+  // リースが無効なら書かない
+  assert.equal(saveSpecTalk(db, 'stale-token', specTalk({ state: 'ended' }), NOW, 'confirming'), false)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.state, 'confirming')
+  db.close()
+})
+
+test('DB-SP2b listSpecTalks は state で絞り updatedAt の古い順に返す', () => {
+  const { db, token } = setup()
+  const rows = [
+    specTalk({ issueNumber: 1, state: 'waiting', updatedAt: '2026-01-01T00:00:02.000Z' }),
+    specTalk({ issueNumber: 2, state: 'pending', updatedAt: '2026-01-01T00:00:03.000Z' }),
+    specTalk({ issueNumber: 3, state: 'pending', updatedAt: '2026-01-01T00:00:01.000Z' }),
+    specTalk({ issueNumber: 4, state: 'ended', updatedAt: '2026-01-01T00:00:00.000Z' }),
+  ]
+  for (const row of rows) assert.equal(saveSpecTalk(db, token, row, NOW, null), true)
+  assert.deepEqual(
+    listSpecTalks(db, ['pending', 'waiting']).map((r) => r.issueNumber),
+    [3, 1, 2],
+  )
+  assert.deepEqual(listSpecTalks(db, []), [])
+  db.close()
+})
+
+test('DB-SP3 pending は agent_work に数える', () => {
+  const { db, token } = setup()
+  const before = agentWorkCount(db)
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'waiting' }), NOW, null), true)
+  assert.equal(agentWorkCount(db), before)
+  assert.equal(saveSpecTalk(db, token, specTalk({ issueNumber: 43, state: 'pending' }), NOW, null), true)
+  assert.equal(agentWorkCount(db), before + 1)
+  db.close()
+})
+
+test('DB-SP4 deleteSpecTalk は期待した state の行だけをリース付きで消す', () => {
+  const { db, token } = setup()
+  assert.equal(saveSpecTalk(db, token, specTalk({ state: 'ended' }), NOW, null), true)
+  // 違う state を期待した
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 42, NOW, 'pending'), false)
+  // リースが無効
+  assert.equal(deleteSpecTalk(db, 'stale-token', 'acme/app', 42, NOW, 'ended'), false)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.state, 'ended')
+  // 行が無い
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 43, NOW, 'ended'), false)
+  assert.equal(deleteSpecTalk(db, token, 'acme/app', 42, NOW, 'ended'), true)
+  assert.equal(getSpecTalk(db, 'acme/app', 42), null)
+  db.close()
+})
+
+test('DB-SP5 confirm_ts の無い前の spec_talks には列を末尾に足し、書いて読み戻せる', () => {
+  const file = join(tempHome(), 'db')
+  // confirm_ts を足す前の形の表
+  const old = new DatabaseSync(file)
+  old.exec(`CREATE TABLE spec_talks(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,channel TEXT NOT NULL,thread_ts TEXT NOT NULL,
+    state TEXT NOT NULL,approver_id TEXT,latest_ts TEXT NOT NULL,latest_user TEXT NOT NULL,collected_ts TEXT,rounds INTEGER NOT NULL,
+    summary TEXT,agreed_ts TEXT,agreed_name TEXT,step TEXT,step_at TEXT,attempts INTEGER NOT NULL,last_error TEXT,updated_at TEXT NOT NULL,
+    PRIMARY KEY(repo,issue_number))`)
+  old.close()
+  const db = openDb(file)
+  const a = acquireLease(db, 'admin', null, new Date(NOW), 300000)
+  assert.ok(a.ok)
+  const row = specTalk({ state: 'confirming', summary: 'まとめ', confirmTs: '2.5', lastError: 'e' })
+  assert.equal(saveSpecTalk(db, a.token, row, NOW, null), true)
+  assert.deepEqual(getSpecTalk(db, 'acme/app', 42), row)
+  db.close()
+  // 開き直しても列を二重に足さない
+  openDb(file).close()
 })

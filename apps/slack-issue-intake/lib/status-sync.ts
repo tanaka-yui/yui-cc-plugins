@@ -9,6 +9,8 @@ import {
   SOURCE_LABEL,
   STATUS_CURSOR_OVERLAP_SECONDS,
   STATUS_MAX_ATTEMPTS,
+  STATUS_READY,
+  STATUS_READY_ENG,
   statusCursorKey,
 } from './defaults.ts'
 import { stopError } from './drive.ts'
@@ -17,6 +19,7 @@ import { asArray, asObject, asString, get, parseJson } from './json.ts'
 import { renewLease } from './lease.ts'
 import { maskSecrets } from './secrets.ts'
 import { postThread } from './slack-api.ts'
+import { parseSpecMarker } from './spec-markers.ts'
 
 import type { IssueStatusRow, TrackedIssue } from './db.ts'
 import type { DriveContext } from './drive.ts'
@@ -128,10 +131,17 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
     // マーカーは、今のステータスラベルと一致するときだけ「AI が変えた」とみなす
     const matches = latest?.marker.slug === statusSlug(to.status)
     const marker = latest && matches ? { event: latest.marker.event, body: latest.body } : null
+    // spec talk が合意の印のコメントを書いてから Ready にした場合は、spec talk 自身がスレッドへ知らせるので重ねない。
+    // 印は intake 自身（config.github.login）が書いた新しいコメントのうち最新のものだけを見る。cancel の印や印なしは今までどおり
+    const own = fresh.filter((c) => c.login === rt.config.github.login).at(-1)
+    const specReady = own ? parseSpecMarker(own.body)?.kind === 'ready' : false
     // orca-team-dispatch-task はコメントを書いてからラベルを動かす。その間に読んだときは（ラベルが変わらず、
     // 最新のマーカーがまだ合わない）、何も記録せずに次の回へ回す。seenUpdatedAt を進めないので、ラベルが変わった回に
     // 同じコメントをもう一度読み、AI の変化として知らせる
     if (latest && !matches && row.status === to.status && row.state === to.state) return true
+    // 印のコメントが先、ラベルが後。間に poll が挟まれたときは、記録せずに次の回へ回して Ready に変わった回に抑える
+    if (specReady && row.status === STATUS_READY_ENG && to.status === STATUS_READY_ENG && row.state === to.state)
+      return true
     const next: IssueStatusRow = {
       repo: thread.repo,
       issueNumber: issue.number,
@@ -147,6 +157,7 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
       mentionPrefix(rt.config),
     )
     if (!text) return save(next)
+    if (specReady && row.status === STATUS_READY_ENG && to.status === STATUS_READY) return save(next)
     if (!valid()) return false
     const posted = await postThread(rt.slack, thread.channel, thread.ts, text, ctx.deadline)
     if (posted.ok) {

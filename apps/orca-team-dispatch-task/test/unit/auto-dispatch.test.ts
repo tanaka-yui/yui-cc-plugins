@@ -930,7 +930,7 @@ test('AU138 dispatch freezes the relay allowance and explains the effective limi
       const comments = readFileSync(join(f.dir, 'comments.jsonl'), 'utf8')
       assert.ok(
         comments.includes(
-          review_mode === 'on' ? '上限時間: 115 分（見積もり 60 分 + 取り次ぎ 55 分）' : '上限時間: 60 分',
+          review_mode === 'on' ? '見積もり時間: 115 分（作業 60 分 + 取り次ぎ 55 分）' : '見積もり時間: 60 分',
         ),
       )
       if (review_mode === 'off') assert.ok(!comments.includes('取り次ぎ'))

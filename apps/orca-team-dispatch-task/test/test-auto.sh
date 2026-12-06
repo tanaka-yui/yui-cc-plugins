@@ -59,6 +59,15 @@ printf '{"version":1,"judgingSince":null,"projectSync":{},"issues":{"o/r#5":{"ke
 out=$(node "$P/bin/orca-auto.ts" status 2>&1); rc=$?
 [[ "$rc" -eq 0 && "$out" == *"| o/r#5 | exec | codex / gpt-6.2-sol |"*"terminal switch --terminal 'term_x' --environment 'm2max'"* && "$out" != *"| o/r#6 |"* ]] \
   && ok AU142 || fail "AU142 (rc=$rc $out)"; teardown
+# AU198: Project の Status に足りない選択肢があれば、status がその名前と直し方を出す（無ければ出さない）
+setup
+mkdir -p "$ORCA_DISPATCH_CONFIG_HOME/auto/main"
+printf '{"version":1,"judgingSince":null,"projectSync":{},"issues":{},"projectMissing":{"acme/3":["Testing","Failed"]}}' > "$ORCA_DISPATCH_CONFIG_HOME/auto/main/state.json"
+out=$(node "$P/bin/orca-auto.ts" status 2>&1); rc=$?
+printf '{"version":1,"judgingSince":null,"projectSync":{},"issues":{},"projectMissing":{}}' > "$ORCA_DISPATCH_CONFIG_HOME/auto/main/state.json"
+none=$(node "$P/bin/orca-auto.ts" status 2>&1)
+[[ "$rc" -eq 0 && "$out" == *"Project acme/3 の Status に Testing・Failed の選択肢がありません"*"make auto-setup main をやり直して"* && "$none" != *"選択肢がありません"* ]] \
+  && ok AU198 || fail "AU198 (rc=$rc $out)"; teardown
 node --test "$P/test/unit/auto-progress.test.ts" > /dev/null 2>&1 && ok "AU40-47 progress tests" || fail "AU40-47 progress tests"
 node --test "$P/test/unit/auto-finish.test.ts" "$P/test/unit/auto-backmerge.test.ts" "$P/test/unit/auto-cleanup.test.ts" "$P/test/unit/auto-lifecycle.test.ts" > /dev/null 2>&1 && ok "AU50-59 finish and cleanup tests" || fail "AU50-59 finish and cleanup tests"
 node --test "$P/test/unit/auto-continuation.test.ts" > /dev/null 2>&1 && ok "AU60-62 continuation tests" || fail "AU60-62 continuation tests"

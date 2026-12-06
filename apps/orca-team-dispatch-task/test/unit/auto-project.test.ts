@@ -471,6 +471,19 @@ test('AU129 syncProjects writes labels and Status and records pairs', () => {
     assert.ok(!missing.calls().includes('updateProjectV2ItemFieldValue'))
     assert.ok(!missing.calls().includes('issue edit'))
     assert.deepEqual(lines, ['Project の Status に「In review」の選択肢がありません: acme/app#1'])
+    // 足りない選択肢は状態に残し、status が出す。足されたら消す
+    const key = `${ref.owner}/${ref.number}`
+    assert.deepEqual(ctx.state.projectMissing, {
+      [key]: STATUS_LABELS.map((label) => label.name).filter((name) => name !== 'Ready'),
+    })
+    missing.respond(
+      'api_graphql',
+      page([item({ labels: ['from-slack', 'In review'] })], {
+        options: STATUS_LABELS.map((label) => ({ id: label.slug, name: label.name })),
+      }),
+    )
+    syncProjects(ctx)
+    assert.deepEqual(ctx.state.projectMissing, {})
   } finally {
     missing.cleanup()
   }

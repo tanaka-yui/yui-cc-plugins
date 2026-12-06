@@ -171,6 +171,18 @@ export const readProject = (
 
 const WRITE_QUERY =
   'mutation($project:ID!,$item:ID!,$field:ID!,$option:String!){ updateProjectV2ItemFieldValue(input:{projectId:$project,itemId:$item,fieldId:$field,value:{singleSelectOptionId:$option}}){ projectV2Item{ id } } }'
+// Status に無い選択肢は、その Issue を飛ばして tick の出力に 1 行書くだけだと人の目に入らない（Testing を足す前に
+// 登録した Project では、Testing の Issue が前の列に残り続けた）。変わったときだけ状態に残し、status で知らせる
+const recordMissing = (ctx: ProjectSyncContext, key: string, options: Record<string, string>): void => {
+  const missing = STATUS_LABELS.map((label) => label.name).filter((name) => options[name] === undefined)
+  const before = ctx.state.projectMissing?.[key] ?? []
+  if (missing.join('\n') === before.join('\n')) return
+  const next = { ...ctx.state.projectMissing }
+  if (missing.length) next[key] = missing
+  else delete next[key]
+  ctx.state.projectMissing = next
+  ctx.save()
+}
 export const syncProjects = (ctx: ProjectSyncContext): void => {
   const projects = new Map<string, { ref: ProjectRef; repos: string[] }>()
   for (const source of ctx.sources) {
@@ -190,6 +202,7 @@ export const syncProjects = (ctx: ProjectSyncContext): void => {
       ctx.failed.add(key)
       continue
     }
+    recordMissing(ctx, key, project.options)
     for (const item of project.items) ctx.statuses.set(item.key, item.status)
     for (const item of project.items) {
       if (ctx.touched.has(item.key) || ctx.state.issues[item.key]?.pendingLabel) continue

@@ -82,6 +82,8 @@ export const ERROR_CREATE_SETTLING = 'create settling'
 export const ERROR_GH_ACCOUNT_CHANGED = 'gh account changed'
 export const ERROR_GATE_REFUSED = 'gate refused'
 export const SLACK_APP_NAME = 'Issue Intake'
+// Slack のマニフェストの display_information.name の上限（bot_user.display_name は 80 文字なので、こちらに合わせる）
+export const SLACK_APP_NAME_MAX = 35
 export const SLACK_BOT_SCOPES: readonly string[] = [
   'channels:history',
   'groups:history',
@@ -265,6 +267,8 @@ export const STATUS_LABELS: ReadonlyArray<{ name: string; slug: string; color: s
   { name: 'Backlog', slug: 'backlog', color: 'ededed', description: '起票直後。人の判断待ち' },
 ]
 export const STATUS_BACKLOG = 'Backlog'
+export const STATUS_READY = 'Ready'
+export const STATUS_READY_ENG = 'Ready_Eng'
 // init がラベルを確かめたときの、ラベル名の一覧の指紋。今と一致するときだけ起票に Backlog を付ける
 export const META_LABELS_HASH = 'labels_hash'
 // ステータスの通知（spec 5.3）。orca-team-dispatch-task がラベルを動かすときのコメントの event ごとの文言と、メンションするか。
@@ -290,9 +294,26 @@ export const STATUS_EVENTS: Record<string, { mention: boolean; template: string 
   failed: { mention: true, template: 'AI の対応が失敗しました（Failed）\n{issue}\n\n{comment}' },
   stalled: { mention: true, template: 'AI の作業が進んでいません\n{issue}\n\n{comment}' },
   'needs-base': { mention: true, template: '向き先のブランチを教えてください\n{issue}\n\n{comment}' },
+  // 見積もり時間を超えた。止めずに、続けるか止めるかを尋ねる（答え方はコメントに書いてある）
+  'over-estimate': {
+    mention: true,
+    template: 'AI の作業が見積もり時間を超えました。続けるか止めるか決めてください\n{issue}\n\n{comment}',
+  },
+  'estimate-extended': { mention: false, template: '見積もり時間を延ばして続けます\n{issue}\n\n{comment}' },
+  'estimate-stopped': {
+    mention: true,
+    template: '見積もり時間を超えたので AI の作業を止めました（Failed）\n{issue}\n\n{comment}',
+  },
 }
-// ステータスが変わらなくても書く event（stalled はラベルが In progress のまま、needs-base は Backlog のまま）
-export const STATUS_EVENTS_WITHOUT_CHANGE: readonly string[] = ['stalled', 'needs-base']
+// ステータスが変わらなくても書く event（stalled・over-estimate・estimate-extended はラベルが In progress のまま、
+// needs-base は Backlog のまま、estimate-stopped は人が先に Failed にしたときラベルの変化と別の回に届く）
+export const STATUS_EVENTS_WITHOUT_CHANGE: readonly string[] = [
+  'stalled',
+  'needs-base',
+  'over-estimate',
+  'estimate-extended',
+  'estimate-stopped',
+]
 export const MSG_STATUS_DONE = '完了しました\n{issue}'
 export const MSG_STATUS_CHANGED = 'ステータスが {from} から {to} に変わりました\n{issue}'
 export const MSG_STATUS_REOPENED = 'Issue が開き直されました（{to}）\n{issue}'
@@ -399,18 +420,47 @@ export const ERROR_CHANNEL_NOT_FOUND = 'channel_not_found'
 export const REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/
 export const LABEL_WRITE_PERMISSIONS: readonly string[] = ['ADMIN', 'MAINTAIN', 'WRITE']
 // Slack に出す固定文言（{url} {problems} {label} {options} を置き換える）
-export const MSG_QUESTION_FOOTER = '（このスレッドに返信してください。返信をもとに Issue を作成します）'
+// スレッドでボットに返すときの案内は、どの場面でも「メンションして返信」にそろえる（起票したあとはメンションした返信だけを読むため）。
+// 起票前の聞き返しと「質問する」は、メンションの無い返信も今までどおり読む
+export const MSG_QUESTION_FOOTER =
+  '（このスレッドでボットにメンションして返信してください。返信をもとに Issue を作成します）'
 export const MSG_CREATED = 'Issue を作成しました: {url}'
+// 聞き返しに答えてもらってから作ったとき。答えを使ったことが分かるように言う（relink の語は末尾に残す）
+export const MSG_CREATED_ANSWERED = 'いただいた回答を反映して Issue を作成しました: {url}'
 // 質問への回答（{n} {links} を置き換える）
-export const MAX_ANSWER_ROUNDS = 3
 export const ANSWER_MAX_CHARS = 3000
 export const ANSWER_MAX_SOURCES = 5
 export const MSG_ANSWER_SOURCES = '根拠にしたドキュメント:\n{links}'
 export const MSG_ANSWER_NO_SOURCE = 'ドキュメントで根拠を確かめられませんでした。確認をお願いします'
 // 起票の提案の定型文。collect は自分の投稿にこの文があるかで、提案済みかを見分ける
-export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドにそう返信してください'
-export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドに返信してください）'
-export const MSG_CLOSE_HANDOFF = '回答の上限（{n} 回）に達したので、ここからは担当者が対応します'
+export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレッドでボットにメンションしてそう返信してください'
+export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドでボットにメンションして返信してください）'
+// spec talk（メンションに答えて仕様を詰め、合意したら Ready にする。lib/spec-markers.ts）。話せるのはこの 2 つのステータスの Issue だけ
+export const SPEC_STATUSES = [STATUS_BACKLOG, STATUS_READY_ENG] as const
+// 合意で Ready にしたときのコメントの最終行の印と、人が先に動かしていて打ち消すときの印。
+// orca-team-dispatch-task が同じ形の写しを持つ（test/fixtures/intake-spec-ready.json で固定）
+export const SPEC_MARKER_PREFIX = 'slack-issue-intake:spec-ready'
+export const SPEC_CANCEL_MARKER_PREFIX = 'slack-issue-intake:spec-ready-cancel'
+export const SPEC_MESSAGE_MAX_CHARS = ANSWER_MAX_CHARS
+export const SPEC_SUMMARY_MAX_CHARS = DETAILS_MAX_CHARS
+export const SPEC_SECTION_HEADING = '## 確定した仕様'
+// 本文の「確定した仕様」の節の終わりの印。2 回目の合意で、置き換える範囲をここまでに限る（後ろの人の文を残す）
+export const SPEC_SECTION_END = '<!-- slack-issue-intake:spec-section-end -->'
+// Slack の chat.postMessage の text の推奨の上限。超えると複数の投稿に分かれうる
+export const SLACK_TEXT_MAX = 4000
+// confirm の投稿の先頭に付けるメンション（<@ID> など）に見込む文字数
+export const SPEC_MENTION_RESERVE_CHARS = 40
+// collect が engReason にする、orca-team-dispatch-task が Ready_Eng にしたときのマーカーの event
+export const SPEC_ENG_REASON_EVENT = 'judged'
+// spec talk の添付を置く、run の files の下のディレクトリ名の接頭辞（submission の id のディレクトリと分ける）
+export const SPEC_FILES_DIR_PREFIX = 'spec-'
+export const SPEC_TEXT = {
+  confirmFooter:
+    '（この内容でよければ、このスレッドでボットにメンションして「OK」と返信してください。直したいところがあれば、同じようにメンションして教えてください）',
+  readyComment: '**仕様が決まったので Ready にしました**（[Slack のスレッド]({link})）',
+  readyThread: 'Ready にしました。実装が始まると、このスレッドでお知らせします',
+  sectionMeta: '{at} に {name} さんと合意しました',
+} as const
 export const GITHUB_BLOB_URL = 'https://github.com/{repo}/blob/{commit}/{path}'
 // 仕様の索引（knowledge）。ホームの下の knowledge/<owner>/<repo>/ に置く
 export const KNOWLEDGE_DIRNAME = 'knowledge'
@@ -679,6 +729,9 @@ export const SETUP_TEXT = {
   currentConfig:
     '今の設定: チャンネル {channel}、リポジトリ {repos}（既定の起票先 {default}）、確認の間隔 {every} 分。チャンネルは変えられません。リポジトリは足せますが、外せません。間隔を変えるなら新しい値を入力し、そのままなら Enter を押してください',
   automationGone: 'Orca に automation {id} が見つからないので、init で作り直します',
+  ghChanged:
+    'gh のアカウントが {from} から {to} に変わっています。これからの起票・コメント・ラベルの変更は {to} で行います',
+  confirmGhSwitch: '{to} に切り替えますか',
   badEvery: '60 の約数（1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30, 60）を入力してください',
   declined: '承認されなかったので、この段では何も変えずに止めました。もう一度 {setup} を実行すると、ここから再開します',
   manualForm: 'フォームのボタンは作りません。README の「Workflow Builder で手で作る」の手順でフォームを作ってください',
@@ -700,7 +753,7 @@ export const adoptCursorKey = (repo: string): string => `adopt_cursor:${repo}`
 export const adoptSweepKey = (repo: string): string => `adopt_sweep:${repo}`
 export const MSG_ADOPTED = '📌 この Issue をスレッドで管理します: {repo}#{number} {title}\n{url}\nステータス: {status}'
 export const ADOPTED_CLOSED_NOTE = '（閉じています）'
-// relink がスレッドを見分ける語。MSG_CREATED / MSG_CREATED_TIMEOUT と MSG_ADOPTED の固定部分（RL1 が一致を確かめる）。
+// relink がスレッドを見分ける語。MSG_CREATED / MSG_CREATED_ANSWERED / MSG_CREATED_TIMEOUT と MSG_ADOPTED の固定部分（RL1 が一致を確かめる）。
 // 文言を変えるときは、前の版の投稿も見分けられるよう、ここは古い語のまま残す
 export const RELINK_CREATED_PHRASE = 'Issue を作成しました: '
 export const RELINK_ADOPTED_PHRASE = 'この Issue をスレッドで管理します: '
@@ -848,6 +901,24 @@ export const MSG_NO_CONFIG = '{home} に設定がありません。{setup} を�
 export const MSG_NO_TOKEN = '{home} にトークンがありません。{setup} を実行するか、{setToken} で登録してください'
 export const MSG_NO_AUTOMATION = '{home} の automation が登録されていません。{setup} を実行してください'
 export const MSG_DESTINATION_FIXED = '送り先は変更できません。{home} を退避してから設定し直してください'
+// make gh-account が、止める前に始まった poll（リース）の終わりを待つ上限と、見に行く間隔
+export const GH_ACCOUNT_LEASE_WAIT_MS = 10 * 60_000
+export const GH_ACCOUNT_LEASE_POLL_MS = 3000
+export const GH_ACCOUNT_TEXT = {
+  listFailed: 'Orca の automation を確かめられません（{error}）。Orca が起動しているか確かめてください',
+  stopFailed: 'automation を止められません（{error}）',
+  stopped: 'automation を止めました',
+  waiting: '動いている確認（poll）が終わるのを待っています…',
+  busy: '確認（poll）が終わりません。automation は止めたままです。少し待ってから {retry} をやり直してください',
+  keptStopped:
+    'アカウントを切り替えられなかったので、automation は止めたままです。理由を直してから {retry} をやり直してください',
+  enableFailed: 'automation を有効に戻せません（{error}）。Orca で有効にしてください',
+  enabled: 'automation を有効に戻しました',
+  done: 'github={login}',
+} as const
+// 作成中の起票は、作り始めたアカウントの Issue を探して二重に作らないようにしている。終わるまでアカウントは切り替えない
+export const MSG_GH_SWITCH_BUSY =
+  '作成中の起票があるので、gh のアカウントを切り替えられません。前のアカウントに戻して poll で作成を終えてから、もう一度実行してください'
 
 export const REPO_ANSWER_COMMAS = /[、，]/g
 

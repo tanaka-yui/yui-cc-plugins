@@ -143,7 +143,12 @@ export const openDb = (file: string): Db => {
     CREATE TABLE IF NOT EXISTS adopted(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,channel TEXT NOT NULL,ts TEXT,
       labeled INTEGER NOT NULL DEFAULT 0,title TEXT NOT NULL,url TEXT NOT NULL,created_at TEXT NOT NULL,tried_at TEXT,PRIMARY KEY(repo,issue_number));
     CREATE TABLE IF NOT EXISTS reply_relay(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,after_ts TEXT NOT NULL,pending_ts TEXT,
-      pending_at TEXT,attempts INTEGER NOT NULL,checked_at TEXT NOT NULL,gone INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(repo,issue_number));`)
+      pending_at TEXT,attempts INTEGER NOT NULL,checked_at TEXT NOT NULL,gone INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(repo,issue_number));
+    CREATE TABLE IF NOT EXISTS spec_talks(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,channel TEXT NOT NULL,thread_ts TEXT NOT NULL,
+      state TEXT NOT NULL,approver_id TEXT,latest_ts TEXT NOT NULL,latest_user TEXT NOT NULL,collected_ts TEXT,rounds INTEGER NOT NULL,
+      summary TEXT,agreed_ts TEXT,agreed_name TEXT,step TEXT,step_at TEXT,attempts INTEGER NOT NULL,last_error TEXT,updated_at TEXT NOT NULL,
+      confirm_ts TEXT,PRIMARY KEY(repo,issue_number));
+    CREATE INDEX IF NOT EXISTS spec_talks_state_updated ON spec_talks(state,updated_at);`)
   inTransaction(db, () => {
     if (
       !db
@@ -152,6 +157,14 @@ export const openDb = (file: string): Db => {
         .some((r) => r.name === 'repo')
     )
       db.exec('ALTER TABLE submissions ADD COLUMN repo TEXT')
+    // confirm_ts は 0.17.0 の開発中に足した列。前に作った spec_talks には末尾に足す（INSERT は列の順に頼る）
+    if (
+      !db
+        .prepare('PRAGMA table_info(spec_talks)')
+        .all()
+        .some((r) => r.name === 'confirm_ts')
+    )
+      db.exec('ALTER TABLE spec_talks ADD COLUMN confirm_ts TEXT')
   })
   db.prepare("INSERT OR IGNORE INTO meta VALUES ('schema_version','1')").run()
   return db
@@ -367,6 +380,119 @@ export const saveReplyRelay = (db: Db, token: string, row: ReplyRelayRow, now: s
       row.checkedAt,
       row.gone ? 1 : 0,
     )
+    return true
+  })
+// 仕様の相談（spec talk）。Issue ごとに 1 行。state は pending → waiting ⇄ confirming → readying → ready、どこからでも ended
+export type SpecState = 'pending' | 'waiting' | 'confirming' | 'readying' | 'ready' | 'ended'
+// readying の中の段。body → comment → label → thread の順に進め、段ごとに印で二重実行を防ぐ
+export type ReadyStep = 'body' | 'comment' | 'label' | 'thread'
+export type SpecTalkRow = {
+  repo: string
+  issueNumber: number
+  channel: string
+  threadTs: string
+  state: SpecState
+  // 合意できる人。起票者か最初にメンションした人
+  approverId: string | null
+  // 記録した最新のメンションの ts と投稿者
+  latestTs: string
+  latestUser: string
+  // collect が材料にした最新のメンションの ts
+  collectedTs: string | null
+  rounds: number
+  // 最後の confirm で出したまとめと、その投稿の ts。2 つは同時に null でなくなり、最後のボットの動きが confirm の間だけ持つ
+  summary: string | null
+  confirmTs: string | null
+  agreedTs: string | null
+  agreedName: string | null
+  step: ReadyStep | null
+  stepAt: string | null
+  attempts: number
+  lastError: string | null
+  updatedAt: string
+}
+const specTalkRow = (r: Row): SpecTalkRow => ({
+  repo: String(r.repo),
+  issueNumber: Number(r.issue_number),
+  channel: String(r.channel),
+  threadTs: String(r.thread_ts),
+  state: String(r.state) as SpecState,
+  approverId: nullable(r, 'approver_id'),
+  latestTs: String(r.latest_ts),
+  latestUser: String(r.latest_user),
+  collectedTs: nullable(r, 'collected_ts'),
+  rounds: Number(r.rounds),
+  summary: nullable(r, 'summary'),
+  confirmTs: nullable(r, 'confirm_ts'),
+  agreedTs: nullable(r, 'agreed_ts'),
+  agreedName: nullable(r, 'agreed_name'),
+  step: nullable(r, 'step') as ReadyStep | null,
+  stepAt: nullable(r, 'step_at'),
+  attempts: Number(r.attempts),
+  lastError: nullable(r, 'last_error'),
+  updatedAt: String(r.updated_at),
+})
+export const getSpecTalk = (db: Db, repo: string, issueNumber: number): SpecTalkRow | null => {
+  const r = db.prepare('SELECT * FROM spec_talks WHERE repo=? AND issue_number=?').get(repo, issueNumber)
+  return r ? specTalkRow(r) : null
+}
+// updatedAt の古い順。同じ時刻なら (repo, issue_number) で決める
+export const listSpecTalks = (db: Db, states: readonly SpecState[]): SpecTalkRow[] =>
+  states.length === 0
+    ? []
+    : db
+        .prepare(
+          `SELECT * FROM spec_talks WHERE state IN (${states.map(() => '?').join(',')}) ORDER BY updated_at,repo,issue_number`,
+        )
+        .all(...states)
+        .map(specTalkRow)
+// expect は今の行の state（null は「行が無い」）。違えば書かない
+export const saveSpecTalk = (db: Db, token: string, row: SpecTalkRow, now: string, expect: SpecState | null): boolean =>
+  inTransaction(db, () => {
+    if (!leaseValid(db, token, now) || (getSpecTalk(db, row.repo, row.issueNumber)?.state ?? null) !== expect)
+      return false
+    db.prepare(
+      `INSERT INTO spec_talks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(repo,issue_number) DO UPDATE SET
+        channel=excluded.channel,thread_ts=excluded.thread_ts,state=excluded.state,approver_id=excluded.approver_id,
+        latest_ts=excluded.latest_ts,latest_user=excluded.latest_user,collected_ts=excluded.collected_ts,rounds=excluded.rounds,
+        summary=excluded.summary,agreed_ts=excluded.agreed_ts,agreed_name=excluded.agreed_name,step=excluded.step,
+        step_at=excluded.step_at,attempts=excluded.attempts,last_error=excluded.last_error,updated_at=excluded.updated_at,
+        confirm_ts=excluded.confirm_ts`,
+    ).run(
+      row.repo,
+      row.issueNumber,
+      row.channel,
+      row.threadTs,
+      row.state,
+      row.approverId,
+      row.latestTs,
+      row.latestUser,
+      row.collectedTs,
+      row.rounds,
+      row.summary,
+      row.agreedTs,
+      row.agreedName,
+      row.step,
+      row.stepAt,
+      row.attempts,
+      row.lastError,
+      row.updatedAt,
+      row.confirmTs,
+    )
+    return true
+  })
+// 行を消す。expect は今の行の state。違えば（行が無いときも）消さない
+export const deleteSpecTalk = (
+  db: Db,
+  token: string,
+  repo: string,
+  issueNumber: number,
+  now: string,
+  expect: SpecState,
+): boolean =>
+  inTransaction(db, () => {
+    if (!leaseValid(db, token, now) || getSpecTalk(db, repo, issueNumber)?.state !== expect) return false
+    db.prepare('DELETE FROM spec_talks WHERE repo=? AND issue_number=?').run(repo, issueNumber)
     return true
   })
 export const issueKey = (repo: string, number: number): string => `${repo}#${number}`

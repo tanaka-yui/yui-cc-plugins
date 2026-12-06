@@ -107,7 +107,7 @@ test('CA4 askにメンション・エスケープ・案内を付けてwaiting', 
   assert.equal(f.read(id)?.rounds, 1)
   assert.equal(
     f.server.requests.at(-1)?.params.text,
-    '<@U012AB3CD> &lt;!channel&gt; こういうことですか？\n1. いつから？\n\n（このスレッドに返信してください。返信をもとに Issue を作成します）',
+    '<@U012AB3CD> &lt;!channel&gt; こういうことですか？\n1. いつから？\n\n（このスレッドでボットにメンションして返信してください。返信をもとに Issue を作成します）',
   )
   assert.ok(!existsSync(c.paths.dir))
 })
@@ -179,7 +179,14 @@ test('CA9 procedureは値を埋めた許可コマンドと上限を表示', asyn
   assert.match(r.stdout, /at most 3 numbered questions/i)
   assert.ok(r.stdout.includes(`${f.home}/knowledge`))
   assert.match(r.stdout, /"action": "answer"/)
-  assert.match(r.stdout, /at most 3 answers/i)
+  assert.match(r.stdout, /there is no limit on answers/i)
+  // spec talk の決め方と上限（SLACK_TEXT_MAX・message と summary を合わせた目安）。答える回数の上限は無い
+  assert.match(r.stdout, /### Spec talk items/)
+  assert.match(r.stdout, /"action": "confirm"/)
+  assert.match(r.stdout, /"key": "owner\/repo#42"/)
+  assert.doesNotMatch(r.stdout, /mustEnd|mustClose|"action": "end"/)
+  assert.match(r.stdout, /one Slack message of\s+4000 characters/)
+  assert.match(r.stdout, /within\s+3881 characters/)
 })
 test('CA10 同じrunを同時applyしても作成は1回', async (t) => {
   const f = await setup(t)

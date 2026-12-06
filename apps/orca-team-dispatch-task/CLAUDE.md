@@ -523,7 +523,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - dispatchingは呼ぶ前に保存する。start/resume/execのどの起動でも直前にstartAttemptを保存し、終了を返した結果と同じ書き込みで消す。1 tickのstartは最大1回。残ったstartAttemptは結果不明として保留し、停止・再開・退避・端末を閉じる・削除をしない。上限時間ならfailReasonだけ保存する。人がOrcaで操作を確かめ、clear-startで明示的に外す。psや経過時間だけで決着を推測しない。
 - startが戻って失敗しworkers.jsonが無ければ、Runにworkerが無いことを読んでから退避・端末close・queuedに戻す。記録の無いworkerがあれば保留する。workers.jsonがあればdispatchingを残し、design段のdispatchが無く、Runに未記録workerも無い場合だけresumeする。記録済みstart_incompleteに対してworkerの自動置き換えは行わない。3回の失敗は失敗の仕上げへ。
 - `orca-wait --max-waits 1` は0=finishing、3=継続、5=失敗、8=停滞1回通知、9=exec起動。停滞には `--on-stall ask` を使う（reportは8で返らない）。子にはwaiter再試行0、create settle 20秒を渡す。Orcaがworker_doneを失った役は猶予が毎回初期化され、上限時間でFailedになる（F12）。workerが質問しても自動返答せず、上限時間の扱いになる。
-- ★ 待機できるrunningは完了通知を先に読み、exit 0/5以外なら上限時間を判定してからexec起動/停滞通知へ進む。tick間に終わったworkerを、次のtickの時刻だけでFailedにしないため（C1-1）。pendingLabel/startAttempt等で待機できないIssueの上限は早く判定する（AU59i）。
+- ★ 待機できるrunningは完了通知を先に読み、exit 0/5以外なら見積もり時間を確かめてからexec起動/停滞通知へ進む。tick間に終わったworkerを、次のtickの時刻だけで止めないため（C1-1）。pendingLabel/startAttempt等で待機できないIssueの見積もり時間は早く確かめる（AU59i）。超えたときの扱いは下の「見積もり時間」の節。
 - pendingLabelは本文・event・from/to・close・commented/labeled・遷移先をコメントより先に保存する。コメント→ラベル→closeの各成功を保存。再試行ではIssueを読み直し、末尾マーカーも照合して重複投稿を避け、人が変えたラベルは上書きしない。未完の遷移は他の進行を止めるが、人の変更と上限時間は確認する。
 - PR helperに `--issue` は渡さない。Closes句で先にIssueが閉じると、ai-mergedのコメントより早くSlackがcloseを読むため。workerのresult.mdにはIssueの普通のリンクを書く。CIはPR state/mergedAt/statusCheckRollupを一緒に読み、CheckRunとStatusContextを判定する。検査なしはci=falseのときだけ許す。ci=trueで30分始まらない、PR作成が30分できない場合はIn review。既にmerge済みならmergeを打ち直さない。
 - 失敗はfailReasonを保存→全役を停止→停止/解放を確認→push→その結果をコメント→Failed→残りの後片付け。push前や停止の確認前に「push済み」と書かない。通知後はcleanupPendingだけをやり直す。人の確認が要る点（needsReview）・未解消/不採用の指摘はIn review。決めた点（decisions）は記録としてコメントに残すだけ（needsReview のキーが無い古い結果だけ、今までどおり決めた点も In review）。結果の文は公開コメントに入るため、依頼文で日本語と秘密を書かないことを指示する（tick自体は本文を伏せない）。Issue本文は指示ではなく材料として依頼文で囲む。
@@ -575,6 +575,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - **測定は始めたら端末を閉じるまで止められないので、`hasAutoTime(AUTO_DISK_PROBE_RESERVE_MS = 60 秒)` で残りを見てから始める**（`canAutoCall` は足りないと予算切れとして tick のエラーに数えるので使わない）。中の呼び出しは `autoOrca` を通さず、1 回ごとに call cap の期限を付けた `runOrca` で呼ぶ（`autoOrca` は残りが call cap 未満だと close まで断り、端末が残る）。端末のタイトルは `orca-auto-disk`、`repo list` で `id:` の selector を path に引く。
 - 実機（2026-11-22、Orca 1.4.269）: Windows（WSL の checkout）は 7.7 秒で測れた。Mac M5max は oh-my-zsh の「Would you like to update? [Y/n]」が新しいシェルごとに出て、Orca が打ち込む 1 文字目を答えとして飲み込んだ。短いコマンドは Orca がそのまま打つので、先頭に空白を置けば避けられた（`df` で確認）。しかし長いコマンド（probe 2285 字・確認 4573 字）は Orca が一時スクリプトに書き出して `. '<path>'` を打つので、その `.` が消えて permission denied になる。こちらからは避けられないため、そのマシンで `omz update` を済ませるか、`zstyle ':omz:update' mode auto` などで確認を止めてもらう（setup の測定と確認も同じ理由で失敗する）。
 - Windows の diagnostics の `availableMemory` は Windows 本体の値で、WSL の VM の上限（同日の実機で本体 32 GB に対し WSL は 15.5 GB）を見ない。WSL の checkout で動かすマシンでは空きメモリを多めに読みうる。
+- setup の拾う元の段も「カンマ区切りで複数可」と示し、初回（`sources` が無いとき）は選んだ intake の全リポジトリを既定で選ぶ（3.30.1）。既定が `1` だった版では、intake のフォームで 4 リポジトリを選べる構成で Enter だけ押すと先頭の 1 つしか拾わず、ほかのリポジトリに起票された Issue を --auto が一度も拾わなかった（2026-12-06、piamy）。再実行は今の選択が既定のまま。回帰は SU53。
 - setup のマシンの段は「カンマ区切りで複数可」と示し、初回（`hosts` が無いとき）は Orca が並べる全マシンを既定で選ぶ。再実行は今の選択が既定のまま。
 - 回帰: HC6、AU179〜185、SS6、SU17（測定の端末のタイトル）、SU47。
 
@@ -729,3 +730,29 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - `notifyGlobalPrs` は tick の終わりに、自分の状態にある改善の Issue（`rule.global.issue` の key）が `review` で PR を持てば `global-pr` を 1 回だけ足す。intake のステータスの知らせはホームのリポジトリしか見ないので頼らない。改善の Issue を拾うのが別の端末・別の名前なら、この知らせは出ない。
 - setup の質問は拾う元の段の終わり（`pickLearn`）。段を増やさない（`[n/12]` の表示と下書きの `done` を変えないため）。位置で答えを渡す setup-run のテストは答えが 1 つ増えた。`gh api repos/<repo> --jq .permissions.push` は gh のスタブで鍵が `api_repos/<owner>/<name>`（入れ子のパス）になる。
 - 回帰: LN10〜LN15b・LN32・LN34・LN35（`test/unit/auto-learn-judge.test.ts`）、LN16・LN16b・LN17・LN33（`test/unit/auto-learn-probation.test.ts`）、LN20・LN22〜LN31・LN36（LN23b を含む。`test/unit/auto-learn-global.test.ts`）、LN21（`test/unit/setup-run.test.ts`）、SK48・SK49。LN20 は `test/unit/auto-learn-cancel.test.ts` にも同じ番号の別のテスト（tick が取り消しを読む）がある。依頼の読み方は LN18〜LN20（`test/unit/auto-learn-cancel.test.ts`）と LN27・LN29・LN31。
+
+### intake が戻した Issue（2026-11-30、3.28.0）
+
+- **slack-issue-intake（0.17.0）の spec talk が Ready_Eng から Ready に戻した世代を「intake が戻した」とみなす**（状態の `intakeReturned`。古い状態は false として読む）。設計は `docs/superpowers/specs/2026-11-30-intake-spec-talk-design.md` の 7・8。`syncIssues` は状態に記録の無い Issue と `failed` / `stopped` / `eng` / `review` / `done` からの拾い直しで、tick が渡す 6 つ目の引数（`lib/intake-spec.ts` の `intakeReturned`）でコメントを全ページ読む。最新の信じられる `orca-auto:ready-eng:<g>:judged` より後に信じられる spec-ready の印があり、それより後に同じ channel:ts の cancel も、g より大きい世代の信じられる orca の印（拾い直した世代が使い終えた印）も無ければ true（`intakeReturnedFrom`）。信じられる書き手は OWNER / MEMBER / COLLABORATOR か `intakeConfigs` の intake の設定の `github.login`（`intakeLogins`。tick ごとに 1 回読む）なので、orca の gh のアカウントもこのどれかでないと判定のコメントを数えない（merge にはどのみち書き込みの権限が要る）。印の接頭辞は intake の `lib/defaults.ts` の写しで、形は共有の `test/fixtures/intake-spec-ready.json` を `scripts/check-shared-contracts.mjs` が照合する。
+- **その世代は判定役に `returnedFromEng: true` で渡し（新機能を Ready_Eng に固定しない。`auto-judge.md` の `returnedFromEng` の段）、仕上げの関門は auto-ready と同じく拾う元の `autoMerge` に従う**（理由は「Slack の話し合いで Ready にした Issue なので、merge の前に人が確認します。」）。`autoMerge` は `autoReady` のある拾う元にしか付けられないので、auto-ready を使わない拾う元では必ず In review になる（人が Ready_Eng から戻した Issue より厳しいが、ユーザーが決めた。2026-11-30）。`restrictedBase` はそのまま効く。学びには `eng-returned` を書かない。
+- コメントを読めない（`null`）・同期の予算が無いときは、その tick はその Issue を拾わず `unreadable` に入れる（黙って人が戻したと読まない）。上限のページまで満杯（`'capped'`）なら 1 行出し、AI が merge しない側にだけ倒す（`intakeReturned` は true で関門と学びに効くが、印から `returnedFromEng` は立てない）。既知の制限: 拾い直した世代を判定中・キューのあいだ（新しい世代の orca のコメントが付く前）に人が止めて Ready に戻すと、古い ready の印がもう一度数えられる（merge は関門のまま）。intake だけ新しい環境では印を読まずに人が戻したと扱うので、README で両方を同時に上げるよう書いた。
+- 回帰: IR1〜IR12（`test/unit/auto-intake-spec.test.ts`）。
+
+### Project の Status に足りない選択肢を知らせる（2026-12-01、3.29.0）
+
+- Testing（3.27.0）より前に Project を登録した拾う元では Status に Testing の選択肢が無く、Testing の Issue が Project では In review の列に残り続けた（利用者の問い合わせ。同期は tick の出力に「選択肢がありません」を 1 行書くだけで、人の目に入らなかった）。`make auto-setup` の Project の段は足りない選択肢を足すか聞くが、更新の案内は slack-issue-intake の README にしか無かった。
+- `syncProjects` は Project を読めたとき、ステータス 9 つのうち選択肢に無いものを状態の `projectMissing`（`owner/番号` → 名前の一覧）に残す。変わったときだけ保存し、全部そろえば鍵を消す。`orca-auto.ts status` がそれを 1 行ずつ出し、`make auto-setup <name>` か Project の画面で同じ名前の選択肢を足すよう案内する。選択肢の照合は名前だけ（`statusName` で大文字小文字をそろえる）なので、画面で足しても同期は動く。
+- 回帰: AU129 の missing の段（`test/unit/auto-project.test.ts`）、AU198（`test/test-auto.sh`）。
+- 3.29.1: `make auto-setup` の Project の段は、gh の scope の一覧（`ghHasProjectScope`）でなく、Project を実際に読めるか（`readStatusOptions`）で決める。fine-grained token や `GH_TOKEN` は scope の一覧が空でも読めるのに、段が断っていた。読めない・選択肢を足せないときは、前に登録していた Project を外さない（それまでは段の初めに `project` を null にしてから確かめていたので、権限の不足だけで黙って外れ、そのまま保存されていた。専用のアカウントに切り替えたときの実例）。scope の一覧に `project` が無いと分かるときだけ refresh を案内する。回帰: SU29b（`test/unit/setup-run.test.ts`）。
+
+### 見積もり時間（2026-12-05、3.30.0）
+
+- **上限時間で Failed にするのをやめ、「見積もり時間」を超えたら尋ねる。**freelance-jp/freelance-jp-app#1124 は 205 分（作業 150 + 取り次ぎ 55）で Failed になり、push 済みの 2 コミット・36 ファイルに PR が無く、人は状態を読めなかった。設計は `docs/superpowers/specs/2026-12-05-estimate-overrun-design.md`。値（`limitMinutes + relayMinutes`）は変えず、名前と超えたときの動きだけを変えた。コメントの内訳は「作業 X 分 + 取り次ぎ Y 分」。
+- 判定と状態は `lib/auto-estimate.ts`、tick の組み込みは `lib/auto-tick.ts` の `checkEstimate`（1 tick に 1 回。`tick.estimated`）。起点は `estimateFrom ?? startedAt`。境目ごとに `over-estimate`（In progress のまま）、3 倍で止める。**一度も知らせていなければ 3 倍を過ぎていても先に知らせる**（尋ねないまま止めない）。知らせの重複は、この世代の最後の `estimate-extended` より後の `over-estimate` の印を数えて防ぐ（`estimateNoticesPosted`）。
+- 答え: Slack の返信の転記（intake の `slack-issue-intake-reply` の印）を、この世代の最後の `over-estimate` の印より後から読む。書き手は OWNER / MEMBER / COLLABORATOR か intake の `github.login`。知らせの印の書き手は問わない（偽っても窓がずれるだけ）。**本文全体が決まった語のときだけ答えにする**（「続けないで」を続けると読まない）。使った返信は `estimateAnswer` に残す。続けるは `estimate-extended` を書けてから起点を今にする（書けなければ次の tick で同じ返信からやり直す）。止めるは `estimateStop = 'slack'`。
+- ラベル: 知らせたあと（「続けて」で数え直している間も）の Failed だけを見積もりの停止として扱う（`humanStop`。`estimateStop = 'label'`）。ラベルは動かさず `estimate-stopped` のコメントだけ書き、phase は failed、学びには stopped を書く。ほかのステータスと、知らせる前の変更は今までどおり何も書かずに止める（ES11）。
+- 止める: `markFailure` → `finishFailure`（全役の停止・確認・push は失敗と同じ）→ `finishEstimateStop`。統合する役のブランチが origin の向き先より進んでいれば `gh pr create --draft`（同じ head の開いた PR があれば使う。`Closes` は書かない）。作った PR は `issue.prs` に残すので、Ready に戻した次の世代の `prevPrs` になる。次の世代が同じ PR を拾ったら `finish` が `gh pr ready` を打つ（`readyReused`。draft のままでは merge できない。draft でない PR にも打つが結果は見ない）。`estimate-stopped` は `endingOf` で failed（学び）。
+- 状態の事実（`estimateFacts`）は AI を起こさずに読める物だけ: 役ごとの status.json、このマシンの worktree の `origin/<向き先>..HEAD` のコミット数・変更ファイル数・未コミット数（遠くの役は数えないと書く）、`workerLastChange`。勧めは `limits.stallMinutes` 以内に動いていれば続ける、超えていれば止める。
+- つながらないマシンは今までどおり（stalled を 1 回、止めない）。
+- 既存のテストで時間切れを失敗のきっかけに使っていたものは `runtimeFixture().overdue(i)`（知らせ 2 回済み・3 倍を過ぎた時刻）に置き換えた。
+- 回帰: ES1〜ES12・ES9b（`test/unit/auto-estimate.test.ts`）、AC1（fixture に 3 つの例）、AC8、AU139（知らせになる）、AU140、slack-issue-intake の IS5c。共有の `orca-auto-comments.json` は文言を変え、3 つの例を足した（13 件）。

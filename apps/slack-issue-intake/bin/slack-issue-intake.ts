@@ -40,6 +40,7 @@ const COMMANDS: Record<string, () => Promise<Command>> = {
   poll: () => import('../lib/commands/poll.ts'),
   'slack-hook': () => import('../lib/commands/slack-hook.ts'),
   'set-token': () => import('../lib/commands/set-token.ts'),
+  'gh-account': () => import('../lib/commands/gh-account.ts'),
 }
 
 const NAME = 'slack-issue-intake'

@@ -253,12 +253,14 @@ export const runSetup = (
     available.forEach((repo, i) => {
       say(`  ${i + 1}. ${repo}`)
     })
+    // 初回は intake の全リポジトリを既定で選ぶ（intake のフォームで選べるリポジトリのどれにも Issue が立つため）。
+    // 再実行では今の選択を保つ
     const selected =
       v.sources?.flatMap((source) => {
         const index = available.indexOf(source.repo)
         return index >= 0 ? [String(index + 1)] : []
-      }) ?? []
-    const indices = choose('拾う元の番号', available.length, selected.join(',') || '1')
+      }) ?? available.map((_, i) => String(i + 1))
+    const indices = choose('拾う元の番号（カンマ区切りで複数可）', available.length, selected.join(',') || '1')
     const next: AutoConfig['sources'] = []
     for (const index of indices) {
       const repo = available[index] ?? fail('拾う元がありません')
@@ -447,21 +449,30 @@ export const runSetup = (
           continue
         }
         const ref = { owner: match[1], number: Number(match[2]) }
-        source.project = null
-        if (ghHasProjectScope() !== true) {
-          say('gh auth refresh -h github.com -s project を実行してからやり直してください')
-          break
+        // 読めるかは Project を実際に読んで決める（fine-grained token や GH_TOKEN は scope の一覧が空でも読める）。
+        // 読めないときは前の登録を外さない（権限の不足だけで黙って外れ、そのまま保存されていた）
+        const previous = source.project
+        const keep = () => {
+          if (previous) say(`前の登録（${previous.owner}/${previous.number}）のままにします`)
         }
         const options = readStatusOptions(ref)
         if ('error' in options) {
-          say(options.error)
+          say(
+            ghHasProjectScope() === false
+              ? 'gh auth refresh -h github.com -s project を実行してからやり直してください'
+              : options.error,
+          )
+          keep()
           break
         }
         const missing = missingStatusOptions(options)
         if (missing.length) {
           for (const label of STATUS_LABELS.filter((l) => missing.includes(l.name)))
             say(`  ${label.name}: ${PROJECT_STATUS_COLORS[label.name]} / ${label.description}`)
-          if (!confirm('この Status の選択肢を足しますか') || !addStatusOptions(options, missing)) break
+          if (!confirm('この Status の選択肢を足しますか') || !addStatusOptions(options, missing)) {
+            keep()
+            break
+          }
         }
         source.project = ref
         break

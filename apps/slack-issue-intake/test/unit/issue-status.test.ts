@@ -1,4 +1,4 @@
-import { STATUS_EVENTS } from '../../lib/defaults.ts'
+import { STATUS_EVENTS, STATUS_EVENTS_WITHOUT_CHANGE } from '../../lib/defaults.ts'
 import { currentStatus, isTrusted, parseMarker, renderStatusMessage, slackifyComment } from '../../lib/issue-status.ts'
 
 import assert from 'node:assert/strict'
@@ -33,7 +33,7 @@ test('IS1 currentStatus は大文字小文字を無視し、2つあれば優先�
   assert.equal(currentStatus(['bug']), null)
 })
 test('IS2 parseMarker は最終行だけを読み、形が違えば null', () => {
-  assert.equal(EXAMPLES.length, 10)
+  assert.equal(EXAMPLES.length, 13)
   for (const e of EXAMPLES) assert.equal(parseMarker(e.body)?.event, e.event, e.event)
   assert.deepEqual(parseMarker(EXAMPLES[6]?.body ?? ''), { slug: 'failed', generation: 2, event: 'failed' })
   assert.equal(parseMarker('<!-- orca-auto:done:1:ai-merged -->\nあとがき'), null)
@@ -69,7 +69,14 @@ test('IS5 renderStatusMessage は event ごとの文言とメンションを返�
     const to = SLUG_TO_NAME[e.status] ?? null
     const change: StatusChange = {
       from: {
-        status: e.event === 'stalled' || e.event === 'needs-base' ? to : e.event === 'auto-ready' ? 'Backlog' : 'Ready',
+        status:
+          e.event === 'estimate-stopped'
+            ? 'In progress'
+            : STATUS_EVENTS_WITHOUT_CHANGE.includes(e.event)
+              ? to
+              : e.event === 'auto-ready'
+                ? 'Backlog'
+                : 'Ready',
         state: 'open',
       },
       to: { status: to, state: 'open' },
@@ -172,4 +179,21 @@ test('IS9 needs-base の新しい文面（理由・拾う元ごとの次の手�
   ])
     assert.ok(text?.includes(part), text ?? '')
   assert.ok(!text?.includes('orca-auto:'))
+})
+
+test('IS5c 見積もり時間の知らせは、ラベルが変わらなくても書き、尋ねる・止めた知らせだけメンションする', () => {
+  for (const [event, status, mentioned] of [
+    ['over-estimate', 'In progress', true],
+    ['estimate-extended', 'In progress', false],
+    ['estimate-stopped', 'Failed', true],
+  ] as const) {
+    const example = EXAMPLES.find((e) => e.event === event)
+    assert.ok(example, event)
+    const same = { status, state: 'open' }
+    const text = renderStatusMessage({ from: same, to: same, marker: { event, body: example.body } }, URL, MENTION)
+    assert.ok(text, event)
+    assert.equal(text.startsWith(MENTION), mentioned, event)
+    assert.ok(text.includes('見積もり時間'), event)
+    assert.ok(!text.includes('orca-auto'), event)
+  }
 })

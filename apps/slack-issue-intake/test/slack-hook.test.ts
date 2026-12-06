@@ -1,5 +1,5 @@
 import { renderFormManifest } from '../lib/form.ts'
-import { homePaths } from '../lib/paths.ts'
+import { homePaths, nameOfHome } from '../lib/paths.ts'
 import { loadToken } from '../lib/secrets.ts'
 import { runCli, tempHome } from './helpers.ts'
 
@@ -29,7 +29,7 @@ test('SH2 トークンが無いか xoxb- でなければ、何も保存せずに
 test('SH3 get-manifest はフォーム付きのマニフェストをそのまま返す', () => {
   assert.equal(
     runCli(['slack-hook', 'get-manifest'], { SLACK_ISSUE_INTAKE_HOME: tempHome() }).stdout,
-    `${renderFormManifest([])}\n`,
+    `${renderFormManifest(null, [])}\n`,
   )
 })
 
@@ -46,10 +46,10 @@ test('SH4 設定のリポジトリ一覧からマニフェストと deploy の�
     repos: repos.map((name) => ({ name, form: true, existing: 'skip' })),
   })
   const manifest = runCli(['slack-hook', 'get-manifest'], env)
-  assert.equal(manifest.stdout.trim(), renderFormManifest(repos))
+  assert.equal(manifest.stdout.trim(), renderFormManifest(nameOfHome(home), repos))
   const deploy = runCli(['slack-hook', 'deploy'], { ...env, SLACK_BOT_TOKEN: 'xoxb-test-token' })
   assert.equal(deploy.code, 0, deploy.stderr)
-  assert.equal(readFileSync(slackProject(home).manifestHash, 'utf8').trim(), manifestHash(repos))
+  assert.equal(readFileSync(slackProject(home).manifestHash, 'utf8').trim(), manifestHash(nameOfHome(home), repos))
 })
 
 test('NR10 Slack CLI の cwd から名前つきと名前なしのホームを決める', async () => {

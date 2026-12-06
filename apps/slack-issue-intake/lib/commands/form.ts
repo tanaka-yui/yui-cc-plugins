@@ -25,7 +25,7 @@ import {
 import { featuredParams, featureSteps, renderFormManifest } from '../form.ts'
 import { buildRepos } from '../knowledge.ts'
 import { acquireLease, releaseLease, renewLease } from '../lease.ts'
-import { intakeHome } from '../paths.ts'
+import { intakeHome, nameOfHome } from '../paths.ts'
 import { openRuntime } from '../runtime.ts'
 import { maskSecrets } from '../secrets.ts'
 import { authTest } from '../slack-api.ts'
@@ -58,8 +58,11 @@ export const run = async (argv: string[]): Promise<void> => {
     options: { manifest: { type: 'boolean' }, 'skip-knowledge': { type: 'boolean' } },
   })
   if (values.manifest) {
-    const config = loadConfig(intakeHome())
-    console.log(renderFormManifest(config ? formRepos(config) : [], config ? formBranches(config) : []))
+    const home = intakeHome()
+    const config = loadConfig(home)
+    console.log(
+      renderFormManifest(nameOfHome(home), config ? formRepos(config) : [], config ? formBranches(config) : []),
+    )
     return
   }
   const opened = openRuntime(intakeHome())
@@ -81,7 +84,7 @@ export const run = async (argv: string[]): Promise<void> => {
   // プラグインを更新するとフックのパスが古くなるので、Slack CLI を呼ぶ前に書き直す
   writeProject(project)
   // deploy 済みのアプリに今のワークフローが無いと、ボタンを作れない。Workflow Builder ではなく make setup へ案内する
-  if (readDeployedHash(project) !== manifestHash(formRepos(rt.config), formBranches(rt.config))) {
+  if (readDeployedHash(project) !== manifestHash(nameOfHome(rt.home), formRepos(rt.config), formBranches(rt.config))) {
     console.error(MSG_FORM_STALE_MANIFEST.replace('{setup}', makeCommand(rt.home, 'setup')))
     rt.db.close()
     process.exitCode = 2
@@ -121,7 +124,7 @@ export const run = async (argv: string[]): Promise<void> => {
       let url = getMeta(rt.db, urlKey)
       if (!triggerId || !url) {
         guard()
-        const defPath = writeTriggerDef(project, channel, kind)
+        const defPath = writeTriggerDef(project, channel, kind, nameOfHome(rt.home))
         const created = createTrigger(bin, project, app.teamId, defPath)
         if (!created.ok) throw new Error(MSG_FORM_REFUSED.replace('{error}', created.error))
         triggerId = created.triggerId
@@ -147,14 +150,17 @@ export const run = async (argv: string[]): Promise<void> => {
       else if (featured.error === ERROR_RESTRICTED_ACTION) {
         // 権限の問題なので再実行しても通らない。画面での手順を示し、setup が先へ進めるよう印を残す
         console.error(
-          MSG_FORM_FEATURE_BY_HAND.replace('{steps}', featureSteps(rt.config.channel, rt.config.slack.teamId || null)),
+          MSG_FORM_FEATURE_BY_HAND.replace(
+            '{steps}',
+            featureSteps(nameOfHome(rt.home), rt.config.channel, rt.config.slack.teamId || null),
+          ),
         )
         featuredState = FORM_FEATURED_MANUAL
       } else
         throw new Error(
           MSG_FORM_FEATURE_FAILED.replace('{error}', reason(featured)).replace(
             '{steps}',
-            featureSteps(rt.config.channel, rt.config.slack.teamId || null),
+            featureSteps(nameOfHome(rt.home), rt.config.channel, rt.config.slack.teamId || null),
           ),
         )
       setMeta(rt.db, FORM_META_FEATURED, featuredState)

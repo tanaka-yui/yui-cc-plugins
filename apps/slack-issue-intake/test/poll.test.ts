@@ -148,6 +148,20 @@ test('PO4/PO5/PO12/PO18 読めた返信だけで回答・期限切れ・削除�
   assert.equal(f.read(b)?.state, 'timed_out')
   assert.equal(f.read(c)?.state, 'failed')
 })
+test('PO6b 聞き返して答えをもらってから作ったときは、答えを反映したと知らせる', async (t) => {
+  const f = await fixture(t)
+  await seedSubmission(f.home, {
+    ts: tsAt(1000),
+    state: 'creating',
+    decision: content,
+    createStartedAt: NOW,
+    createLogin: 'intake-bot',
+    rounds: 1,
+  })
+  await f.poll()
+  const text = f.server.requests.find((r) => r.method === 'chat.postMessage')?.params.text ?? ''
+  assert.match(text, /いただいた回答を反映して Issue を作成しました: https:/)
+})
 test('PO6 creatingから同じ回に作成とURL通知', async (t) => {
   const f = await fixture(t)
   const id = await seedSubmission(f.home, {

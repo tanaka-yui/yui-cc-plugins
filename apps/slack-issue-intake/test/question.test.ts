@@ -16,7 +16,7 @@ import type { TranscriptEntry } from '../lib/types.ts'
 import type { SlackReply } from './helpers.ts'
 
 const COMMIT = 'abc123def456'
-const PROPOSE = '起票してほしい場合は、このスレッドにそう返信してください'
+const PROPOSE = '起票してほしい場合は、このスレッドでボットにメンションしてそう返信してください'
 const questionText = (kind: string, body = '請求書の締め日はいつですか？') =>
   kindText('質問', { 質問の種類: kind, 本文: body })
 const questionFields = (kind: string) => {
@@ -84,7 +84,7 @@ const setup = async (
   return { home, gh, server, env, cli, read, collect, apply, posts, mention, seedQuestion, knowledge }
 }
 
-test('QA1 質問の item は質問の種類・knowledge の場所・回答の上限を持ち、mustCreate にしない', async (t) => {
+test('QA1 質問の item は質問の種類・knowledge の場所を持ち、回答の上限（maxRounds）は null で、mustCreate にしない', async (t) => {
   const f = await setup(t)
   const id = await f.seedQuestion('仕様について')
   const c = await f.collect()
@@ -93,8 +93,7 @@ test('QA1 質問の item は質問の種類・knowledge の場所・回答の上
   assert.equal(item?.categoryKey, 'question')
   assert.equal(item?.questionKind, 'spec')
   assert.equal(item?.mustCreate, false)
-  assert.equal(item?.mustClose, false)
-  assert.equal(item?.maxRounds, 3)
+  assert.equal(item?.maxRounds, null)
   assert.equal(item?.issueProposed, false)
   assert.equal(item?.title, '請求書の締め日はいつですか？')
   assert.deepEqual(item?.knowledge, {
@@ -153,23 +152,20 @@ test('QA3 根拠の無い回答は担当のグループへメンションし、�
   assert.ok(!existsSync(join(f.knowledge, 'faq.jsonl')))
 })
 
-test('QA4 回答の上限に達した質問は close だけを受け、担当者にメンションして closed にする', async (t) => {
+test('QA4 回答の回数に上限は無く、何度答えたあとでも answer を受けて回答を投稿する', async (t) => {
   const f = await setup(t, { thread: [{ ts: tsAt(500), user: REPORTER, text: 'まだ分かりません' }] })
   f.mention('S0DEV0001')
-  const id = await f.seedQuestion('仕様について', { state: 'answered', rounds: 3 })
+  const id = await f.seedQuestion('仕様について', { state: 'answered', rounds: 10 })
   const c = await f.collect()
-  assert.equal(readWork(c.paths.workFile)?.items[0]?.mustClose, true)
-  const refused = await f.apply(c.id, c.paths.decisionsFile, [
-    { id, action: 'answer', message: 'x', sources: [], proposeIssue: false },
+  const item = readWork(c.paths.workFile)?.items[0]
+  assert.equal(item?.roundsAsked, 10)
+  assert.equal(item?.maxRounds, null)
+  const r = await f.apply(c.id, c.paths.decisionsFile, [
+    { id, action: 'answer', message: 'もう一度説明します', sources: [], proposeIssue: false },
   ])
-  assert.equal(refused.code, 3)
-  const r = await f.apply(c.id, c.paths.decisionsFile, [{ id, action: 'close', message: '担当者に引き継ぎます' }])
   assert.equal(r.code, 0, r.stderr)
-  assert.match(r.stdout, new RegExp(`closed id=${id}`))
-  assert.equal(f.read(id)?.state, 'closed')
-  const text = f.posts().at(-1) ?? ''
-  assert.ok(text.includes('担当者に引き継ぎます') && text.includes('<!subteam^S0DEV0001>'), text)
-  assert.ok(!existsSync(join(f.knowledge, 'faq.jsonl')))
+  assert.equal(f.read(id)?.state, 'waiting')
+  assert.ok((f.posts().at(-1) ?? '').includes('もう一度説明します'))
 })
 
 test('QA5 解決した質問の close は締めの文だけを投稿して closed にする', async (t) => {

@@ -64,7 +64,7 @@ test('AU44/AU47 timeout stops all roles using the coordinator before failure fin
   try {
     const i = f.track('running')
     f.liveWorker()
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     const issue = readState('main').issues[i.key]
     assert.equal(issue?.phase, 'failed')
@@ -84,7 +84,7 @@ for (const rc of [0, 3, 8, 9])
       f.liveWorker()
       f.result(i)
       f.childRc('orca-wait', rc)
-      process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+      f.overdue(i)
       f.cli('tick')
       const calls = f.childCalls()
       assert.equal(readState('main').issues[i.key]?.phase, rc === 0 ? 'finishing' : 'failed')
@@ -135,7 +135,7 @@ test('C1-2 auto stop never notifies a finished reviewer with unread worker_done'
       },
       f.orca,
     )
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     assert.equal(readState('main').issues[i.key]?.phase, 'failed')
     assert.equal(readState('main').issues[i.key]?.cleanupPending, false)
@@ -167,7 +167,7 @@ for (const status of ['completed', 'failed', 'settled', 'terminated', 'dispatche
         `printf '%s' '{"ok":true,"result":{"workers":[{"dispatchId":"ctx_design","resource":{"releaseState":"released"}}]}}' > '${f.orca}/orchestration_worker-list'`,
         f.orca,
       )
-      process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+      f.overdue(i)
       f.cli('tick')
       const released = status !== 'dispatched'
       assert.equal(f.calls(f.orca).includes('worker-release --dispatch ctx_design'), released)
@@ -304,7 +304,7 @@ test('AU97 restored host clears unreachable state and resumes normal timeout han
       },
       f.orca,
     )
-    process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+    f.overdue(i)
     f.cli('tick')
     const current = readState('main').issues[i.key]
     assert.equal(current?.hostUnreachableSince, null)
@@ -377,7 +377,7 @@ test('AU123 failure pushes both repository branches before commenting, and repor
         'issue_comment',
         `git -C '${primary}' ls-remote --heads origin '${i.branch}' > '${f.dir}/primary-at-comment' 2>/dev/null\ngit -C '${secondary}' ls-remote --heads origin '${extra}' > '${f.dir}/secondary-at-comment' 2>/dev/null\n${oldHook}`,
       )
-      process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
+      f.overdue(i)
       f.cli('tick')
       const current = readState('main').issues[i.key]
       assert.equal(current?.phase, 'failed')
@@ -392,7 +392,7 @@ test('AU123 failure pushes both repository branches before commenting, and repor
   }
 })
 
-test('AU139 timeout uses the frozen effective limit and includes the breakdown', () => {
+test('AU139 the estimate uses the frozen effective limit, notifies instead of failing, and shows the breakdown', () => {
   const f = runtimeFixture()
   try {
     const i = f.track('running')
@@ -405,15 +405,16 @@ test('AU139 timeout uses the frozen effective limit and includes the breakdown',
     process.env.ORCA_AUTO_NOW = '2026-11-13T06:01:00Z'
     f.cli('tick')
     assert.equal(readState('main').issues[i.key]?.phase, 'running')
-    assert.ok(!f.childCalls().includes('worker-stop'))
+    assert.ok(!existsSync(join(f.dir, 'comments.jsonl')))
     process.env.ORCA_AUTO_NOW = '2026-11-13T06:56:00Z'
     f.cli('tick')
-    assert.equal(readState('main').issues[i.key]?.phase, 'failed')
-    assert.ok(
-      readFileSync(join(f.dir, 'comments.jsonl'), 'utf8').includes(
-        '上限時間（115 分）を超えました（見積もり 60 分 + 取り次ぎ 55 分）。',
-      ),
-    )
+    const current = readState('main').issues[i.key]
+    assert.equal(current?.phase, 'running')
+    assert.equal(current?.estimateNotices, 1)
+    assert.ok(!f.calls(f.orca).includes('worker-stop'))
+    const body = readFileSync(join(f.dir, 'comments.jsonl'), 'utf8')
+    assert.ok(body.includes('見積もり時間: 115 分（作業 60 分 + 取り次ぎ 55 分）'), body)
+    assert.ok(body.includes('orca-auto:in-progress:1:over-estimate'), body)
   } finally {
     f.cleanup()
   }
@@ -436,7 +437,7 @@ test('AU140 unreachable hosts wait for the effective limit before notifying once
     f.cli('tick')
     const comments = readFileSync(join(f.dir, 'comments.jsonl'), 'utf8').trim().split('\n')
     assert.equal(comments.length, 1)
-    assert.ok(comments[0]?.includes('上限時間: 115 分（見積もり 60 分 + 取り次ぎ 55 分）'))
+    assert.ok(comments[0]?.includes('見積もり時間: 115 分（作業 60 分 + 取り次ぎ 55 分）'))
     assert.equal(readState('main').issues[i.key]?.phase, 'running')
   } finally {
     f.cleanup()

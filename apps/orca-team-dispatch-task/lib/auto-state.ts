@@ -27,6 +27,7 @@ export type Phase =
   | 'stopped'
   | 'eng'
 export type PrRef = { repo: string; number: number; url: string }
+export type EstimateStop = 'slack' | 'auto' | 'label'
 export type IssueState = {
   key: string
   repo: string
@@ -53,6 +54,14 @@ export type IssueState = {
   worktrees: number
   startedAt: string | null
   stalledNotified: boolean
+  // 見積もり時間を数える起点。null は startedAt。Slack で「続けて」と答えると今の時刻にする
+  estimateFrom: string | null
+  // 起点から書いた見積もり超えの知らせ（over-estimate）の数
+  estimateNotices: number
+  // 最後に使った Slack の答え（転記の印の channel:ts）。同じ返信を二度使わない
+  estimateAnswer: string | null
+  // 見積もりで止めた理由（Slack の「止めて」・返事が無いまま 3 倍・人が Failed にした）。止めていなければ null
+  estimateStop: EstimateStop | null
   startFailures: number
   startAttempt: { at: string; pid: number; host: string } | null
   prs: PrRef[]
@@ -63,6 +72,9 @@ export type IssueState = {
   returnedFromEng: boolean
   // この世代を Backlog から拾った（auto-ready）。人が Ready にしたら false。true の世代は、その拾う元の autoMerge が無効なら AI が merge しない
   autoReady: boolean
+  // この世代は slack-issue-intake の spec talk が Ready_Eng から Ready にした（拾うときにコメントの印を読む）。
+  // true の世代は、その拾う元の autoMerge が無効なら AI が merge せず、学びに eng-returned を書かない
+  intakeReturned: boolean
   // 対象ごとの向き先ブランチ。null は既定のブランチ。判定でキューに入るときに決まる
   bases: Record<string, string | null>
   // この世代で向き先を尋ねた（needs-base）。同じ世代では二度尋ねない
@@ -100,6 +112,8 @@ export type AutoState = {
   autoReadySince?: Record<string, string>
   // 遠くのマシンごとの空きディスクの最後の測定。測れなかったときも diskFreeMb: null で時刻を残し、間隔まで測り直さない
   hostDisk?: Record<string, { diskFreeMb: number | null; measuredAt: string }>
+  // Project（owner/番号）ごとの、Status に無いステータスの選択肢。同期が読めたときに書き直し、status が出す
+  projectMissing?: Record<string, string[]>
 }
 export const limitOf = (issue: Pick<IssueState, 'limitMinutes' | 'relayMinutes'>): number =>
   issue.limitMinutes + issue.relayMinutes
@@ -156,6 +170,8 @@ export const readState = (name: string): AutoState => {
       throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.autoReady === undefined) issue.autoReady = false
     else if (typeof issue.autoReady !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
+    if (issue.intakeReturned === undefined) issue.intakeReturned = false
+    else if (typeof issue.intakeReturned !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     for (const field of ['bases', 'prevBases']) {
       if (issue[field] === undefined) issue[field] = {}
       else {
@@ -166,6 +182,21 @@ export const readState = (name: string): AutoState => {
     }
     if (issue.baseAsked === undefined) issue.baseAsked = false
     else if (typeof issue.baseAsked !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
+    for (const field of ['estimateFrom', 'estimateAnswer']) {
+      if (issue[field] === undefined) issue[field] = null
+      else if (issue[field] !== null && typeof issue[field] !== 'string')
+        throw new Error(`状態ファイルが壊れています: ${key}`)
+    }
+    if (issue.estimateNotices === undefined) issue.estimateNotices = 0
+    else if (
+      typeof issue.estimateNotices !== 'number' ||
+      !Number.isInteger(issue.estimateNotices) ||
+      issue.estimateNotices < 0
+    )
+      throw new Error(`状態ファイルが壊れています: ${key}`)
+    if (issue.estimateStop === undefined) issue.estimateStop = null
+    else if (issue.estimateStop !== null && !['slack', 'auto', 'label'].includes(String(issue.estimateStop)))
+      throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.failEnv === undefined) issue.failEnv = false
     else if (typeof issue.failEnv !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.learn === undefined) issue.learn = null

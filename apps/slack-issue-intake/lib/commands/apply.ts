@@ -1,5 +1,5 @@
 import { parseFlags, parseNow } from '../cli.ts'
-import { getSubmission, transition } from '../db.ts'
+import { getSpecTalk, getSubmission, transition } from '../db.ts'
 import { validateDecisions } from '../decisions.ts'
 import {
   APPLY_LEASE_MS,
@@ -19,6 +19,8 @@ import { intakeHome, runPaths } from '../paths.ts'
 import { removeRun } from '../runs.ts'
 import { openRuntime } from '../runtime.ts'
 import { maskSecrets } from '../secrets.ts'
+import { validateSpecDecisions } from '../spec-decisions.ts'
+import { applySpecDecision } from '../spec-drive.ts'
 import { readWork } from '../work.ts'
 export const run = async (argv: string[]): Promise<void> => {
   const { values } = parseFlags('apply', { args: argv, options: { run: { type: 'string' }, now: { type: 'string' } } })
@@ -46,9 +48,15 @@ export const run = async (argv: string[]): Promise<void> => {
       process.exitCode = 2
       return
     }
-    const validated = validateDecisions(readJson(paths.decisionsFile), work)
-    if (!validated.ok) {
-      for (const error of validated.errors) console.error(error)
+    const raw = readJson(paths.decisionsFile)
+    const validated = validateDecisions(raw, work)
+    const specs = validateSpecDecisions(raw, work, (key) => {
+      const item = work.specs.find((i) => i.key === key)
+      return item ? getSpecTalk(rt.db, item.issue.repo, item.issue.number) : null
+    })
+    if (!validated.ok || !specs.ok) {
+      for (const error of [...(validated.ok ? [] : validated.errors), ...(specs.ok ? [] : specs.errors)])
+        console.error(maskSecrets(error))
       process.exitCode = 3
       return
     }
@@ -127,6 +135,29 @@ export const run = async (argv: string[]): Promise<void> => {
           pending = true
         }
         if (last?.stop) stopped = true
+      }
+      // spec の決定は 1 件ごとに spec key=<key> state=<state> を出す。終えられなければ pending の行にする
+      for (const d of specs.value) {
+        const item = work.specs.find((i) => i.key === d.key)
+        const state = (): string => (item && getSpecTalk(rt.db, item.issue.repo, item.issue.number)?.state) ?? 'missing'
+        if (!item || stopped) {
+          console.log(
+            `pending key=${d.key} state=${state()} error=${item ? '前の処理を中断しました' : 'state changed'}`,
+          )
+          pending = true
+          continue
+        }
+        const outcome = await applySpecDecision(ctx, d, item)
+        if (outcome.result === 'done') {
+          console.log(`spec key=${d.key} state=${state()}`)
+          if (outcome.error) console.error(maskSecrets(outcome.error))
+        } else {
+          console.log(
+            `pending key=${d.key} state=${state()} error=${maskSecrets(outcome.error ?? '処理を完了できません')}`,
+          )
+          pending = true
+        }
+        if (outcome.result === 'stop') stopped = true
       }
     } finally {
       removeRun(rt.db, rt.paths.runsDir, runId)

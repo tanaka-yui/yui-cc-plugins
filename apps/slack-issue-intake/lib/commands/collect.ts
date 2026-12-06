@@ -1,6 +1,6 @@
 import { parseFlags, parseNow } from '../cli.ts'
 import { AGENT_STATES, getSubmission, listByStates } from '../db.ts'
-import { COMMAND_DEADLINE_MS, RUN_LEASE_MS } from '../defaults.ts'
+import { COMMAND_DEADLINE_MS, ERROR_LEASE_LOST, MAX_ITEMS_PER_RUN, RUN_LEASE_MS } from '../defaults.ts'
 import { writeJson } from '../fs.ts'
 import { acquireLease, markCollected, releaseLease } from '../lease.ts'
 import { rememberOrcaBin } from '../orca.ts'
@@ -9,6 +9,7 @@ import { prepareRun, removeRun } from '../runs.ts'
 import { openRuntime } from '../runtime.ts'
 import { maskSecrets } from '../secrets.ts'
 import { isFatalSlackError } from '../slack-api.ts'
+import { buildSpecWork } from '../spec-work.ts'
 import { sync } from '../sync.ts'
 import { buildWork } from '../work.ts'
 
@@ -54,28 +55,41 @@ export const run = async (argv: string[]): Promise<void> => {
     for (const skipped of result.skipped) console.log(`skipped id=${skipped.id} reason=${maskSecrets(skipped.reason)}`)
     for (const id of result.failed)
       console.log(maskSecrets(`failed id=${id} reason=${getSubmission(rt.db, id)?.lastError ?? 'thread_not_found'}`))
-    if (result.stop && isFatalSlackError(result.stop)) {
-      console.error(result.stop)
-      process.exitCode = 3
-      return
+    // 致命エラーとリースの喪失なら書かずに止める。true は続けてよい
+    const proceed = (stop: string | null): boolean => {
+      if (stop && isFatalSlackError(stop)) {
+        console.error(stop)
+        process.exitCode = 3
+        return false
+      }
+      if (stop === ERROR_LEASE_LOST) {
+        console.error(stop)
+        process.exitCode = 2
+        return false
+      }
+      return true
     }
-    if (result.stop === 'lease lost') {
-      console.error(result.stop)
-      process.exitCode = 2
-      return
-    }
-    if (result.work.items.length === 0) {
+    if (!proceed(result.stop)) return
+    // spec talk の item も submission の item と同じ 1 回の上限（MAX_ITEMS_PER_RUN）に数える。
+    // buildWork が締め切りなどで止まった回は読まない
+    const spec = result.stop
+      ? { specs: [], stop: null }
+      : await buildSpecWork(ctx, run.paths, MAX_ITEMS_PER_RUN - result.work.items.length)
+    if (!proceed(spec.stop)) return
+    const work = { ...result.work, specs: spec.specs }
+    const items = work.items.length + work.specs.length
+    if (items === 0) {
       console.log('items=0')
       return
     }
-    writeJson(run.paths.workFile, result.work)
+    writeJson(run.paths.workFile, work)
     if (!markCollected(rt.db, lease.token, now())) {
       console.error('lease lost')
       process.exitCode = 2
       return
     }
     collected = true
-    console.log(`items=${result.work.items.length}\nrun=${runId}\nwork=${run.paths.workFile}`)
+    console.log(`items=${items}\nrun=${runId}\nwork=${run.paths.workFile}`)
   } finally {
     if (!collected) {
       releaseLease(rt.db, lease.token)

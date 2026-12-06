@@ -8,8 +8,8 @@ import {
   DAILY_AT_PATTERN,
   META_REPORT_ASKED,
   MSG_CONFIG_CHANGED,
-  SLACK_APP_NAME,
 } from '../defaults.ts'
+import { appNameOf } from '../guide.ts'
 import { acquireLease, releaseLease, renewLease } from '../lease.ts'
 import { intakeHome } from '../paths.ts'
 import { openRuntime } from '../runtime.ts'
@@ -58,7 +58,7 @@ export const run = async (argv: string[]): Promise<void> => {
     if (values.channel !== undefined) {
       if (values.channel === 'default') channel = null
       else {
-        const found = await resolveChannel(slack, values.channel, deadline)
+        const found = await resolveChannel(slack, values.channel, deadline, appNameOf(rt.home))
         if (!found.ok) throw new Error(found.error)
         channel = found.id
       }
@@ -67,7 +67,7 @@ export const run = async (argv: string[]): Promise<void> => {
     if (latest && !latest.ok)
       throw new Error(
         latest.error === 'not_in_channel'
-          ? `チャンネルにボットを招待してください: /invite @${SLACK_APP_NAME}`
+          ? `チャンネルにボットを招待してください: /invite @${appNameOf(rt.home)}`
           : latest.error,
       )
     if (!renewLease(rt.db, lease.token, new Date(), ADMIN_LEASE_MS)) throw new Error('lease lost')

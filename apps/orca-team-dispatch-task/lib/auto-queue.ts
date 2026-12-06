@@ -7,6 +7,7 @@ import type { ProjectRef } from './auto-config.ts'
 import type { EndRecorder } from './auto-learn.ts'
 import type { ProjectSyncContext } from './auto-project.ts'
 import type { AutoState, IssueState, Priority } from './auto-state.ts'
+import type { IntakeRead } from './intake-spec.ts'
 
 export const AUTO_TOMBSTONE_CHECK_HOURS = 24
 const priorities: Priority[] = ['critical', 'high', 'middle', 'low']
@@ -47,6 +48,10 @@ const makeIssue = (repo: string, row: ReadyIssue, pick: string): IssueState => (
   worktrees: 0,
   startedAt: null,
   stalledNotified: false,
+  estimateFrom: null,
+  estimateNotices: 0,
+  estimateAnswer: null,
+  estimateStop: null,
   startFailures: 0,
   startAttempt: null,
   prs: [],
@@ -56,6 +61,7 @@ const makeIssue = (repo: string, row: ReadyIssue, pick: string): IssueState => (
   cleanupPending: false,
   returnedFromEng: false,
   autoReady: false,
+  intakeReturned: false,
   bases: {},
   baseAsked: false,
   prevBases: {},
@@ -125,6 +131,8 @@ export const syncIssues = (
   log?: (line: string) => void,
   // 世代が終わった Issue を履歴に残す口（tick が渡す）
   onEnd?: EndRecorder,
+  // intake の spec talk が Ready にした印がこの世代にあるか（tick が渡す）
+  returnedByIntake: (repo: string, number: number) => IntakeRead = () => false,
 ): {
   added: string[]
   dropped: string[]
@@ -144,6 +152,17 @@ export const syncIssues = (
   const failed = new Set<string>()
   const candidates = new Map<string, ReadyIssue>()
   const now = autoNow()
+  // Ready で拾う Issue の印を読む。予算切れと読めないときは null（この tick では拾わず、読めたときに決める）。
+  // returned は merge の関門と学びに効かせる値、agreed は合意を確かめられたか。読み切れないときは、
+  // AI が merge しない側（returned）にだけ倒し、制限をゆるめる returnedFromEng は立てない（agreed: false）
+  const readIntake = (repo: string, number: number): { returned: boolean; agreed: boolean } | null => {
+    if (!canAutoCall('同期')) return null
+    const read = returnedByIntake(repo, number)
+    if (read === null) return null
+    if (read === 'capped')
+      log?.(`コメントを読み切れないので、merge の前に人が確認する Issue として扱います: ${repo}#${number}`)
+    return { returned: read !== false, agreed: read === true }
+  }
   for (const source of sources) {
     if (!canAutoCall('同期')) {
       result.unreadable.push(...Object.keys(state.issues))
@@ -159,17 +178,31 @@ export const syncIssues = (
       candidates.set(key, row)
       const issue = state.issues[key]
       if (!issue) {
-        state.issues[key] = makeIssue(source.repo, row, source.pick)
+        const intake = readIntake(source.repo, row.number)
+        if (intake === null) {
+          result.unreadable.push(key)
+          continue
+        }
+        state.issues[key] = {
+          ...makeIssue(source.repo, row, source.pick),
+          intakeReturned: intake.returned,
+          returnedFromEng: intake.agreed,
+        }
         result.added.push(key)
       } else if (
         !issue.cleanupPending &&
         !issue.pendingLabel &&
         ['failed', 'stopped', 'eng', 'review', 'done'].includes(issue.phase)
       ) {
+        const intake = readIntake(source.repo, row.number)
+        if (intake === null) {
+          result.unreadable.push(key)
+          continue
+        }
         const from = issue.phase
         // 世代を進める前に、エンジニア行きを人が戻したことを残す。レビューからの拾い直しは作業の続きなので書かない
-        // （次の世代の結果が数える）
-        if (from === 'eng') onEnd?.(issue, 'eng-returned', row.labels)
+        // （次の世代の結果が数える）。intake が戻した世代は人の判断ではないので書かない
+        if (from === 'eng' && !intake.returned) onEnd?.(issue, 'eng-returned', row.labels)
         const hadBranches = Object.keys(issue.branches).length > 0 || issue.branch !== ''
         // 動作確認（Testing）から人が Ready に戻した Issue。成果はもう向き先に入っているので、前の枝から続けず
         // 向き先から始める（squash merge のあとで枝を reset すると、同じ変更をもう一度 PR に出してしまう）。
@@ -200,11 +233,16 @@ export const syncIssues = (
           reviewPoints: [],
           relayMinutes: 0,
           stalledNotified: false,
+          estimateFrom: null,
+          estimateNotices: 0,
+          estimateAnswer: null,
+          estimateStop: null,
           startFailures: 0,
           startedAt: null,
           finishingSince: null,
-          returnedFromEng: from === 'eng',
+          returnedFromEng: from === 'eng' || intake.agreed,
           autoReady: false,
+          intakeReturned: intake.returned,
           bases: {},
           baseAsked: false,
           host: null,

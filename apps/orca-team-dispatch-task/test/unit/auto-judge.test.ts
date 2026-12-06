@@ -337,9 +337,7 @@ test('AU141 engineering recommendation adds relay allowance outside the estimate
       const body = readFileSync(comments, 'utf8')
       assert.ok(
         body.includes(
-          review_mode === 'on'
-            ? '推奨の上限時間: 365 分（見積もり 240 分 + 取り次ぎ 125 分）'
-            : '推奨の上限時間: 240 分',
+          review_mode === 'on' ? '見積もり時間: 365 分（作業 240 分 + 取り次ぎ 125 分）' : '見積もり時間: 240 分',
         ),
       )
       if (review_mode === 'off') assert.ok(!body.includes('取り次ぎ'))
