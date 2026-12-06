@@ -364,10 +364,13 @@ export const runSetup = (
     ...pickBases(repo, previous),
   })
   const pickRepos = () => {
-    for (const source of sources()) {
+    const list = sources()
+    for (const [i, source] of list.entries()) {
+      // 拾う元ごとに 1 件ずつ聞くので、何件目かを出す（1 つしか聞かれないと読まれたため）
+      const progress = list.length > 1 ? `(${i + 1}/${list.length}) ` : ''
       for (;;) {
         const names = ask(
-          `${source.repo} の Issue を実装するリポジトリ（owner/name をカンマ区切り）`,
+          `${progress}${source.repo} の Issue を実装するリポジトリ（owner/name をカンマ区切り）`,
           source.related.join(','),
         )
           .split(',')

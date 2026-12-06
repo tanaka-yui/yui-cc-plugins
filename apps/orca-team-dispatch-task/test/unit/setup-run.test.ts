@@ -1246,3 +1246,19 @@ test('SU53 the source prompt says several numbers are allowed and first selects 
     f.cleanup()
   }
 })
+test('SU54 setup numbers the implementation-repository question per source', () => {
+  const f = prepare()
+  try {
+    const n = f.raw.sources.length
+    assert.ok(n > 1, String(n))
+    const setup = f.rerun({ 'config.json を書きますか': 'n' })
+    const asked = setup.asked.filter((q) => q.includes('の Issue を実装するリポジトリ'))
+    assert.deepEqual(
+      asked.map((q) => q.slice(0, q.indexOf(')') + 1)),
+      f.raw.sources.map((_: unknown, i: number) => `(${i + 1}/${n})`),
+      asked.join('\n'),
+    )
+  } finally {
+    f.cleanup()
+  }
+})
