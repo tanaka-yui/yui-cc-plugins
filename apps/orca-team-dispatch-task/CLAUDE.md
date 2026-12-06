@@ -575,6 +575,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - **測定は始めたら端末を閉じるまで止められないので、`hasAutoTime(AUTO_DISK_PROBE_RESERVE_MS = 60 秒)` で残りを見てから始める**（`canAutoCall` は足りないと予算切れとして tick のエラーに数えるので使わない）。中の呼び出しは `autoOrca` を通さず、1 回ごとに call cap の期限を付けた `runOrca` で呼ぶ（`autoOrca` は残りが call cap 未満だと close まで断り、端末が残る）。端末のタイトルは `orca-auto-disk`、`repo list` で `id:` の selector を path に引く。
 - 実機（2026-11-22、Orca 1.4.269）: Windows（WSL の checkout）は 7.7 秒で測れた。Mac M5max は oh-my-zsh の「Would you like to update? [Y/n]」が新しいシェルごとに出て、Orca が打ち込む 1 文字目を答えとして飲み込んだ。短いコマンドは Orca がそのまま打つので、先頭に空白を置けば避けられた（`df` で確認）。しかし長いコマンド（probe 2285 字・確認 4573 字）は Orca が一時スクリプトに書き出して `. '<path>'` を打つので、その `.` が消えて permission denied になる。こちらからは避けられないため、そのマシンで `omz update` を済ませるか、`zstyle ':omz:update' mode auto` などで確認を止めてもらう（setup の測定と確認も同じ理由で失敗する）。
 - Windows の diagnostics の `availableMemory` は Windows 本体の値で、WSL の VM の上限（同日の実機で本体 32 GB に対し WSL は 15.5 GB）を見ない。WSL の checkout で動かすマシンでは空きメモリを多めに読みうる。
+- setup の拾う元の段も「カンマ区切りで複数可」と示し、初回（`sources` が無いとき）は選んだ intake の全リポジトリを既定で選ぶ（3.30.1）。既定が `1` だった版では、intake のフォームで 4 リポジトリを選べる構成で Enter だけ押すと先頭の 1 つしか拾わず、ほかのリポジトリに起票された Issue を --auto が一度も拾わなかった（2026-12-06、piamy）。再実行は今の選択が既定のまま。回帰は SU53。
 - setup のマシンの段は「カンマ区切りで複数可」と示し、初回（`hosts` が無いとき）は Orca が並べる全マシンを既定で選ぶ。再実行は今の選択が既定のまま。
 - 回帰: HC6、AU179〜185、SS6、SU17（測定の端末のタイトル）、SU47。
 
