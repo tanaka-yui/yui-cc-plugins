@@ -253,12 +253,14 @@ export const runSetup = (
     available.forEach((repo, i) => {
       say(`  ${i + 1}. ${repo}`)
     })
+    // 初回は intake の全リポジトリを既定で選ぶ（intake のフォームで選べるリポジトリのどれにも Issue が立つため）。
+    // 再実行では今の選択を保つ
     const selected =
       v.sources?.flatMap((source) => {
         const index = available.indexOf(source.repo)
         return index >= 0 ? [String(index + 1)] : []
-      }) ?? []
-    const indices = choose('拾う元の番号', available.length, selected.join(',') || '1')
+      }) ?? available.map((_, i) => String(i + 1))
+    const indices = choose('拾う元の番号（カンマ区切りで複数可）', available.length, selected.join(',') || '1')
     const next: AutoConfig['sources'] = []
     for (const index of indices) {
       const repo = available[index] ?? fail('拾う元がありません')

@@ -1227,3 +1227,22 @@ test('SU47 the machine prompt says several numbers are allowed and first selects
     f.cleanup()
   }
 })
+test('SU53 the source prompt says several numbers are allowed and first selects every intake repository', () => {
+  const f = prepare()
+  try {
+    const ws1 = join(f.userHome, '.slack-issue-intake-ws1', 'config.json')
+    mkdirSync(dirname(ws1), { recursive: true })
+    f.put(ws1, { repos: [{ name: 'acme/app' }, { name: 'acme/api' }, { name: 'acme/www' }] })
+    rmSync(f.configFile)
+    // 番号は既定、ほかは無し、拾う元は既定（Enter）、拾う条件と auto-ready を 3 つずつ、学びの Issue、次の段で入力が尽きる
+    const result = f.invoke(['', '', '', '', '', '', '', '', '', ''])
+    assert.equal(result.status, 2, result.stdout + result.stderr)
+    assert.match(result.stdout, /拾う元の番号（カンマ区切りで複数可） \[1,2,3\]/)
+    assert.deepEqual(
+      draftOf().values.sources?.map((s) => s.repo),
+      ['acme/app', 'acme/api', 'acme/www'],
+    )
+  } finally {
+    f.cleanup()
+  }
+})
