@@ -771,7 +771,7 @@ while IFS= read -r -d $'\036' sp; do
     bad="$bad [glued-paragraph]"
   fi
   # 依頼側のレビュー手順は、worker 自身のメールボックスを待つ（親の handle を埋め込まない）
-  if [[ "$sp" == *'REVIEW PROTOCOL'* && "$sp" != *'check --terminal <handle> \'$'\n'* ]]; then
+  if [[ "$sp" == *'REVIEW PROTOCOL'* && "$sp" != *'await-mail.ts'*' --terminal <handle> \'$'\n'* ]]; then
     bad="$bad [own-mailbox]"
   fi
   # ★ 2026-10-01: codex の shell_environment_policy.inherit=core で env が落ち、exec がレビュー依頼を
@@ -884,10 +884,10 @@ for w in '`review-verdict:`' '`VERDICT: approved`'; do
 [[ -z "$miss" ]] && ok "ST71 判定文字列がそのまま載る" || fail "ST71:$miss"; teardown
 
 
-# ST72: ★ **`waiter_exists` は「レビュー不可」ではない。**Orca は 1 つの Run で待機が
-#       競合すると待ちを拒む。実測 2026-09-11: exec はこれを恒久的な失敗と読んで
-#       verdict 無しで成果を差し出し、**無レビューのまま succeeded になった**。
-#       依頼側にも reviewer 側にも「busy であって不在ではない」を書いておく。
+# ST72: ★ **レビューの待機は `await-mail.ts` で件名を待ち切る。`--peek --wait` を直接打たせない。**`--peek` は
+#       既読にしないので前の round のメッセージが未読で残り、`--wait` がすぐ返る。2026-12-08、unki-note の
+#       admin-referrals-2 の design は round 2 の verdict を待てず、前景の sleep を禁じられた Claude Code で
+#       「数秒置いて呼び直す」を守れずに空回りした。`waiter_exists` の再試行も helper が受け持つ（AM 系）
 setup
 mkdir -p "$ORCA_DISPATCH_CONFIG_HOME"
 printf '%s\n' '{"review_mode":"on","phase_b":"on"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
@@ -897,10 +897,14 @@ exec_phase >/dev/null 2>&1
 #   別の行に在る 2 つの目印が決して同時に一致しない
 specs=$(awk -v RS='\037' 'prev == "--spec" { print } { prev = $0 }' "$ORCA_STUB_DIR/argv.log")
 miss=""
-[[ "$specs" == *'`waiter_exists`'* ]] || miss="$miss [no-code-name]"
-[[ "$specs" == *'It does not count as an empty'* ]] || miss="$miss [reviewer]"
-[[ "$specs" == *'only a `review-skipped:` message justifies that'* ]] || miss="$miss [worker]"
-[[ -z "$miss" ]] && ok "ST72 待機の競合は再試行だと両側に書く" || fail "ST72:$miss"; teardown
+[[ "$specs" == *'--peek --wait'* ]] && miss="$miss [direct-peek-wait]"
+grep -cE "await-mail\.ts'? --terminal <handle>" <<<"$specs" >/dev/null || miss="$miss [helper]"
+[[ "$specs" == *"--subject 'review-verdict: round <n>' --subject 'review-skipped:'"* ]] || miss="$miss [requester]"
+[[ "$specs" == *"--subject 'review-plan: round <n>' --subject 'abort-reviewer:'"* ]] || miss="$miss [plan-reviewer]"
+[[ "$specs" == *"--subject 'review-code: round <n>' --subject 'abort-reviewer:'"* ]] || miss="$miss [code-reviewer]"
+[[ "$specs" == *'wait a few seconds'* ]] && miss="$miss [sleep-asked]"
+[[ "$specs" == *'only a `review-skipped:` message justifies it'* ]] || miss="$miss [worker-skip]"
+[[ -z "$miss" ]] && ok "ST72 レビューの待機は await-mail.ts で待ち切る" || fail "ST72:$miss"; teardown
 
 # ── worktree の基点 ──────────────────────────────────────────────────────
 # ★ **`worktree create` に基点を渡す口が無い。**基点を決めるのは Orca であり、実測では

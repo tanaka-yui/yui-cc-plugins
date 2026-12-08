@@ -194,10 +194,24 @@ asetup() {
   D=$(mktemp -d)
   ORCA_STUB_DIR=$(mktemp -d); export ORCA_STUB_DIR ORCA_BIN="$P/test/lib/orca-stub.sh"
   export ORCA_TERMINAL_HANDLE=term_w
+  # ★ 待機の窓と読み直しの間隔を縮める。古い未読しか無い応答では、窓が尽きるまで読み直すため
+  export ORCA_AWAIT_WINDOW_MS=600 ORCA_MAIL_POLL_MS=50
   echo '{"ok":true,"result":{"count":0,"messages":[]}}' > "$ORCA_STUB_DIR/orchestration_check"
   N=$(node "$C" --role-dir "$D" prepare); node "$C" --role-dir "$D" sent
 }
-ateardown() { rm -rf "$D" "$ORCA_STUB_DIR"; unset ORCA_STUB_DIR ORCA_BIN ORCA_TERMINAL_HANDLE; }
+ateardown() {
+  rm -rf "$D" "$ORCA_STUB_DIR"
+  unset ORCA_STUB_DIR ORCA_BIN ORCA_TERMINAL_HANDLE ORCA_AWAIT_WINDOW_MS ORCA_MAIL_POLL_MS
+}
+msgs() {   # 件名ごとに 1 通の check 応答（id は件名）
+  jq -nc '{ok:true,result:{count:($ARGS.positional|length),
+           messages:[$ARGS.positional[]|{id:.,type:"status",subject:.,body:"b"}]}}' --args "$@"
+}
+hooked() {   # check の応答を呼び出しごとに差し替える（test/lib/check-hook.sh）
+  cp "$P/test/lib/check-hook.sh" "$ORCA_STUB_DIR/orchestration_check.hook"
+}
+waited() { tr '\037' ' ' < "$ORCA_STUB_DIR/argv.log" | grep -c -- '--wait' ; }
+now_ms() { node -e 'console.log(Date.now())'; }
 reply() {   # $1=accepted|remediation $2=nonce [$3=body]
   jq -nc --arg s "completion-$1: $2" --arg b "${3:-}" \
     '{ok:true,result:{count:1,messages:[{id:"r1",type:"status",subject:$s,body:$b}]}}' \
@@ -300,21 +314,65 @@ ateardown
 # CM27: ★ **`waiter_exists` は transport の障害ではない。**1 つの Run で待機が競合すると
 #       Orca は待ちを拒むが、返事が来ないわけではない（実測 2026-09-11: exec がこれを
 #       恒久的な失敗と読み、レビュー無しで成果を差し出した）。waiting を返して呼び直させる。
-asetup
+asetup; hooked; msgs > "$ORCA_STUB_DIR/peek.json"
 printf '%s\n' '{"ok":false,"error":{"code":"waiter_exists","message":"a waiter is already active"}}' \
-  > "$ORCA_STUB_DIR/orchestration_check"
+  > "$ORCA_STUB_DIR/wait.json"
 out=$(ORCA_WAITER_RETRY_SECONDS=0 aw 2>/dev/null); rc=$?
 [[ "$rc" -eq 0 && "$out" == waiting ]] && ok "CM27 waiter_exists は waiting" || fail "CM27 (rc=$rc out=$out)"
 ateardown
 
 # CM27b: waiter_exists が続き、旧版の期限を越えていても waiting を返す（期限で降りない）。
-asetup
+asetup; hooked; msgs > "$ORCA_STUB_DIR/peek.json"
 printf '%s\n' '{"ok":false,"error":{"code":"waiter_exists","message":"a waiter is already active"}}' \
-  > "$ORCA_STUB_DIR/orchestration_check"
+  > "$ORCA_STUB_DIR/wait.json"
 upd=$(jq -c --argjson t "$(( $(date +%s) - 1 ))" '.await_deadline = $t' "$D/completion.json")
 printf '%s\n' "$upd" > "$D/completion.json"
 out=$(ORCA_WAITER_RETRY_SECONDS=0 aw 2>/dev/null); rc=$?
 [[ "$rc" -eq 0 && "$out" == waiting ]] && ok "CM27b 期限では降りない" || fail "CM27b (rc=$rc out=$out)"
+ateardown
+
+# CM27c: waiter_exists のあと待ちが空けば、窓の中で続けて自分の返事を拾う（1 回の呼び出しで受理まで進む）
+asetup; hooked; msgs > "$ORCA_STUB_DIR/peek.json"
+printf '%s\n' '{"ok":false,"error":{"code":"waiter_exists","message":"a waiter is already active"}}' \
+  > "$ORCA_STUB_DIR/wait.json"
+msgs "completion-accepted: $N" > "$ORCA_STUB_DIR/late.json"; echo 3 > "$ORCA_STUB_DIR/late.after"
+out=$(ORCA_WAITER_RETRY_SECONDS=0 aw 2>/dev/null); rc=$?
+[[ "$rc" -eq 0 && "$out" == accepted ]] && ok "CM27c waiter_exists のあとも窓の中で拾う" || fail "CM27c (rc=$rc out=$out)"
+ateardown
+
+# ── 古い未読（2026-12-08、unki-note の admin-referrals-2）─────────────────────
+# ★ **`--peek` は既読にしないので、前の試行の返事や review-verdict が未読で残る。**Orca の `--wait` は未読が
+#   1 通でもあればすぐ返すので、`--peek --wait` 1 回で `waiting` を返していた版は、呼び直しても毎回すぐ返り、
+#   前景の sleep を禁じられた Claude Code の worker が tool call を繰り返して空回りした。
+
+# CM29: 古い未読しか無い間は --wait を打たずに読み直し、自分の返事が届いたら 1 回の呼び出しで受理する
+asetup; hooked
+msgs 'completion-accepted: old-nonce' 'review-verdict: round 1' > "$ORCA_STUB_DIR/peek.json"
+msgs 'completion-accepted: old-nonce' 'review-verdict: round 1' "completion-accepted: $N" > "$ORCA_STUB_DIR/late.json"
+echo 4 > "$ORCA_STUB_DIR/late.after"
+out=$(aw 2>/dev/null); rc=$?
+[[ "$rc" -eq 0 && "$out" == accepted && "$(waited)" -eq 0 && "$(cat "$ORCA_STUB_DIR/n")" -eq 5 \
+   && "$(node "$C" --role-dir "$D" phase)" == accepted ]] \
+  && ok "CM29 古い未読があっても自分の返事まで待ち切る" \
+  || fail "CM29 (rc=$rc out=$out waits=$(waited) n=$(cat "$ORCA_STUB_DIR/n"))"
+ateardown
+
+# CM30: 古い未読しか来なければ、窓が尽きるまで返らない。読み直しは間を置く（空回りしない）
+asetup; hooked; export ORCA_AWAIT_WINDOW_MS=1000 ORCA_MAIL_POLL_MS=200
+msgs 'review-verdict: round 1' > "$ORCA_STUB_DIR/peek.json"
+t0=$(now_ms); out=$(aw 2>/dev/null); rc=$?; elapsed=$(( $(now_ms) - t0 ))
+n=$(cat "$ORCA_STUB_DIR/n")
+[[ "$rc" -eq 0 && "$out" == waiting && "$elapsed" -ge 1000 && "$n" -le 8 && "$(waited)" -eq 0 ]] \
+  && ok "CM30 古い未読だけなら窓が尽きてから waiting" || fail "CM30 (rc=$rc out=$out elapsed=$elapsed n=$n)"
+ateardown
+
+# CM31: 未読が無ければ --peek --wait でブロックし、その待ちが運んだ自分の返事を拾う
+asetup; hooked; msgs > "$ORCA_STUB_DIR/peek.json"; msgs "completion-remediation: $N" > "$ORCA_STUB_DIR/wait.json"
+out=$(aw 2>/dev/null); rc=$?
+a=$(tr '\037' ' ' < "$ORCA_STUB_DIR/argv.log")
+[[ "$rc" -eq 0 && "$out" == remediation* ]] && grep -c -- '--peek --wait --timeout-ms' <<<"$a" >/dev/null \
+  && ! grep -c -- '--ack' <<<"$a" >/dev/null \
+  && ok "CM31 未読が無ければ --peek --wait で待つ" || fail "CM31 (rc=$rc out=$out)"
 ateardown
 
 # CM28: zsh から呼んでも同じ結果になる（設計 3-5。worker の端末は zsh のことがある）

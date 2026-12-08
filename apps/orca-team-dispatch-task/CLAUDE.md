@@ -104,6 +104,16 @@ release）が受け持つ。issue の state file の場所と除外は `lib/issu
   止まった batch は `--peek` に出ないので、`orca-state.ts mailbox` と待機の案内はそのファイルと
   `orchestration inbox --terminal run:<run_id>` を示す。escalation の taskId が空のときは dispatch id だけで引く。
   回帰は `test-wait.sh` の WT137-141 と `test-state.sh` の OS7b
+- **worker の待機は `--peek --wait` 1 回で済ませず、件名が合うまで node の中で待ち切る**（`lib/mail-wait.ts`。
+  `completion.ts await` と、レビューの依頼・verdict を待つ `scripts/await-mail.ts`）。上の変更の裏返しで、`--peek` は
+  既読にしないので前の round の verdict や前の nonce の返事が未読で残り、Orca の `--wait` は未読があればすぐ返す。
+  2026-12-08、unki-note の admin-referrals-2 の design（Claude Code）は round 2 の verdict を待てず、指示文の
+  「数秒置いて呼び直す」を前景の sleep の禁止で守れずに tool call を繰り返した。未読が無いときだけ `--wait` で
+  ブロックし、古い未読しか無いときは `ORCA_MAIL_POLL_MS`（既定 5 秒）ごとに `--peek` を読み直す。10 分の窓
+  （`ORCA_AWAIT_WINDOW_MS`）が尽きたら `waiting`。`waiter_exists` も窓の中で再試行する。件名は「その文字で始まり、
+  続く文字が数字でない」で合わせる（round 1 が round 10 に合わない）。mail モードの指示文（`lib/mail-spec.ts`）は
+  plugin の script を使えないので対象外（30 秒置く案内のまま）。回帰は `test-completion.sh` の CM27c / CM29-31、
+  `test-await-mail.sh`、`test-start.sh` の ST60 / ST72、`test/unit/mail-wait.test.ts`
 - **worker_done だけを失った役は、待機が Orca と親の記録から決着させる**（`orca-wait.ts` の `recoverLost`）。3.10.8 /
   3.10.9 が捨てた worker_done はもう届かず、待機は猶予（3 周）のあと `is 'succeeded'` で exit 4 を繰り返した
   （2026-11-03、logi-app の oms-operations-history の design と design_review）。記録するのは 3 つが揃ったときだけ:
@@ -112,7 +122,7 @@ release）が受け持つ。issue の state file の場所と除外は `lib/issu
   drain と同じ `settleEntry` を通す。回帰は `test-wait.sh` の WT142-146
 - スクリプト間の呼び出しは `lib/sys.ts` の `runNode` で子プロセスにする。起床の失敗で配送を
   覆さないなど、bash 版の分離を保つため、import して同じプロセスで呼ばない
-- worker への指示文は `node <path>.ts` で completion / report-status / orca-send を呼ぶ
+- worker への指示文は `node <path>.ts` で completion / report-status / orca-send / await-mail を呼ぶ
 - 共通部品は `lib/sys.ts`（子プロセス・PATH・sleep・時刻）、`lib/config.ts`（設定の定義）、
   `lib/dispatch.ts`（`startIncomplete`）
 - 入口は stdout をまとめて書き、`process.exitCode` で終える。`process.exit` は使用法の誤り

@@ -16,9 +16,8 @@
 //   旧 generation の accepted は照合で落ちる。
 import { die, log } from '../../../lib/cli.ts'
 import { readJson, writeAtomic } from '../../../lib/fs.ts'
-import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson } from '../../../lib/json.ts'
-import { runOrca } from '../../../lib/orca.ts'
-import { envCount, sleepSeconds } from '../../../lib/sys.ts'
+import { asObject, asString, type Json, type JsonObject, parseJson } from '../../../lib/json.ts'
+import { waitForSubject } from '../../../lib/mail-wait.ts'
 
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
@@ -118,44 +117,24 @@ const main = (argv: string[]): number => {
         'no terminal handle: pass --terminal <your terminal handle> (ORCA_TERMINAL_HANDLE is not set either)',
       )
     }
-    // ★ **待機に期限を置かない。**1 回のブロックは 10 分（agent の shell の上限）なので、呼び直しで続ける
-    const windowMs = process.env.ORCA_AWAIT_WINDOW_MS || '600000'
-    // ★ **--peek のみ。`--ack` を絶対に付けない** — cursor を進めるのは親である (O22/O23)
-    const checked = runOrca([
-      'orchestration',
-      'check',
-      '--terminal',
-      terminal,
-      '--peek',
-      '--wait',
-      '--timeout-ms',
-      windowMs,
-      '--json',
-    ])
-    if (checked.rc !== 0 || get(checked.json, 'ok') !== true) {
-      // ★ **`waiter_exists` は「壊れた」ではなく「まだ空いていない」。**即座に戻すと spin になるので、
-      //   少し置いてから呼び直させる。transport の障害を「返事が無い」と混ぜない
-      if (asString(get(checked.json, 'error', 'code')) === 'waiter_exists') {
-        sleepSeconds(envCount('ORCA_WAITER_RETRY_SECONDS', 20))
-        return print('waiting')
-      }
-      log(NAME, `could not read the mailbox (rc=${checked.rc})`)
-      return 1
-    }
+    // ★ **待機に期限を置かない。**1 回の呼び出しは 10 分の窓（agent の shell の上限）なので、呼び直しで続ける
+    // ★ 古い未読（前の試行の返事や review-verdict）があっても、窓の中で待ち切る。待ち方は lib/mail-wait.ts
     // ★ 自分の nonce の返事だけを拾う。**他人の nonce は古い試行のものであり、無視する。**
     //   関係の無い型（heartbeat / review-verdict）も黙って読み飛ばす
     const accepted = `completion-accepted: ${nonce}`
     const remediation = `completion-remediation: ${nonce}`
-    const reply = (asArray(get(checked.json, 'result', 'messages')) ?? []).find((message) => {
-      const subject = asString(get(message, 'subject')) ?? ''
-      return subject.startsWith(accepted) || subject.startsWith(remediation)
-    })
-    const subject = asString(get(reply, 'subject')) ?? ''
+    const result = waitForSubject(terminal, [accepted, remediation])
+    // ★ transport の障害を「返事が無い」と混ぜない
+    if (result.kind === 'error') {
+      log(NAME, `could not read the mailbox (rc=${result.rc})`)
+      return 1
+    }
+    // ★ **空振りは「まだ来ていない」であって「来ない」ではない。**呼び直させる
+    if (result.kind === 'timeout') return print('waiting')
+    const subject = result.subject
     if (subject.startsWith(accepted)) return advance('accepted') ? print('accepted') : cannotWrite()
     // ★ **差し戻しは相を進めない。**C からのやり直しであって、受理ではない
-    if (subject.startsWith(remediation)) return print(`remediation ${asString(get(reply, 'body')) ?? ''}`)
-    // ★ **空振りは「まだ来ていない」であって「来ない」ではない。**呼び直させる
-    return print('waiting')
+    return print(`remediation ${result.body}`)
   }
 
   if (sub === 'accept') {

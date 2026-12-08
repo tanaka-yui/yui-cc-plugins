@@ -145,6 +145,7 @@ const renderSpec = (context: Context, role: string): string => {
   const qCompletion = shellQuote(join(SCRIPTS, 'completion.ts'))
   const qReportStatus = shellQuote(join(SCRIPTS, 'report-status.ts'))
   const qAwaiting = shellQuote(join(SCRIPTS, 'awaiting-user.ts'))
+  const qAwaitMail = shellQuote(join(SCRIPTS, 'await-mail.ts'))
   const qOrcaBin = shellQuote(orcaBin())
   // ★ helper も Orca CLI を呼ぶので、親が解決した CLI を env の代入で焼き込む。2026-10-20: WSL2 の codex
   //   （shell_environment_policy.inherit=core）は ORCA_BIN も ORCA_CLI_COMMAND も shell に渡さず、helper の
@@ -252,23 +253,25 @@ The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
-1. Wait for a request:
+1. Wait for the next request. <n> is 1 for the first request; after that it is one more
+   than the round you last answered:
 
-     ${qOrcaBin} orchestration check --terminal <handle> \\
-       --peek --wait --timeout-ms 600000 --json
+     ${qNode} ${qAwaitMail} --terminal <handle> \\
+       --subject '${label} round <n>' --subject 'abort-reviewer:'
 
-   Use --peek. **Never pass --ack** — the cursor is not yours to advance.
-   A review request has a subject starting \`${label}\` and names a round number.
-   A subject starting \`abort-reviewer:\` means the work finished without you; go to step 5.
+   It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
+   requests you already answered stay unread: it skips them and keeps waiting for round <n>.
+   It prints the subject of the message it found on the first line and its body below it,
+   or one line \`waiting\`:
+   - a subject starting \`${label}\` is the request for round <n>: go to step 2.
+   - a subject starting \`abort-reviewer:\` means the work finished without you: go to step 5.
+   - \`waiting\` -> nothing has arrived yet. **Run it again, in this same turn.**
+   Exit 1 means the mailbox could not be read; try once more. If it fails again, say so in
+   result.md and go to step 5.
 
    **Do not end your turn to wait.** A message put in your mailbox does not wake you, so a
    turn closed here leaves the worker you review waiting on a verdict that never comes.
-   **An error naming an existing waiter is not a failure.** Orca refuses a wait while
-   another one is active on this Run; the message says so (\`waiter_exists\`, or an
-   already-active actionable waiter). That means the mailbox is busy, not that the work is
-   gone. Wait a few seconds and run the same command again. It does not count as an empty
-   wait.
-   If the wait returns nothing, run it again, in this same turn. **This wait has no time limit.**
+   **This wait has no time limit.**
    Keep waiting until a request or \`abort-reviewer:\` arrives, however long that takes: the
    worker you review may be waiting on a person. Whether a stalled task should stop is
    decided by the user through the parent, not by you.
@@ -354,25 +357,28 @@ A reviewer is already running and waiting for you. Have your ${noun} reviewed be
    **Exit 1 means it was NOT delivered.** Delete the request file you just wrote,
    note in result.md that review was unavailable, and carry on without it.
 
-3. Wait for the verdict:
+3. Wait for the verdict of round <n>, the round you just requested:
 
-     ${qOrcaBin} orchestration check --terminal <handle> \\
-       --peek --wait --timeout-ms 600000 --json
+     ${qNode} ${qAwaitMail} --terminal <handle> \\
+       --subject 'review-verdict: round <n>' --subject 'review-skipped:'
 
-   Use --peek. **Never pass --ack.** Look for a subject starting \`review-verdict:\` that names the round you just requested.
-   --peek leaves messages unread, so verdicts of earlier rounds come back too: ignore them.
-   If only earlier rounds came back, this round's verdict has not arrived yet: wait a few seconds and run the same command again.
-   A subject starting \`review-skipped:\` means the parent stopped your reviewer: go to step 6.
+   It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
+   verdicts of earlier rounds stay unread: it skips them and keeps waiting for the verdict
+   that names the round you just requested. It prints the subject of the message it found on
+   the first line and its body below it, or one line \`waiting\`:
+   - a subject starting \`review-verdict:\` is this round's verdict: go to step 4.
+   - a subject starting \`review-skipped:\` means the parent stopped your reviewer: go to step 6.
+   - \`waiting\` -> this round's verdict has not arrived yet. **Run it again, in this same
+     turn** — reviewing takes longer than one wait.
 
    **Do not end your turn to wait.** A message put in your mailbox does not wake you, so a
-   turn closed here is a dispatch that stops for good. If the wait returns nothing, run it
-   again, in this same turn — reviewing takes longer than one wait. **This wait has no time limit.**
+   turn closed here is a dispatch that stops for good. **This wait has no time limit.**
    Do not skip the review because nothing has arrived yet.
 
-   **An error naming an existing waiter is not reviewisunavailable.** Orca refuses a
-   wait while another one is active on this Run (\`waiter_exists\`, or an already-active
-   actionable waiter). Wait a few seconds and run the same command again. **Do not record
-   the review as skipped because of it** — only a \`review-skipped:\` message justifies that.
+   Exit 1 means the mailbox could not be read; try once more. If it fails again, note in
+   result.md that round <n> was not reviewed because the mailbox could not be read, and go to
+   step 7. **Do not record the review as skipped for any other reason** — apart from that,
+   only a \`review-skipped:\` message justifies it.
 
 4. The body names a findings file. Read it. **Only a line reading exactly
    \`VERDICT: approved\` means approved.** Anything else, including a missing VERDICT line,
