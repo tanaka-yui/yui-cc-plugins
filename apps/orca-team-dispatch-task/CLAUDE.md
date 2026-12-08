@@ -589,6 +589,8 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - setup のマシンの段は「カンマ区切りで複数可」と示し、初回（`hosts` が無いとき）は Orca が並べる全マシンを既定で選ぶ。再実行は今の選択が既定のまま。
 - 回帰: HC6、AU179〜185、SS6、SU17（測定の端末のタイトル）、SU47。
 
+- **並列数は 1 件分の worktree 数を下回らせない（2026-12-08、3.30.5）。**piamy（EC2、15.7 GB）で、推奨の並列数がメモリから 1（(15701 − 8192) ÷ 4096）と出て、`review_mode=on`（1 件で 2 worktree）のまま受け入れられ、Ready の Issue が「レーンが足りません」で 1 日以上起動しなかった（report.json は使用 0/1・キュー 3 件で、空いているのに動かない見た目）。判定は `lib/setup-lanes.ts` の `lanesShortfall`（対象 1 つの worktree 数より小さいマシン）。並列数の段はモードが分かっていれば（再実行・make hosts・make repos）それより小さい数を断り、既定をその数に上げる（Enter で今の値を保つ規則の例外。保つと起動できないまま）。auto-setup の初回は並列数の段がモードより先なので、モードを選んだあとの `raiseLanes` が届かないマシンを尋ねずに上げて言う（make roles も同じ。差は保存の段の確認で見える）。tick は `lanes < required` のときだけ直し方の行を足し、`status` も同じマシンを出す。2 対象の Issue だけが入らないマシンは tick の行だけで、setup は止めない（1 対象の Issue は起動できる）。回帰は SU54〜SU54c、AU199、AU106d、SU40。
+
 ### C2b2: 2 つの対象リポジトリ
 
 - 記録は `workers.json.repos` の 2 件を対象の順で持ち、主の worktree は既存の `roles[role]`、2 つ目は `roles[role].extra[repo]` に置く。親は `--repos-file` を検査し、役を起こす前に 2 つ目を作って、環境も同じ書き込みで記録する。`repoTargets` / `roleWorktrees` で読み、壊れた `repos` は受理・PR・後片付けを止める。`repos` の無い記録の repo は常に空文字で、単一対象の経路を維持する。

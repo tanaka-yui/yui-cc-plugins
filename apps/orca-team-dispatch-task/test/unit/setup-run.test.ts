@@ -830,14 +830,52 @@ test('SU40 roles changes only review_mode and phase_b and leaves automation and 
       'roles',
     )
     assert.equal(result.code, 0, result.output)
-    assert.deepEqual(f.config(), { ...before, roles: { review_mode: 'on', phase_b: 'on' }, closeOnMerge: true })
+    // 並列数 1 では on/on の 1 件（worktree 4 個）が入らないので、尋ねずに 4 へ上げる（SU54）
+    assert.deepEqual(f.config(), {
+      ...before,
+      lanes: 4,
+      roles: { review_mode: 'on', phase_b: 'on' },
+      closeOnMerge: true,
+    })
     assert.deepEqual(
       result.asked.map((q) => q.split(' ')[0]),
       ['review_mode', 'phase_b', 'closeOnMerge:', 'この内容で'],
     )
     assert.match(result.output, /1 件が使う worktree: 対象1つ=4、対象2つ=8/)
+    assert.match(result.output, /全体の並列数 1 では 1 件（worktree 4 個）を起動できないので 4 に上げます/)
     assert.equal(f.calls(f.orca), '')
     assert.equal(existsSync(join(autoDir('main'), 'setup.json')), false)
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU54 hosts refuses lanes below one Issue worth of worktrees and defaults to that count', () => {
+  const f = prepare()
+  try {
+    f.put(f.configFile, {
+      ...f.raw,
+      roles: { review_mode: 'on', phase_b: 'off' },
+      hosts: [{ ...localHost(f), lanes: 1 }],
+    })
+    // 今の 1 は既定にならず、1 と答えると断られ、聞き直しの Enter で既定の 2（1 件の worktree 数）になる
+    const result = f.rerun({ 'This Mac の並列数': ['1'], 'config.json を書きますか': 'y' }, 'hosts')
+    assert.equal(result.code, 0, result.output)
+    assert.match(result.output, /1 件が worktree を 2 個使うので、並列数は 2 以上にする/)
+    assert.match(result.output, /2 以上の整数を入力してください/)
+    assert.equal(result.asked.filter((q) => q.includes('This Mac の並列数')).length, 2)
+    assert.equal(f.config().hosts?.[0]?.lanes, 2)
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU54b roles keeps lanes that already fit one Issue', () => {
+  const f = prepare()
+  try {
+    f.put(f.configFile, { ...f.raw, lanes: 4 })
+    const result = f.rerun({ review_mode: 'on', phase_b: 'on', 'config.json を書きますか': 'y' }, 'roles')
+    assert.equal(result.code, 0, result.output)
+    assert.equal(f.config().lanes, 4)
+    assert.doesNotMatch(result.output, /上げます/)
   } finally {
     f.cleanup()
   }

@@ -433,8 +433,14 @@ const refill = (tick: Tick): void => {
         console.log(`この Issue を入れられるマシンがありません: ${issue.key}`)
         continue
       }
-      for (const c of capacities.filter((c) => c.reachable && c.readable))
+      for (const c of capacities.filter((c) => c.reachable && c.readable)) {
         console.log(`レーンが足りません: lanes=${c.host.lanes} 使用中=${c.used} 1 件の worktree=${required}`)
+        // 空いても入らない並列数は待っても解けない。直し方を言う（2026-12-08、piamy で lanes=1・review_mode=on のまま止まっていた）
+        if (c.host.lanes < required)
+          console.log(
+            `  ${c.host.name} の並列数 ${c.host.lanes} では worktree を ${required} 個使う Issue を起動できません。make hosts ${tick.name} で並列数を ${required} 以上にするか、make roles ${tick.name} で review_mode / phase_b を見直してください`,
+          )
+      }
       if (
         required > rolesPerRepo &&
         capacities.some((c) => c.reachable && c.readable && c.used + rolesPerRepo <= c.host.lanes)

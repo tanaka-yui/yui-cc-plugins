@@ -3,7 +3,7 @@
 import { applyFlow, baseLabels, candidatesOf, resolveBases, restrictedBase } from '../lib/auto-base.ts'
 import { intakeActiveRepos, pickSources, readAutoConfig, relayAllowance, sourceAutoMerge } from '../lib/auto-config.ts'
 import { labelNames, readGithub, viewIssue } from '../lib/auto-github.ts'
-import { recordedOrcaBin } from '../lib/auto-hosts.ts'
+import { hostsOf, recordedOrcaBin } from '../lib/auto-hosts.ts'
 import {
   applyLearn,
   commentReason,
@@ -47,6 +47,7 @@ import {
   launcherPaths,
   pluginRoot,
 } from '../lib/setup-automation.ts'
+import { lanesShortfall } from '../lib/setup-lanes.ts'
 import { createPrompter } from '../lib/setup-prompt.ts'
 import { FEATURE_LABEL, STATUS } from '../lib/status.ts'
 import { envCount } from '../lib/sys.ts'
@@ -151,6 +152,13 @@ const main = (argv: string[]): number => {
       issue.statusDir ? terminalRows(issue.statusDir, issue.key) : [],
     )
     if (rows.length > 0) process.stdout.write(`\n${terminalTable(rows)}`)
+    // 並列数が 1 件分の worktree 数に届かないマシン。キューに Issue があっても起動しない
+    const config = readAutoConfig(name)
+    if (config)
+      for (const short of lanesShortfall(config.roles, hostsOf(config)))
+        console.log(
+          `\n${short.name} の並列数 ${short.lanes} では 1 件（worktree ${short.need} 個）を起動できません。make hosts ${name} で並列数を ${short.need} 以上にするか、make roles ${name} で review_mode / phase_b を見直してください`,
+        )
     // Project の Status に足りない選択肢。足りない Status の Issue は Project では前の列に残る
     for (const [project, missing] of Object.entries(state.projectMissing ?? {}))
       if (Array.isArray(missing) && missing.length > 0)

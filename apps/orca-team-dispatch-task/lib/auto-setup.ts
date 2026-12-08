@@ -44,7 +44,7 @@ import {
   repoDefaults,
   swapWarning,
 } from './setup-host.ts'
-import { recommendLanes, worktreeCost, worktreesPerIssue } from './setup-lanes.ts'
+import { lanesShortfall, recommendLanes, worktreeCost, worktreesPerIssue } from './setup-lanes.ts'
 import {
   addStatusOptions,
   ghHasProjectScope,
@@ -721,9 +721,23 @@ export const runSetup = (
         say(
           `  ${review_mode}/${phase_b}: 対象1つ=${worktreesPerIssue({ review_mode, phase_b }, 1)}、対象2つ=${worktreesPerIssue({ review_mode, phase_b }, 2)}`,
         )
-    const valid = (n: number) => Number.isInteger(n) && n >= 1
+    // レビューモードが決まっていれば（再実行・make hosts / make repos）、1 件分の worktree 数より小さい並列数を受け付けない。
+    // 決まっていない初回は、あとの roles の段（raiseLanes）が上げる
+    const known = v.roles ?? base?.roles
+    const need = known ? worktreesPerIssue(known, 1) : 1
+    if (need > 1)
+      say(
+        `今のレビューモード（${known?.review_mode}/${known?.phase_b}）では 1 件が worktree を ${need} 個使うので、並列数は ${need} 以上にする`,
+      )
+    const lanesNumber = (question: string, fallback: number): number => {
+      for (;;) {
+        const value = Number(ask(question, String(Math.max(fallback, need))))
+        if (Number.isInteger(value) && value >= need) return value
+        say(need > 1 ? `${need} 以上の整数を入力してください` : '有効な整数を入力してください')
+      }
+    }
     if (!v.hosts) {
-      v.lanes = number('全体の並列数', v.lanes ?? base?.lanes ?? 1, valid)
+      v.lanes = lanesNumber('全体の並列数', v.lanes ?? base?.lanes ?? 1)
       return
     }
     for (const host of v.hosts) {
@@ -737,7 +751,7 @@ export const runSetup = (
         )
       }
       const old = base?.hosts?.find((h) => h.id === host.id)
-      host.lanes = number(
+      host.lanes = lanesNumber(
         `${host.name} の並列数`,
         old?.lanes ??
           (base?.hosts === null && host.id === LOCAL_HOST
@@ -745,8 +759,21 @@ export const runSetup = (
             : host.spec
               ? recommendLanes(host.spec, cost)
               : 1),
-        valid,
       )
+    }
+  }
+  // レビューモードを決めたあと、1 件分の worktree 数に届かない並列数を上げる。届かないマシンは Issue を 1 件も起動できないので、
+  // 尋ねずに上げて言う（差は保存の段の確認で見える）。auto-setup の初回は並列数の段がレビューモードより先に来るため、ここで直す
+  const raiseLanes = (roles: AutoConfig['roles']) => {
+    const hosts = v.hosts ?? (v.lanes === undefined ? [] : [{ name: '全体', lanes: v.lanes }])
+    for (const short of lanesShortfall(roles, hosts)) {
+      say(
+        `${v.hosts ? `${short.name} の並列数` : '全体の並列数'} ${short.lanes} では 1 件（worktree ${short.need} 個）を起動できないので ${short.need} に上げます。メモリが足りなければ make hosts ${name} で見直すか、review_mode / phase_b を off にしてください`,
+      )
+      if (v.hosts) {
+        const host = v.hosts.find((h) => h.name === short.name)
+        if (host) host.lanes = short.need
+      } else v.lanes = short.need
     }
   }
   const modes = () => {
@@ -761,6 +788,7 @@ export const runSetup = (
       }
     }
     v.roles = { review_mode: toggle('review_mode'), phase_b: toggle('phase_b') }
+    raiseLanes(v.roles)
     v.closeOnMerge = yes(
       'closeOnMerge: merge したあと Issue を閉じますか（閉じなければ Testing のまま開いておき、人が動作確認してから Done にする）',
       v.closeOnMerge ?? false,

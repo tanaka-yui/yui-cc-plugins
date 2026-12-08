@@ -1,5 +1,6 @@
 import {
   SETUP_WORKTREE_DISK_MB as DISK,
+  lanesShortfall,
   SETUP_WORKTREE_MEMORY_MB as MEMORY,
   SETUP_RESERVE_MEMORY_MB as RESERVE,
   recommendLanes,
@@ -56,5 +57,19 @@ test('SV10 worktree cost uses the measured maximum with margin and a memory floo
       cost,
     ),
     4,
+  )
+})
+
+test('SU54c lanesShortfall names machines whose lanes cannot hold one single-repository Issue', () => {
+  const hosts = [
+    { name: 'a', lanes: 1 },
+    { name: 'b', lanes: 2 },
+    { name: 'c', lanes: 4 },
+  ]
+  assert.deepEqual(lanesShortfall({ review_mode: 'off', phase_b: 'off' }, hosts), [])
+  assert.deepEqual(lanesShortfall({ review_mode: 'on', phase_b: 'off' }, hosts), [{ name: 'a', lanes: 1, need: 2 }])
+  assert.deepEqual(
+    lanesShortfall({ review_mode: 'on', phase_b: 'on' }, hosts).map((h) => h.name),
+    ['a', 'b'],
   )
 })

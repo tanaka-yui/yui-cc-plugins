@@ -31,3 +31,12 @@ export const recommendLanes = (spec: HostSpec, cost = worktreeCost([])): number 
   )
 export const worktreesPerIssue = (roles: AutoConfig['roles'], targets: 1 | 2): number =>
   roleNames(roles.review_mode, roles.phase_b).length * targets
+// 並列数が 1 件分（対象 1 つ）の worktree 数に届かないマシン。そのマシンでは Issue を 1 件も起動できない
+// （2026-12-08、piamy: メモリから推奨した 1 を review_mode=on のまま受け入れ、Ready の Issue が拾われないまま止まった）
+export const lanesShortfall = (
+  roles: AutoConfig['roles'],
+  hosts: ReadonlyArray<{ name: string; lanes: number }>,
+): Array<{ name: string; lanes: number; need: number }> => {
+  const need = worktreesPerIssue(roles, 1)
+  return hosts.filter((h) => h.lanes < need).map((h) => ({ name: h.name, lanes: h.lanes, need }))
+}
