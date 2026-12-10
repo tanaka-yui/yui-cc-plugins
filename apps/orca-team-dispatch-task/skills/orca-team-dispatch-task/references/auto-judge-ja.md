@@ -24,11 +24,11 @@
 
 簡単な修正は `spec` にしない。文言の誤り・画像の差し替え・レイアウト崩れのように、影響が画面の見た目に限られ、妥当な結果が 1 つに決まるものは、細部が曖昧でも `auto` にする。AI が妥当な形で直し、決めた点は worker が `decisions` に残す。
 
-対象は 2 つまで自動で進め、3 つ以上はエンジニアに回す。何を選んでも CLI がそうする。`targets` は依存の順（先に merge するリポジトリを先、例えば API のあとにクライアント）に並べる。PR はその順で merge する。対象は Issue の `related` の空でない部分集合にする。`limitMinutes` は 1 以上 `limits.maxMinutes` 以下の整数にし、`limits.defaultMinutes` を出発点にする。役の間の待ち（1 tick ごとに取り次ぐレビューのメールと、実装の段を別に起こす待ち）は tick が `limitMinutes` の外に足すので、見積もりに含めない。長い見積もりはエンジニアに回す理由になる。
+対象は 2 つまで自動で進め、3 つ以上はエンジニアに回す。`auto` と `eng` のどちらを選んでも CLI がそうする。`targets` は依存の順（先に merge するリポジトリを先、例えば API のあとにクライアント）に並べる。PR はその順で merge する。対象は Issue の `related` の空でない部分集合にする。`limitMinutes` は 1 以上 `limits.maxMinutes` 以下の整数にし、`limits.defaultMinutes` を出発点にする。役の間の待ち（1 tick ごとに取り次ぐレビューのメールと、実装の段を別に起こす待ち）は tick が `limitMinutes` の外に足すので、見積もりに含めない。長い見積もりはエンジニアに回す理由になる。
 
 各 Issue の `base` は PR の向き先ブランチの材料である。`labels` は `base:*` ラベルのブランチ名、`candidates` は関連リポジトリが向けられるブランチ、`usual` は関連リポジトリごとの普段の向き先（`baseBranch`。`null` は GitHub の既定ブランチ）、`needed` は選ぶ必要があるかを表す。`base.needed` が true で route が `auto` のときは、`base` に `base.candidates` のどれか、または人に `base:*` ラベルで選んでもらう `ask` を書く。本番の障害・緊急・hotfix なら本番側のブランチ（多くは `main`）、それ以外は普段の作業が入るブランチ（`base.usual`。例えば `develop`）を選ぶ。Issue から選び方がはっきりしないときは `ask` を選ぶ。エンジニアに回す Issue には `base` は要らない。エンジニアが決める。
 
-`autoReady` はその Issue がまだ Backlog にある印で、だれも「やる」と決めておらず、`auto` は人を通さずに Ready にする。Ready の Issue と同じ基準で判定する。仕様に迷ったら `spec`、`eng` の基準に当たるかに迷ったら `eng` を選ぶ。`spec` は Issue を Backlog に置いたまま、質問を書いたコメントを付ける。その PR は、拾う元の `autoMerge` が無効なら人の確認を待つ。有効なら、merge の条件がそろえば AI が merge しうる。
+`autoReady` はその Issue がまだ Backlog にある印で、だれも「やる」と決めておらず、`auto` は人を通さずに Ready にする。Ready の Issue と同じ基準で判定する。（`auto` の範囲に入り、簡単な修正でないものについて）仕様に迷ったら `spec`、`eng` の基準に当たるかに迷ったら `eng` を選ぶ。`spec` は Issue を Backlog に置いたまま、質問を書いたコメントを付ける。その PR は、拾う元の `autoMerge` が無効なら人の確認を待つ。有効なら、merge の条件がそろえば AI が merge しうる。
 
 `returnedFromEng` は人がエンジニア対応から Ready に戻した印で、可能なら `auto` を選ぶ。報告者が Slack で仕様に合意し、slack-issue-intake が Issue をエンジニア対応か仕様待ちから戻したときも true になる。合意した仕様は Issue の本文にある。`specReturned` は、Issue が仕様待ちから戻った印である。その合意で戻ったときも、人がこのまま進めるために Ready にしたときも立つ。`returnedFromEng` か `specReturned` が true の Issue には `spec` を選ばず、`auto` か `eng` を選ぶ。具体的で空でない `reason` を日本語で書く。認証情報などの秘密を書かない。
 

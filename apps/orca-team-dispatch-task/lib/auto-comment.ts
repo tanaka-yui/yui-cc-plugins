@@ -237,7 +237,7 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
         input.questions?.length
           ? `確認したいこと:\n${input.questions.map((q, i) => `${i + 1}. ${clean(q)}`).join('\n')}`
           : '',
-        'Slack のスレッドでボットにメンションして答えてください。仕様がまとまったら、確認のうえ自動で実装に入ります。この Issue のコメントで答えてから Ready に戻しても進められます。',
+        'Slack のスレッドでボットにメンションして答えてください。仕様がまとまったら、確認のうえ自動で実装に入ります。Issue の本文に追記してから Ready に戻しても進められます。',
       ]
         .filter((line, i) => line !== '' || i === 1)
         .join('\n')
