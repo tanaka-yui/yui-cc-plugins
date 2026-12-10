@@ -23,6 +23,7 @@ import {
   noticeAdvice,
   openDraftPrs,
   readIssueComments,
+  roleShowsWork,
   stopAdvice,
 } from './auto-estimate.ts'
 import { continuationOf, github, type PrStatus, prStatus, readGithub, viewIssue } from './auto-github.ts'
@@ -911,10 +912,12 @@ const REVIEW_OUTPUT: Record<string, RegExp> = {
   exec_review: /^code-round-\d+-findings\.md$/,
 }
 // dispatch を記録した役のうち、親に何も届けていない役の名前。次の 4 つがすべて成り立つ役:
-// received.json にその dispatch の worker_done が無い / heartbeat.json が無い / relayed.json が無い / review/ に役のファイルが無い。
+// received.json にその dispatch の worker_done が無い / heartbeat.json が無い / relayed.json が無い / review/ に役のファイルが無い /
+// worktree に作業の跡（向き先より進んだコミット・未コミットの変更）が無い（遠くの役・読めない役は見えないので数えない）。
 // 起動しなかった役（piamy #1046-1048 の design_review）は status.json が starting のまま残るだけで、これで見分ける
-export const silentRoles = (statusDir: string): string[] => {
-  const roles = asObject(get(readJson(join(statusDir, 'workers.json')), 'roles')) ?? {}
+export const silentRoles = (statusDir: string, checkout: string): string[] => {
+  const workers = asObject(readJson(join(statusDir, 'workers.json')))
+  const roles = asObject(get(workers, 'roles')) ?? {}
   const received = (asArray(readJson(join(statusDir, 'received.json'))) ?? []).flatMap((e) =>
     typeof e === 'string' ? [e.split('|')] : [],
   )
@@ -930,8 +933,10 @@ export const silentRoles = (statusDir: string): string[] => {
     if (received.some((parts) => parts[0] === 'worker_done' && parts[2] === dispatch)) return false
     if (existsSync(join(statusDir, 'roles', role, 'heartbeat.json'))) return false
     if (existsSync(join(statusDir, 'roles', role, 'relayed.json'))) return false
-    const output = REVIEW_OUTPUT[role]
-    return !(output && reviewFiles.some((name) => output.test(name)))
+    const output = Object.hasOwn(REVIEW_OUTPUT, role) ? REVIEW_OUTPUT[role] : undefined
+    if (output && reviewFiles.some((name) => output.test(name))) return false
+    // heartbeat を送らない worker もいる（piamy の実機）ので、worktree に作業の跡があれば働いている役とみなす
+    return !roleShowsWork(workers, checkout, role)
   })
 }
 const finishFailure = (tick: Tick, issue: IssueState): void => {
@@ -957,7 +962,7 @@ const finishFailure = (tick: Tick, issue: IssueState): void => {
   // 遷移の保存で一緒に残し、続きの tick で遷移が終わったときに読む
   if (result?.envFailure) issue.failEnv = true
   // 一度も報告しなかった役がいれば、相方が起きていても往復は進まないので環境の失敗とみなす（失敗と見積もりの停止の両方）
-  const silent = silentRoles(issue.statusDir)
+  const silent = silentRoles(issue.statusDir, checkout)
   if (silent.length) {
     issue.failEnv = true
     console.log(`${issue.key}: 親に何も届けなかった役があるので環境の失敗として記録します: ${silent.join(', ')}`)

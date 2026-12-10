@@ -355,7 +355,12 @@ test('ES9b setting Failed after a continue answer, before the next notice, is st
 })
 
 // 親に何も届けなかった役の失敗を環境の失敗として学ぶ。piamy #1046 の archive と同じ形（design は報告済み、design_review は status.json だけ）
-const reviewed = (statusDir: string, extra: (dir: string) => void = () => {}): void => {
+const reviewed = (
+  statusDir: string,
+  checkout: string,
+  extra: (dir: string) => void = () => {},
+  review: object = {},
+): void => {
   writeFileSync(
     join(statusDir, 'workers.json'),
     JSON.stringify({
@@ -363,14 +368,14 @@ const reviewed = (statusDir: string, extra: (dir: string) => void = () => {}): v
       integration_branch: 'main',
       integration_role: 'design',
       roles: {
-        design: { dispatch: 'ctx_design', task: 'task_d', branch: 'b', worktree_path: statusDir },
-        design_review: { dispatch: 'ctx_review', task: 'task_r', branch: 'b2', worktree_path: statusDir },
+        design: { dispatch: 'ctx_design', task: 'task_d', branch: 'b', worktree_path: checkout },
+        design_review: { dispatch: 'ctx_review', task: 'task_r', branch: 'b2', worktree_path: checkout, ...review },
       },
     }),
   )
   writeFileSync(join(statusDir, 'received.json'), JSON.stringify(['worker_done|task_d|ctx_design|succeeded']))
   mkdirSync(join(statusDir, 'roles', 'design_review'), { recursive: true })
-  writeFileSync(join(statusDir, 'roles', 'design_review', 'status.json'), '{"state":"starting"}')
+  writeFileSync(join(statusDir, 'roles', 'design_review', 'status.json'), '{"status":"starting"}')
   extra(statusDir)
 }
 // 2 役とも解放済みの worker-list（停止の確認が通る）
@@ -402,7 +407,7 @@ test('ES13 a stop whose reviewer never reported is recorded as failed-env', () =
   try {
     const i = f.track('running')
     judged(i.key)
-    reviewed(i.statusDir)
+    reviewed(i.statusDir, f.checkout)
     released(f)
     f.overdue(i)
     f.cli('tick')
@@ -419,7 +424,7 @@ test('ES13b an ordinary failure whose reviewer never reported is recorded as fai
   try {
     const i = f.track('running')
     judged(i.key)
-    reviewed(i.statusDir)
+    reviewed(i.statusDir, f.checkout)
     released(f)
     f.result(i)
     f.childRc('orca-wait', 5)
@@ -449,7 +454,7 @@ test('ES14 a working role with a heartbeat, a review output or a relay is not si
     try {
       const i = f.track('running')
       judged(i.key)
-      reviewed(i.statusDir, mark)
+      reviewed(i.statusDir, f.checkout, mark)
       released(f)
       f.overdue(i)
       f.cli('tick')
@@ -462,33 +467,89 @@ test('ES14 a working role with a heartbeat, a review output or a relay is not si
   }
 })
 
+// 役専用の git worktree を作る（向き先と同じ HEAD から。作業の跡は呼び出し側が足す）
+const roleWorktree = (f: ReturnType<typeof runtimeFixture>, name: string): string => {
+  const path = join(f.dir, name)
+  f.git('-C', f.checkout, 'worktree', 'add', '-q', '-b', `${name}-branch`, path)
+  return path
+}
+
+test('ES16 a silent-looking role whose worktree shows a commit or an uncommitted change is working, so failed', () => {
+  for (const work of ['commit', 'uncommitted']) {
+    const f = runtimeFixture()
+    try {
+      const i = f.track('running')
+      judged(i.key)
+      const path = roleWorktree(f, 'review-wt')
+      writeFileSync(join(path, 'work'), 'x')
+      if (work === 'commit') {
+        f.git('-C', path, 'add', 'work')
+        f.git('-C', path, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'work')
+      }
+      reviewed(i.statusDir, f.checkout, () => {}, { worktree_path: path })
+      released(f)
+      f.overdue(i)
+      f.cli('tick')
+      f.cli('tick')
+      assert.equal(readState('main').issues[i.key]?.estimateStop, 'auto', work)
+      assert.deepEqual(history(), ['acme/app#7@1:failed'], work)
+    } finally {
+      f.cleanup()
+    }
+  }
+})
+
+test('ES17 a role on a remote host, or whose worktree cannot be read, is not counted as silent', () => {
+  const f = runtimeFixture()
+  try {
+    const i = f.track('running')
+    reviewed(i.statusDir, f.checkout, () => {}, { environment: 'env_remote' })
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
+    reviewed(i.statusDir, f.checkout, () => {}, { worktree_path: join(f.dir, 'missing') })
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
+    // 読める clean な worktree で作業の跡も無ければ、親に何も届けていない役
+    reviewed(i.statusDir, f.checkout)
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design_review'])
+  } finally {
+    f.cleanup()
+  }
+})
+
 test('ES15 silentRoles counts only roles with a dispatch and reads a broken received.json as no worker_done', () => {
+  const f = runtimeFixture()
   const dir = mkdtempSync(join(tmpdir(), 'silent-'))
   try {
+    const at = (roles: object): string[] => {
+      writeFileSync(join(dir, 'workers.json'), JSON.stringify({ integration_branch: 'main', roles }))
+      return silentRoles(dir, f.checkout)
+    }
     // dispatch の無い役は数えない。workers.json が無ければ空
-    assert.deepEqual(silentRoles(dir), [])
-    writeFileSync(
-      join(dir, 'workers.json'),
-      JSON.stringify({
-        roles: { design: { dispatch: 'ctx_a' }, exec: { branch: 'x' }, design_review: { dispatch: '' } },
-      }),
-    )
+    assert.deepEqual(silentRoles(dir, f.checkout), [])
+    const wt = { worktree_path: f.checkout }
+    const roles = {
+      design: { dispatch: 'ctx_a', ...wt },
+      exec: { branch: 'x', ...wt },
+      design_review: { dispatch: '', ...wt },
+      // Object.prototype の名前でも役として数えるだけ（書き出しの表には引っかからない）
+      constructor: { dispatch: 'ctx_c', ...wt },
+    }
     // received.json が読めなければ worker_done 無しとみなす
     writeFileSync(join(dir, 'received.json'), '{broken')
-    assert.deepEqual(silentRoles(dir), ['design'])
+    assert.deepEqual(at(roles), ['design', 'constructor'])
     // worker_done は task ではなく dispatch の id で引く
     writeFileSync(join(dir, 'received.json'), JSON.stringify(['worker_done|ctx_a|other|succeeded']))
-    assert.deepEqual(silentRoles(dir), ['design'])
+    assert.deepEqual(at(roles), ['design', 'constructor'])
     writeFileSync(join(dir, 'received.json'), JSON.stringify(['worker_done|task|ctx_a|failed']))
-    assert.deepEqual(silentRoles(dir), [])
+    assert.deepEqual(at(roles), ['constructor'])
     // 役ごとの書き出しの名前: design は request、design_review は findings
     writeFileSync(join(dir, 'received.json'), '[]')
     mkdirSync(join(dir, 'review'))
     writeFileSync(join(dir, 'review', 'plan-round-2-findings.md'), 'x')
-    assert.deepEqual(silentRoles(dir), ['design'])
+    assert.deepEqual(at(roles), ['design', 'constructor'])
     writeFileSync(join(dir, 'review', 'plan-round-1-request.md'), 'x')
-    assert.deepEqual(silentRoles(dir), [])
+    assert.deepEqual(at(roles), ['constructor'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+    f.cleanup()
   }
 })
