@@ -43,6 +43,7 @@ export const noteSpecMention = (
         rounds: 0,
         summary: null,
         confirmTs: null,
+        fromStatus: null,
         agreedTs: null,
         agreedName: null,
         step: null,
@@ -63,6 +64,7 @@ export const noteSpecMention = (
             rounds: 0,
             summary: null,
             confirmTs: null,
+            fromStatus: null,
             agreedTs: null,
             agreedName: null,
             step: null,
@@ -85,9 +87,10 @@ export const settleSpecTalks = (ctx: DriveContext): SettleReport => {
   const status = (row: SpecTalkRow): IssueStatusRow | null => getIssueStatus(rt.db, row.repo, row.issueNumber)
   for (const row of listSpecTalks(rt.db, ['pending', 'waiting', 'confirming'])) {
     const current = status(row)
+    // Backlog から出したまとめ（仕様待ちの Backlog）は、Backlog のままなら confirming を保つ。fromStatus が無い前の行は Ready_Eng 扱い
     const state = !inSpecRange(current)
       ? 'ended'
-      : row.state === 'confirming' && current?.status === STATUS_BACKLOG
+      : row.state === 'confirming' && current?.status === STATUS_BACKLOG && row.fromStatus !== STATUS_BACKLOG
         ? 'waiting'
         : null
     if (!state) continue

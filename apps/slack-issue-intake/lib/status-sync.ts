@@ -7,6 +7,7 @@ import {
   ERROR_THREAD_NOT_FOUND,
   ISSUE_SCAN_PER_PAGE,
   SOURCE_LABEL,
+  STATUS_BACKLOG,
   STATUS_CURSOR_OVERLAP_SECONDS,
   STATUS_MAX_ATTEMPTS,
   STATUS_READY,
@@ -140,8 +141,9 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
     // 同じコメントをもう一度読み、AI の変化として知らせる
     if (latest && !matches && row.status === to.status && row.state === to.state) return true
     // 印のコメントが先、ラベルが後。間に poll が挟まれたときは、記録せずに次の回へ回して Ready に変わった回に抑える
-    if (specReady && row.status === STATUS_READY_ENG && to.status === STATUS_READY_ENG && row.state === to.state)
-      return true
+    // 付け替え前のステータスは Ready_Eng か、仕様待ちの Backlog
+    const fromSpec = row.status === STATUS_READY_ENG || row.status === STATUS_BACKLOG
+    if (specReady && fromSpec && to.status === row.status && row.state === to.state) return true
     const next: IssueStatusRow = {
       repo: thread.repo,
       issueNumber: issue.number,
@@ -157,7 +159,7 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
       mentionPrefix(rt.config),
     )
     if (!text) return save(next)
-    if (specReady && row.status === STATUS_READY_ENG && to.status === STATUS_READY) return save(next)
+    if (specReady && fromSpec && to.status === STATUS_READY) return save(next)
     if (!valid()) return false
     const posted = await postThread(rt.slack, thread.channel, thread.ts, text, ctx.deadline)
     if (posted.ok) {

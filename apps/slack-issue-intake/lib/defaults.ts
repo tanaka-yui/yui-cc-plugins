@@ -453,8 +453,12 @@ export const SPEC_SECTION_END = '<!-- slack-issue-intake:spec-section-end -->'
 export const SLACK_TEXT_MAX = 4000
 // confirm の投稿の先頭に付けるメンション（<@ID> など）に見込む文字数
 export const SPEC_MENTION_RESERVE_CHARS = 40
-// collect が engReason にする、orca-team-dispatch-task が Ready_Eng にしたときのマーカーの event
-export const SPEC_ENG_REASON_EVENT = 'judged'
+// collect が judgeReason にする、orca-team-dispatch-task のコメントのマーカーの event。
+// Ready_Eng は判定（judged）、Backlog は仕様待ちで聞きたいこと（needs-spec）
+export const SPEC_REASON_EVENTS: Readonly<Record<(typeof SPEC_STATUSES)[number], string>> = {
+  [STATUS_BACKLOG]: 'needs-spec',
+  [STATUS_READY_ENG]: 'judged',
+}
 // spec talk の添付を置く、run の files の下のディレクトリ名の接頭辞（submission の id のディレクトリと分ける）
 export const SPEC_FILES_DIR_PREFIX = 'spec-'
 export const SPEC_TEXT = {

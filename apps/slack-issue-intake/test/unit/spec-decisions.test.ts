@@ -14,7 +14,7 @@ const spec = (patch: Partial<SpecWorkItem> = {}): SpecWorkItem => ({
   key: KEY,
   status: 'Ready_Eng',
   issue: { repo: 'o/r', number: 7, title: 'T', body: 'B' },
-  engReason: '受け入れ条件がありません',
+  judgeReason: '受け入れ条件がありません',
   thread: [],
   latestMention: { name: '起票者', text: 'OK' },
   confirmed: '前のまとめ',
@@ -52,6 +52,7 @@ const row = (patch: Partial<SpecTalkRow> = {}): SpecTalkRow => ({
   rounds: 1,
   summary: '前のまとめ',
   confirmTs: '2.0',
+  fromStatus: 'Ready_Eng',
   agreedTs: null,
   agreedName: null,
   step: null,
@@ -71,10 +72,10 @@ const ready = { key: KEY, action: 'ready' }
 
 test('SPK-D1 Backlog の item に confirm は使えない', () => {
   assert.ok(check(confirm).ok)
-  assert.ok(errors(check(confirm, spec({ status: 'Backlog', engReason: null }))).some((e) => e.includes('confirm')))
-  // engReason が無い・空白だけの Ready_Eng も同じ
-  for (const engReason of [null, '', '  \n'])
-    assert.ok(errors(check(confirm, spec({ engReason }))).some((e) => e.includes(`key=${KEY}`)))
+  assert.ok(errors(check(confirm, spec({ status: 'Backlog', judgeReason: null }))).some((e) => e.includes('confirm')))
+  // judgeReason が無い・空白だけの Ready_Eng も同じ
+  for (const judgeReason of [null, '', '  \n'])
+    assert.ok(errors(check(confirm, spec({ judgeReason }))).some((e) => e.includes(`key=${KEY}`)))
 })
 
 test('SPK-D2 confirming でない行に ready は使えない', () => {
@@ -83,9 +84,10 @@ test('SPK-D2 confirming でない行に ready は使えない', () => {
   assert.ok(!check(ready, spec(), row({ summary: null })).ok)
   assert.ok(!check(ready, spec(), row({ state: 'waiting' })).ok)
   assert.ok(!check(ready, spec(), null).ok)
+  // Ready_Eng から出したまとめは、今が Backlog なら使えない
   assert.ok(!check(ready, spec({ status: 'Backlog' })).ok)
-  for (const engReason of [null, ' '])
-    assert.ok(errors(check(ready, spec({ engReason }))).some((e) => e.includes('ready')))
+  for (const judgeReason of [null, ' '])
+    assert.ok(errors(check(ready, spec({ judgeReason }))).some((e) => e.includes('ready')))
 })
 
 test('SPK-D3 最新のメンションが合意できる人でなければ ready は使えない', () => {
@@ -163,4 +165,21 @@ test('SPK-D8 reply の sources・決定の欠け・重複・知らない key', (
   assert.ok(messages.some((e) => e.includes('o/r#8')))
   assert.ok(messages.some((e) => e.includes('key=o/r#9') && e.includes('決定がありません')))
   assert.ok(!validateSpecDecisions({ specs: 'x' }, work(null), () => null).ok)
+})
+
+test('SPK-D11 judgeReason のある Backlog の item は confirm でき、ready は confirm を出したときのステータスのままのときだけ', () => {
+  const backlog = spec({ status: 'Backlog' })
+  // 理由のある Backlog は confirm できる。理由が無い・空白だけなら断る
+  assert.ok(check(confirm, backlog).ok)
+  for (const judgeReason of [null, '', ' \n'])
+    assert.ok(errors(check(confirm, spec({ status: 'Backlog', judgeReason }))).some((e) => e.includes('confirm')))
+  // ready は confirm を出したときのステータス（fromStatus）と今が同じときだけ
+  assert.ok(check(ready, backlog, row({ fromStatus: 'Backlog' })).ok)
+  assert.ok(errors(check(ready, backlog, row({ fromStatus: 'Ready_Eng' }))).some((e) => e.includes('ready')))
+  assert.ok(errors(check(ready, spec(), row({ fromStatus: 'Backlog' }))).some((e) => e.includes('ready')))
+  // fromStatus が無い前の行は Ready_Eng として扱う
+  assert.ok(check(ready, spec(), row({ fromStatus: null })).ok)
+  assert.ok(!check(ready, backlog, row({ fromStatus: null })).ok)
+  // 理由が無い Backlog は fromStatus が合っていても ready できない
+  assert.ok(!check(ready, spec({ status: 'Backlog', judgeReason: null }), row({ fromStatus: 'Backlog' })).ok)
 })

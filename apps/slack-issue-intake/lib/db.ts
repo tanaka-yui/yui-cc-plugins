@@ -147,7 +147,7 @@ export const openDb = (file: string): Db => {
     CREATE TABLE IF NOT EXISTS spec_talks(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,channel TEXT NOT NULL,thread_ts TEXT NOT NULL,
       state TEXT NOT NULL,approver_id TEXT,latest_ts TEXT NOT NULL,latest_user TEXT NOT NULL,collected_ts TEXT,rounds INTEGER NOT NULL,
       summary TEXT,agreed_ts TEXT,agreed_name TEXT,step TEXT,step_at TEXT,attempts INTEGER NOT NULL,last_error TEXT,updated_at TEXT NOT NULL,
-      confirm_ts TEXT,PRIMARY KEY(repo,issue_number));
+      confirm_ts TEXT,from_status TEXT,PRIMARY KEY(repo,issue_number));
     CREATE INDEX IF NOT EXISTS spec_talks_state_updated ON spec_talks(state,updated_at);`)
   inTransaction(db, () => {
     if (
@@ -165,6 +165,14 @@ export const openDb = (file: string): Db => {
         .some((r) => r.name === 'confirm_ts')
     )
       db.exec('ALTER TABLE spec_talks ADD COLUMN confirm_ts TEXT')
+    // from_status は confirm を出したときの Issue のステータス。前の spec_talks には末尾に足す（null は Ready_Eng 扱い）
+    if (
+      !db
+        .prepare('PRAGMA table_info(spec_talks)')
+        .all()
+        .some((r) => r.name === 'from_status')
+    )
+      db.exec('ALTER TABLE spec_talks ADD COLUMN from_status TEXT')
   })
   db.prepare("INSERT OR IGNORE INTO meta VALUES ('schema_version','1')").run()
   return db
@@ -403,6 +411,8 @@ export type SpecTalkRow = {
   // 最後の confirm で出したまとめと、その投稿の ts。2 つは同時に null でなくなり、最後のボットの動きが confirm の間だけ持つ
   summary: string | null
   confirmTs: string | null
+  // confirm を適用したときの Issue のステータス（Ready_Eng か Backlog）。null は前の版の行で、Ready_Eng として扱う
+  fromStatus: string | null
   agreedTs: string | null
   agreedName: string | null
   step: ReadyStep | null
@@ -424,6 +434,7 @@ const specTalkRow = (r: Row): SpecTalkRow => ({
   rounds: Number(r.rounds),
   summary: nullable(r, 'summary'),
   confirmTs: nullable(r, 'confirm_ts'),
+  fromStatus: nullable(r, 'from_status'),
   agreedTs: nullable(r, 'agreed_ts'),
   agreedName: nullable(r, 'agreed_name'),
   step: nullable(r, 'step') as ReadyStep | null,
@@ -452,12 +463,12 @@ export const saveSpecTalk = (db: Db, token: string, row: SpecTalkRow, now: strin
     if (!leaseValid(db, token, now) || (getSpecTalk(db, row.repo, row.issueNumber)?.state ?? null) !== expect)
       return false
     db.prepare(
-      `INSERT INTO spec_talks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(repo,issue_number) DO UPDATE SET
+      `INSERT INTO spec_talks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(repo,issue_number) DO UPDATE SET
         channel=excluded.channel,thread_ts=excluded.thread_ts,state=excluded.state,approver_id=excluded.approver_id,
         latest_ts=excluded.latest_ts,latest_user=excluded.latest_user,collected_ts=excluded.collected_ts,rounds=excluded.rounds,
         summary=excluded.summary,agreed_ts=excluded.agreed_ts,agreed_name=excluded.agreed_name,step=excluded.step,
         step_at=excluded.step_at,attempts=excluded.attempts,last_error=excluded.last_error,updated_at=excluded.updated_at,
-        confirm_ts=excluded.confirm_ts`,
+        confirm_ts=excluded.confirm_ts,from_status=excluded.from_status`,
     ).run(
       row.repo,
       row.issueNumber,
@@ -478,6 +489,7 @@ export const saveSpecTalk = (db: Db, token: string, row: SpecTalkRow, now: strin
       row.lastError,
       row.updatedAt,
       row.confirmTs,
+      row.fromStatus,
     )
     return true
   })

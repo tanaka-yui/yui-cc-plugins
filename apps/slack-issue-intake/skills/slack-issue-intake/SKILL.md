@@ -236,18 +236,24 @@ value in chat. `--from-stdin` is available for a human-operated pipe, not for pu
   is open with status `Backlog` or `Ready_Eng`, the copied mention also starts or continues a spec talk (below), and
   the comment-URL reply is skipped because Claude's answer serves as the acknowledgment.
 - Spec talk: a mention copied from the thread of an open `Backlog` or `Ready_Eng` Issue wakes Claude, which answers in
-  the thread from the Issue, the thread, the judgment comment of orca-team-dispatch-task, and the documentation index.
-  For a `Ready_Eng` Issue that orca judged as missing information, Claude posts a summary of the specification and
+  the thread from the Issue, the thread, the comment of orca-team-dispatch-task that explains why the Issue is waiting,
+  and the documentation index. For a `Ready_Eng` Issue that orca judged as missing information, or a `Backlog` Issue
+  that orca put back because the specification was unclear (its comment ends with the `needs-spec` marker and lists
+  the points to confirm), Claude posts a summary of the specification and
   asks the reporter (or, when the reporter is unknown, the first person who mentioned the bot) to agree by mentioning
   the bot again. Only that person's agreement in the latest mention, checked by the CLI as well, lets the CLI add the
   confirmed summary unchanged to the Issue body under a fixed heading, write a comment whose last line is the
-  `slack-issue-intake:spec-ready` marker, add `Ready`, then remove `Ready_Eng`, and tell the thread; the status
+  `slack-issue-intake:spec-ready` marker, add `Ready`, then remove the status the summary was posted under
+  (`Ready_Eng` or `Backlog`), and tell the thread; the status
   notification for that change is not posted again. If a person moved the Issue to another status (or closed it)
   first, the label is left alone and a `slack-issue-intake:spec-ready-cancel` marker comment is written instead.
-  `Backlog` Issues, and `Ready_Eng` Issues without orca's judgment comment, only get answers. There is no limit on
+  `Backlog` Issues without orca's `needs-spec` comment, and `Ready_Eng` Issues without orca's judgment comment, only
+  get answers. A summary posted for a `Backlog` Issue stays pending while the Issue is still `Backlog`; if a person
+  moves the Issue to `Ready_Eng` before agreeing, the agreement is not used. There is no limit on
   how many times Claude answers in a talk. A status change outside those two, or closing the Issue, ends the talk
   without a post. orca-team-dispatch-task 3.28.0 or later reads the marker and treats the
-  generation as returned by intake, not by a person; upgrade both plugins together.
+  generation as returned by intake, not by a person; for the `Backlog` talk, 3.31.0 or later is required. Upgrade both
+  plugins together.
 - Existing-issue policy is per repository: `skip` ignores issues not created from Slack; `thread` creates a
   top-level management post and adds `slack-thread`. Old issues need a status label; newly created issues do not.
   `active` ignores the start time and adopts issues that have any status label other than `Backlog`, plus issues a
