@@ -133,7 +133,7 @@ Slack のスレッドでボットにメンションして答えてください�
 - 人が Ready 以外（Ready_Eng・Pending など）にした: phase を `stopped` にする。学びには書かない（判定の結果がまだ無い）。その後 Ready にされたら `stopped` からの通常の拾い直し。Ready_Eng を経て戻っても、phase は `stopped` なので `returnedFromEng` は立てない（人が Ready_Eng にした件は orca の判定ではない）。
 - 状態に記録が残る限り auto-ready は拾い直さないので、「何度も知らせる」ことは無い。
 
-**Slack のスレッドが無い Issue**（私の判断）。`--auto` が拾うのは `from-slack` か `slack-thread` の付いた Issue だけなので、ほぼすべてにスレッドがある。無い場合に備え、`needs-spec` のコメントに「この Issue のコメントで答えてから Ready に戻しても進められます」を足す（人が Ready にした場合の経路はすでにある）。judge-list に材料は足さない。
+**Slack のスレッドが無い Issue**（私の判断）。`--auto` が拾うのは `from-slack` か `slack-thread` の付いた Issue だけなので、ほぼすべてにスレッドがある。無い場合に備え、`needs-spec` のコメントに「Issue の本文に追記してから Ready に戻しても進められます」を足す（orca が読むのは本文だけなので、答えは本文に書いてもらう。人が Ready にした場合の経路はすでにある）。judge-list に材料は足さない。
 
 **戻ったとき。**`syncIssues` の拾い直しの phase に `spec` を足す（`['failed','stopped','eng','review','done']` の並び）。
 
