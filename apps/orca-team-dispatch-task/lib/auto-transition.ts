@@ -152,14 +152,15 @@ export const transition = (
   save()
   return resumeTransition(issue, save, true, onEnd)
 }
-// ステータスを変えずに needs-base のコメントだけ書く（Backlog のまま判定した auto-ready の Issue）。
+// ステータスを変えずに Backlog のコメント（needs-base / needs-spec）だけ書く（Backlog のまま判定した auto-ready の Issue）。
 // 判定の CLI は tick の外で動くので、tick の呼び出し予算は見ない。同じ世代のマーカーがあれば書き直さない
-export const notifyNeedsBase = (
+export const notifyBacklogComment = (
   issue: IssueState,
-  input: Pick<CommentInput, 'candidates' | 'fallback'>,
+  event: 'needs-base' | 'needs-spec',
+  input: Omit<CommentInput, 'event' | 'generation'>,
   save: () => void,
 ): boolean => {
-  const body = renderComment({ ...input, event: 'needs-base', generation: issue.generation }).body
+  const body = renderComment({ ...input, event, generation: issue.generation }).body
   const found = hasCommentMarker(issue, body.split('\n').at(-1) ?? '')
   if (
     found === null ||

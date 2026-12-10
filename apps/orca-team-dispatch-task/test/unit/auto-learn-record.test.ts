@@ -114,20 +114,11 @@ test('LN7 judge-apply は AI の向きと強制の理由を残し、失敗は環
       f.cleanup()
     }
   }
-  assert.deepEqual(decide('feature', 'auto', ['acme/app']), {
-    aiRoute: 'auto',
-    forced: '新機能',
-    ruleIds: [],
-    recorded: false,
-  })
+  // 新機能のラベルは eng に固定しなくなったので、強制の理由は残さない（古い履歴の forced '新機能' は読むだけ）
+  assert.deepEqual(decide('feature', 'auto', ['acme/app']), judged('auto'))
   assert.deepEqual(decide('bug', 'auto', ['acme/app']), judged('auto'))
-  // AI の判定に関係なく CLI が eng に回す Issue は、AI が eng と言っても強制の理由を残す
-  assert.deepEqual(decide('feature', 'eng', ['acme/app']), {
-    aiRoute: 'eng',
-    forced: '新機能',
-    ruleIds: [],
-    recorded: false,
-  })
+  // AI が eng と言った Issue は、新機能のラベルがあっても強制の理由を残さない
+  assert.deepEqual(decide('feature', 'eng', ['acme/app']), judged('eng'))
   assert.deepEqual(decide('bug', 'eng', ['acme/app']), judged('eng'))
 
   // worker の起動の失敗は環境が原因
