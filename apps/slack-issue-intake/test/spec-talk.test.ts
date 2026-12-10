@@ -1339,3 +1339,25 @@ test('SPK-A22 Backlog の付け替えが途中で止まって Ready と Backlog 
   assert.ok(edits[0]?.argv.includes('--remove-label'))
   assert.equal(f.talk()?.state, 'ready')
 })
+
+test('SPK-A23 Backlog の会話で Ready も外せなかったときの lastError は、残りうるラベルを Ready と Backlog と書く', async (t) => {
+  const f = await backlogFixture(t)
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('OK') }])
+  f.setTalk({
+    state: 'readying',
+    step: 'label',
+    stepAt: NOW,
+    summary: SUMMARY,
+    confirmTs: later(5),
+    agreedTs: later(10),
+    agreedName: 'name',
+    fromStatus: 'Backlog',
+    attempts: STATUS_MAX_ATTEMPTS - 1,
+  })
+  f.relabel(['Backlog', 'Ready'])
+  await f.poll({ FAKE_GH_EDIT: 'fail' })
+  assert.deepEqual(f.issueNow().labels, ['from-slack', 'Backlog', 'Ready'])
+  assert.equal(f.talk()?.state, 'ended')
+  assert.match(f.talk()?.lastError ?? '', /Ready と Backlog が両方残っているかもしれません/)
+  assert.doesNotMatch(f.talk()?.lastError ?? '', /Ready_Eng/)
+})

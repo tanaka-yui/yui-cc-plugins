@@ -387,7 +387,7 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
               return failed(
                 ctx,
                 current,
-                `${e}（Ready を外せなかったので、Ready と Ready_Eng が両方残っているかもしれません。Ready の印は打ち消していません）`,
+                `${e}（Ready を外せなかったので、Ready と ${fromOf(current)} が両方残っているかもしれません。Ready の印は打ち消していません）`,
               )
           }
           const cancelled = await cancel(current, fresh.agreedTs)
