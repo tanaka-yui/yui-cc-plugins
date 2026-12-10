@@ -1277,6 +1277,9 @@ const finish = (tick: Tick, issue: IssueState): void => {
     reasons.push('確認できないリポジトリです。')
   if (multi ? targets.some((t) => tick.config.repos[t.repo]?.infra) : options.infra)
     reasons.push('インフラの変更は確認が必要です。')
+  // infra は確認コマンドの指示も変えるので、merge の関門だけを足す設定は別にある
+  if (multi ? targets.some((t) => tick.config.repos[t.repo]?.humanMerge) : options.humanMerge)
+    reasons.push('このリポジトリの PR は人が merge します。')
   if (multi ? statuses.some((s) => s?.state === 'CLOSED') : status.state === 'CLOSED')
     reasons.push('PR が閉じられています。')
   // 記録が無い Issue の向き先は run が実際に使ったものに揃える（戻しの PR と同じ解決）。読めなければ理由を足さない。

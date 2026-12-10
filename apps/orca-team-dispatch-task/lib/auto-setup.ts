@@ -359,6 +359,7 @@ export const runSetup = (
     checkout,
     verify: previous?.verify ?? [],
     infra: previous?.infra ?? false,
+    humanMerge: previous?.humanMerge ?? false,
     verified: previous?.verified ?? false,
     ci: previous?.ci ?? repoDefaults(checkout).ci,
     ...pickBases(repo, previous),
@@ -679,6 +680,10 @@ export const runSetup = (
       r.verify = commands
       const defaults = repoDefaults(r.checkout)
       r.infra = yes(`${repo} はインフラですか`, previous?.infra ?? defaults.infra)
+      // infra が関門を含むので、infra でないときだけ尋ねる（merge だけを人に回したいリポジトリ用）
+      r.humanMerge = r.infra
+        ? false
+        : yes(`${repo} の PR は人が merge しますか（backend など）`, previous?.humanMerge ?? false)
       r.ci = yes(`${repo} に CI がありますか`, previous?.ci ?? defaults.ci)
       const problem = checkoutProblem(repo, r.checkout)
       r.verified = problem === null

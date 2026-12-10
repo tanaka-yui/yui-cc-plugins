@@ -73,6 +73,8 @@ const prepare = () => {
     `echo ran >> '${join(f.dir, 'verify.log')}'`,
     '',
     '',
+    // infra が no のときだけ尋ねる、人が merge するか（既定は n）
+    '',
     '',
     '',
     '',
@@ -249,7 +251,7 @@ test('SU27b same-name automation requires consent', () => {
       f.orca,
     )
     const answers = f.freshAnswers()
-    answers[22] = 'n'
+    answers[23] = 'n'
     const result = f.invoke(answers)
     assert.equal(result.status, 1, result.stdout + result.stderr)
     assert.ok(!/automations (create|edit)/.test(f.calls(f.orca)))
@@ -1174,6 +1176,39 @@ test('SU46 asks autoMerge only for a source that answered yes to auto-ready, def
     assert.ok(!off.asked.some((q) => q.includes('autoMerge')))
     assert.equal(f.config().sources[0]?.autoReady, false)
     assert.equal(f.config().sources[0]?.autoMerge, false)
+  } finally {
+    f.cleanup()
+  }
+})
+test('SU55 humanMerge is asked after infra only when infra is no and is kept on rerun', () => {
+  const f = prepare()
+  try {
+    const question = '人が merge しますか'
+    const plain = f.rerun({ 書きますか: 'y' })
+    assert.equal(plain.code, 0, plain.output)
+    const infraAt = plain.asked.findIndex((q) => q.includes('acme/app はインフラですか'))
+    assert.ok(
+      infraAt >= 0 && plain.asked[infraAt + 1]?.includes(`acme/app の PR は${question}（backend など）`),
+      plain.asked.join('\n'),
+    )
+    assert.equal(f.config().repos['acme/app']?.humanMerge, false)
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(f.configFile, 'utf8')).repos['acme/app'], 'humanMerge'), false)
+    // yes を答えると設定に残り、再実行では今の値が既定になる
+    const on = f.rerun({ [question]: 'y', 書きますか: 'y' })
+    assert.equal(on.code, 0, on.output)
+    assert.equal(f.config().repos['acme/app']?.humanMerge, true)
+    assert.equal(f.rerun({ 書きますか: 'y' }).code, 0)
+    assert.equal(f.config().repos['acme/app']?.humanMerge, true)
+    // infra が yes なら尋ねず false のまま（infra が関門を含む）
+    const infra = f.rerun({ はインフラですか: 'y', 書きますか: 'y' })
+    assert.equal(infra.code, 0, infra.output)
+    assert.ok(!infra.asked.some((q) => q.includes(question)))
+    assert.equal(f.config().repos['acme/app']?.infra, true)
+    assert.equal(f.config().repos['acme/app']?.humanMerge, false)
+    // n にすると設定から消える
+    const off = f.rerun({ はインフラですか: 'n', [question]: 'n', 書きますか: 'y' })
+    assert.equal(off.code, 0, off.output)
+    assert.equal(f.config().repos['acme/app']?.humanMerge, false)
   } finally {
     f.cleanup()
   }

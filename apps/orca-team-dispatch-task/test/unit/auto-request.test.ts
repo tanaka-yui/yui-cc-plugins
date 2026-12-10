@@ -66,6 +66,23 @@ test('RQ5-6b worker request includes verification and obligations even in plan-o
     f.cleanup()
   }
 })
+test('RQ16 humanMerge alone does not add the infrastructure instruction', () => {
+  const f = fixture()
+  try {
+    f.respond('issue_list', [{ number: 42, title: '題', labels: [], updatedAt: '2026-01-01' }])
+    const s = readState('main')
+    syncIssues(s, f.config().sources)
+    const issue = s.issues['acme/app#42']
+    const repo = f.config().repos['acme/app']
+    assert.ok(issue && repo)
+    const build = (options: typeof repo) =>
+      buildRequest(issue, 'reporter text', [{ name: 'acme/app', options }], { review_mode: 'on', phase_b: 'on' }, null)
+    assert.ok(!build({ ...repo, humanMerge: true, infra: false }).includes('This is infrastructure'))
+    assert.ok(build({ ...repo, humanMerge: false, infra: true }).includes('This is infrastructure'))
+  } finally {
+    f.cleanup()
+  }
+})
 test('RQ7 result schema fails closed for missing fields and wrong nested types', () => {
   const f = fixture()
   try {

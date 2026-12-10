@@ -294,7 +294,7 @@ setup を一度最後まで終えたあとは、同じく人が操作するタ�
 }
 ```
 
-レーンはworktreeの数で数える。off/off、on/off、off/on、on/onはそれぞれ1件で1、2、2、4worktreeを予約し、後から起動する役も含む。対象が 2 つの Issue はその倍を予約する。持ち主のいないworktreeも使用数に入る。`verified: false` とインフラのリポジトリも実行するが、PRは人の確認が必要。`ci: false` はCIの無いリポジトリだけに設定する。
+レーンはworktreeの数で数える。off/off、on/off、off/on、on/onはそれぞれ1件で1、2、2、4worktreeを予約し、後から起動する役も含む。対象が 2 つの Issue はその倍を予約する。持ち主のいないworktreeも使用数に入る。`verified: false` とインフラのリポジトリも実行するが、PRは人の確認が必要。`humanMerge: true`（既定は false。backend など）のリポジトリも PR は人の確認が必要だが、確認コマンドを fmt / validate に絞るインフラ向けの指示は付かない。`ci: false` はCIの無いリポジトリだけに設定する。
 
 
 拾う元には任意で `project` に GitHub Project を 1 つ登録できる（`owner` は個人か organization の login、`number` は Project の番号）。登録すると、tick は Project の Status と Issue のステータスラベルを両方向で揃える。揃えるのは tick の初めのほう、キューを補充したあと、`judge-apply` の終わりの 3 か所。前回の同期から片方だけが変わっていればもう片方をそれに合わせ、両方が変わっていれば新しいほうに合わせる（同じ秒ならラベル）。同期で書いた Issue は、同じ tick の中ではもう揃えず、次の tick で揃え直す。対象はその拾う元のリポジトリの Issue のうち、すでに Project に入っているものだけで、管理している Issue に加え、slack-issue-intake の `existing` の設定が `active` のリポジトリでは `from-slack` も `slack-thread` も無い Issue も揃える（手で作って Project で Ready にした Issue には Ready ラベルが付き、intake がそれを取り込み、その後の tick で拾う）。archive された項目は見ず、Issue を Project に足すこともしない。Status がステータス 9 つのどれでもない（`Todo` や空）ときは、前回の同期からステータスラベルが変わったときだけ Status をそのラベルにし、ラベルが変わっていなければ何もしない。ステータスラベルを全部外しても Status は消さない。ラベルの遷移が途中の Issue は、終わるまで飛ばす。Project には単一選択の `Status` 欄が要り、ステータス 9 つの選択肢は自分で足す。選択肢が無いときはその Issue を飛ばし、tick の出力に 1 行書く。`orca-auto.ts status` も、選択肢が足されるまで Project ごとに足りない選択肢を出す（`make auto-setup` をやり直すと足すか聞かれる。Project の画面で同じ名前の選択肢を足してもよい）。gh に `project` の権限が要る（`gh auth refresh -s project`）。権限が無い、または Project を読めないときは、tick は 1 行書いて続ける。

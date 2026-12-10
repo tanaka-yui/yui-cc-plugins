@@ -649,6 +649,50 @@ test('AU116 any target requiring verification or infrastructure review prevents 
   }
 })
 
+test('AU207 a humanMerge repository sends the PR to In review without the infrastructure instruction', () => {
+  const f = runtimeFixture()
+  try {
+    const i = f.track('finishing')
+    f.result(i)
+    f.put(f.configFile, {
+      ...f.raw,
+      repos: { ...f.raw.repos, 'acme/app': { ...f.raw.repos['acme/app'], humanMerge: true, infra: false } },
+    })
+    f.respond('pr_view', { ...pr, state: 'OPEN', mergedAt: null, statusCheckRollup: [check()] })
+    f.cli('tick')
+    assert.equal(readState('main').issues[i.key]?.phase, 'review')
+    assert.ok(!f.calls().includes('pr merge'))
+    const body = commentsOf(f)
+    assert.ok(body.includes('このリポジトリの PR は人が merge します。'))
+    assert.ok(!body.includes('インフラの変更は確認が必要です。'))
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('AU207b with two targets, humanMerge on either repository sends the PRs to In review', () => {
+  for (const repo of ['acme/app', 'other/api']) {
+    const { f, issue } = multiFinish()
+    try {
+      f.put(f.configFile, {
+        ...f.raw,
+        lanes: 2,
+        repos: {
+          ...f.raw.repos,
+          'other/api': { ...f.raw.repos['other/api'], verified: true, humanMerge: repo === 'other/api' },
+          'acme/app': { ...f.raw.repos['acme/app'], humanMerge: repo === 'acme/app' },
+        },
+      })
+      f.cli('tick')
+      assert.equal(readState('main').issues[issue.key]?.phase, 'review')
+      assert.ok(commentsOf(f).includes('このリポジトリの PR は人が merge します。'))
+      assert.ok(!f.calls().includes('pr merge'))
+    } finally {
+      f.cleanup()
+    }
+  }
+})
+
 const decodedCommentsOf = (f: ReturnType<typeof runtimeFixture>): string =>
   commentsOf(f)
     .trim()
