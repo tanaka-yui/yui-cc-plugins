@@ -828,6 +828,31 @@ for word in '`learn.issueRepo`' '拾う元は変えない' '`--auto` は 1 台�
 done
 [[ -z "$bad" ]] && ok 'SK49 全体に効く学び' || fail "SK49:$bad"
 
+# SK50: 判定の基準（2026-12-10、3.31.0）。新機能をエンジニアに回す文と「迷ったら eng」を消し、eng の基準・spec と questions・
+#       specReturned を判定役の指示（英語の正本と日本語訳）に書く。両文書は仕様待ちの流れと humanMerge の問いを書く。
+bad=""
+for old in 'New features normally go to engineering' 'when in doubt, choose `eng`' 'new features go to engineering'; do
+  grep -Fq -- "$old" "$judge_en" && bad="$bad [judge stale:$old]"
+done
+for old in '新機能は原則エンジニアに回す' '明らかなときだけ `auto` を選び、迷ったら `eng` を選ぶ' '新機能はエンジニアに回す'; do
+  grep -Fq -- "$old" "$judge_ja" && bad="$bad [judge-ja stale:$old]"
+done
+for word in 'Being a new feature is not a reason to choose `eng`' 'database table or schema' 'breaks the compatibility of an existing API' 'payments, authentication, authorization, or personal information' 'confined to the frontend' 'Do not choose `spec` for a simple fix' '`questions`' 'one to five' '`specReturned`' '`auto`, `eng`, or `spec`' 'the engineering criteria above'; do
+  grep -Fq -- "$word" "$judge_en" || bad="$bad [judge:$word]"
+done
+for word in '新機能であることは `eng` を選ぶ理由にしない' 'テーブルやスキーマの変更' '既存 API の互換を壊す' '決済・認証・権限・個人情報' 'フロントエンド' '簡単な修正は `spec` にしない' '`questions`' '1〜5 個' '`specReturned`' '`auto`、`eng`、`spec` のどれか' '上の `eng` の基準'; do
+  grep -Fq -- "$word" "$judge_ja" || bad="$bad [judge-ja:$word]"
+done
+for word in 'orca-auto:backlog:<generation>:needs-spec' '`specReturned`' 'phase `spec`' 'being a new feature alone never sends an Issue to Ready_Eng' '`humanMerge` only when it is true' 'never delivered anything to the parent'; do
+  grep -Fq -- "$word" "$S" || bad="$bad [skill:$word]"
+done
+for word in 'orca-auto:backlog:<世代>:needs-spec' '`specReturned`' 'phase `spec`' '新機能であることだけでは Ready_Eng に回さない' 'true のときだけ `humanMerge` を書く' '親に何も届けなかった役'; do
+  grep -Fq -- "$word" "$G" || bad="$bad [guide:$word]"
+done
+grep -Fq 'so a new feature is not forced to engineering' "$S" && bad="$bad [skill stale:feature]"
+grep -Fq '新機能でもエンジニア行きに固定しない' "$G" && bad="$bad [guide stale:feature]"
+[[ -z "$bad" ]] && ok 'SK50 判定の基準と仕様待ち' || fail "SK50:$bad"
+
 APP_FILTER="${P#"$ROOT"/}"
 (cd "$ROOT" && node "$ROOT/scripts/check-doc-lang.mjs" "$APP_FILTER") >/dev/null 2>&1 \
   && ok "SK10 doc-lang" || fail "SK10 doc-lang"
