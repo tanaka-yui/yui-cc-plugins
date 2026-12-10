@@ -143,6 +143,8 @@ test('LN7 judge-apply は AI の向きと強制の理由を残し、失敗は環
       const issue = f.track('running')
       learnOn(issue.key, judged())
       f.result(issue, { envFailure })
+      // 失敗を報告した役は worker_done を送っている（何も届けていない役は環境の失敗になる）
+      writeFileSync(join(issue.statusDir, 'received.json'), JSON.stringify(['worker_done|task_d|ctx_design|failed']))
       f.childRc('orca-wait', 5)
       f.cli('tick')
       assert.equal(readState('main').issues[issue.key]?.phase, 'failed')

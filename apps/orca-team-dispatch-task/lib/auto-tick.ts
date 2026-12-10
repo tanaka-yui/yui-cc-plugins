@@ -903,6 +903,37 @@ const clean = (tick: Tick, issue: IssueState): void => {
     tick.save()
   }
 }
+// 役が review/ に書き出すファイル名（レビュー役は findings、依頼する役は request）
+const REVIEW_OUTPUT: Record<string, RegExp> = {
+  design: /^plan-round-\d+-request\.md$/,
+  design_review: /^plan-round-\d+-findings\.md$/,
+  exec: /^code-round-\d+-request\.md$/,
+  exec_review: /^code-round-\d+-findings\.md$/,
+}
+// dispatch を記録した役のうち、親に何も届けていない役の名前。次の 4 つがすべて成り立つ役:
+// received.json にその dispatch の worker_done が無い / heartbeat.json が無い / relayed.json が無い / review/ に役のファイルが無い。
+// 起動しなかった役（piamy #1046-1048 の design_review）は status.json が starting のまま残るだけで、これで見分ける
+export const silentRoles = (statusDir: string): string[] => {
+  const roles = asObject(get(readJson(join(statusDir, 'workers.json')), 'roles')) ?? {}
+  const received = (asArray(readJson(join(statusDir, 'received.json'))) ?? []).flatMap((e) =>
+    typeof e === 'string' ? [e.split('|')] : [],
+  )
+  let reviewFiles: string[] = []
+  try {
+    reviewFiles = readdirSync(join(statusDir, 'review'))
+  } catch {
+    // review/ が無ければ書き出しも無い
+  }
+  return Object.keys(roles).filter((role) => {
+    const dispatch = asString(get(roles[role], 'dispatch'))
+    if (!dispatch) return false
+    if (received.some((parts) => parts[0] === 'worker_done' && parts[2] === dispatch)) return false
+    if (existsSync(join(statusDir, 'roles', role, 'heartbeat.json'))) return false
+    if (existsSync(join(statusDir, 'roles', role, 'relayed.json'))) return false
+    const output = REVIEW_OUTPUT[role]
+    return !(output && reviewFiles.some((name) => output.test(name)))
+  })
+}
 const finishFailure = (tick: Tick, issue: IssueState): void => {
   if (!canAutoCall('失敗の仕上げ')) return
   if (!issue.failReason || issue.pendingLabel || issue.startAttempt || !owns(tick, issue)) return
@@ -925,6 +956,12 @@ const finishFailure = (tick: Tick, issue: IssueState): void => {
   const reason = issue.failReason + (result?.envFailure ? ` 環境が原因: ${result.envFailure}` : '')
   // 遷移の保存で一緒に残し、続きの tick で遷移が終わったときに読む
   if (result?.envFailure) issue.failEnv = true
+  // 一度も報告しなかった役がいれば、相方が起きていても往復は進まないので環境の失敗とみなす（失敗と見積もりの停止の両方）
+  const silent = silentRoles(issue.statusDir)
+  if (silent.length) {
+    issue.failEnv = true
+    console.log(`${issue.key}: 親に何も届けなかった役があるので環境の失敗として記録します: ${silent.join(', ')}`)
+  }
   const view = viewIssue(issue.repo, issue.number)
   if (!view) return
   const from = view.labels.includes(STATUS.inProgress) ? STATUS.inProgress : STATUS.ready
