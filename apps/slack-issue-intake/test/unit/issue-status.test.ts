@@ -33,7 +33,7 @@ test('IS1 currentStatus は大文字小文字を無視し、2つあれば優先�
   assert.equal(currentStatus(['bug']), null)
 })
 test('IS2 parseMarker は最終行だけを読み、形が違えば null', () => {
-  assert.equal(EXAMPLES.length, 13)
+  assert.equal(EXAMPLES.length, 14)
   for (const e of EXAMPLES) assert.equal(parseMarker(e.body)?.event, e.event, e.event)
   assert.deepEqual(parseMarker(EXAMPLES[6]?.body ?? ''), { slug: 'failed', generation: 2, event: 'failed' })
   assert.equal(parseMarker('<!-- orca-auto:done:1:ai-merged -->\nあとがき'), null)

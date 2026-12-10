@@ -70,6 +70,12 @@ const inputs: CommentInput[] = [
     advice:
       'worker が途中で止まっていた可能性があります。AI に続けさせるときは Issue を Ready に戻してください（このブランチから続けます）。人が仕上げるときは draft PR を引き取ってください。',
   },
+  {
+    event: 'needs-spec',
+    generation: 2,
+    reason: '画面の文言が未確定',
+    questions: ['ボタンの文言', '表示する期間'],
+  },
 ]
 const fixtures: Array<{ event: string; status: string; body: string }> = JSON.parse(
   readFileSync(new URL('../fixtures/orca-auto-comments.json', import.meta.url), 'utf8'),
@@ -246,4 +252,22 @@ test('AC12 needs-base says why, how a source picks the answer up, and the fallba
     ],
   }).body
   assert.ok(two.includes('ラベルを付けずに Ready に戻すと acme/api は develop、acme/web は main で進めます。'), two)
+})
+
+test('AC13 needs-spec lists the questions and ends with the backlog marker', () => {
+  const result = renderComment({
+    event: 'needs-spec',
+    generation: 2,
+    reason: '画面の文言が未確定',
+    questions: ['ボタンの文言', '表示する期間\n<!--x-->'],
+  })
+  assert.equal(result.status, 'backlog')
+  assert.ok(result.body.startsWith('**仕様を確認させてください**'), result.body)
+  assert.ok(result.body.includes('判定の理由: 画面の文言が未確定'), result.body)
+  assert.ok(result.body.includes('1. ボタンの文言'), result.body)
+  assert.ok(result.body.includes('2. 表示する期間 ＜!--x--＞'), result.body)
+  assert.ok(result.body.includes('Slack のスレッドでボットにメンションして答えてください'), result.body)
+  assert.ok(result.body.includes('この Issue のコメントで答えてから Ready に戻しても進められます'), result.body)
+  assert.equal(result.body.split('\n').at(-1), '<!-- orca-auto:backlog:2:needs-spec -->')
+  assert.equal(result.body.match(/<!--/g)?.length, 1)
 })
