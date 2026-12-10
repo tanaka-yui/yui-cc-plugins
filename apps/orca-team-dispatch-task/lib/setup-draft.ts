@@ -187,7 +187,7 @@ export const inUseConflicts = (state: AutoState, next: JsonObject): string[] => 
   const hosts = asArray(next.hosts) ?? [{ id: 'local', repos }]
   const conflicts: string[] = []
   for (const [key, issue] of Object.entries(state.issues)) {
-    if (['done', 'failed', 'stopped', 'eng'].includes(issue.phase)) continue
+    if (['done', 'failed', 'stopped', 'eng', 'spec'].includes(issue.phase)) continue
     const host = issue.host ? hosts.find((h) => get(h, 'id') === issue.host) : null
     if (issue.host && !host) conflicts.push(`${key} がマシン ${issue.host} を使っています`)
     for (const repo of issue.targets) {

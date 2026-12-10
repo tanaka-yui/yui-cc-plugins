@@ -142,6 +142,24 @@ test('IR12 判定より新しい世代の orca の印が後にある spec-ready 
   )
 })
 
+const needsSpec = (generation: number): IssueComment => ({
+  body: renderComment({ event: 'needs-spec', generation, reason: 'r', questions: ['q'] }).body,
+  login: 'orca-user',
+  association: 'OWNER',
+})
+
+test('IR13 a spec-ready marker after a needs-spec marker counts as returned by intake', () => {
+  assert.equal(intakeReturnedFrom([needsSpec(1), ready()], [INTAKE]), true)
+  // 新しい世代の印で使い終えた
+  assert.equal(intakeReturnedFrom([needsSpec(1), ready(), judged(2)], [INTAKE]), false)
+  // 最新の判定の印は needs-spec
+  assert.equal(intakeReturnedFrom([judged(1), needsSpec(2), ready()], [INTAKE]), true)
+  // needs-spec より前の合意は数えない
+  assert.equal(intakeReturnedFrom([judged(1), ready(), needsSpec(2)], [INTAKE]), false)
+  // 信じられない書き手の needs-spec は数えない
+  assert.equal(intakeReturnedFrom([{ ...needsSpec(1), login: 'x', association: 'NONE' }, ready()], [INTAKE]), false)
+})
+
 const empty = (): AutoState => ({ version: 1, judgingSince: null, issues: {}, projectSync: {} })
 const readyRow = (number: number) => ({
   number,

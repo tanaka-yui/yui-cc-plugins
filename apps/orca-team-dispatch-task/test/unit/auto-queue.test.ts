@@ -7,6 +7,8 @@ import { test } from 'node:test'
 
 import type { AutoState, IssueState } from '../../lib/auto-state.ts'
 
+type Source = { repo: string; pick: string; autoReady?: boolean }
+
 const empty = (): AutoState => ({ version: 1, judgingSince: null, issues: {}, projectSync: {} })
 test('QU1-4 priority, age and stable key order', () => {
   const items = [
@@ -352,6 +354,108 @@ test('AU196 a merged issue returned from Testing to Ready starts a new generatio
     assert.deepEqual(issue.prevBases, {})
     // 動作確認で見つかったことは、merge した PR と Issue のコメントから続きの材料として読む
     assert.deepEqual(issue.prevPrs, [merged])
+  } finally {
+    f.cleanup()
+  }
+})
+
+const specRow = { number: 7, title: '題', labels: [{ name: 'Ready' }], updatedAt: '2026-01-01' }
+// 仕様待ちの Issue（generation 1）を状態に作る
+const specIssue = (f: ReturnType<typeof fixture>): { s: AutoState; issue: IssueState; source: Source } => {
+  const s = empty()
+  const source = f.config().sources[0]
+  assert.ok(source)
+  f.respond('issue_list', [specRow])
+  syncIssues(s, [source])
+  const issue = s.issues['acme/app#7']
+  assert.ok(issue)
+  Object.assign(issue, { phase: 'spec', endedAt: '2026-01-01T00:00:00Z' })
+  return { s, issue, source }
+}
+
+test('AU200 a spec issue moved to Ready by a person starts a new generation with specReturned', () => {
+  const f = fixture()
+  try {
+    const { s, issue, source } = specIssue(f)
+    const ended: string[] = []
+    syncIssues(
+      s,
+      [source],
+      new Set(),
+      undefined,
+      (_i, result) => ended.push(result),
+      () => false,
+    )
+    assert.equal(issue.generation, 2)
+    assert.equal(issue.phase, 'judging')
+    assert.equal(issue.specReturned, true)
+    assert.equal(issue.returnedFromEng, false)
+    assert.equal(issue.intakeReturned, false)
+    assert.deepEqual(ended, [])
+    // 次の世代では specReturned を持ち越さない
+    Object.assign(issue, { phase: 'stopped', endedAt: '2026-01-01T00:00:00Z' })
+    syncIssues(s, [source])
+    assert.equal(issue.generation, 3)
+    assert.equal(issue.specReturned, false)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('AU202 a spec issue with a spec-ready marker is returned by intake', () => {
+  const f = fixture()
+  try {
+    const { s, issue, source } = specIssue(f)
+    const ended: string[] = []
+    syncIssues(
+      s,
+      [source],
+      new Set(),
+      undefined,
+      (_i, result) => ended.push(result),
+      () => true,
+    )
+    assert.equal(issue.generation, 2)
+    assert.equal(issue.specReturned, true)
+    assert.equal(issue.returnedFromEng, true)
+    assert.equal(issue.intakeReturned, true)
+    assert.deepEqual(ended, [])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('AU201 a spec issue left in Backlog is neither re-judged nor dropped', () => {
+  const f = fixture()
+  try {
+    const { s, issue, source } = specIssue(f)
+    const ended: string[] = []
+    const onEnd = (_i: IssueState, result: string) => ended.push(result)
+    // 確認の時刻より前は見ない
+    issue.checkedAt = new Date().toISOString()
+    f.respond('issue_list', [])
+    syncIssues(s, [source], new Set(), undefined, onEnd)
+    assert.equal(issue.phase, 'spec')
+    // 時刻を過ぎても Backlog の開いた Issue は spec のまま
+    issue.checkedAt = '2026-01-01T00:00:00Z'
+    f.respond('issue_view', { state: 'OPEN', title: '題', labels: [{ name: 'Backlog' }] })
+    syncIssues(s, [source], new Set(), undefined, onEnd)
+    assert.equal(issue.phase, 'spec')
+    assert.equal(issue.generation, 1)
+    assert.ok(s.issues[issue.key])
+    // 人が Pending にしたら stopped（学びは書かない）
+    issue.checkedAt = '2026-01-01T00:00:00Z'
+    f.respond('issue_view', { state: 'OPEN', title: '題', labels: [{ name: 'Pending' }] })
+    syncIssues(s, [source], new Set(), undefined, onEnd)
+    assert.equal(issue.phase, 'stopped')
+    assert.ok(issue.updatedAt)
+    // 閉じた spec は状態から消え、学びは書かない
+    issue.phase = 'spec'
+    issue.checkedAt = '2026-01-01T00:00:00Z'
+    f.respond('issue_view', { state: 'CLOSED', title: '題', labels: [] })
+    syncIssues(s, [source], new Set(), undefined, onEnd)
+    assert.equal(s.issues[issue.key], undefined)
+    assert.deepEqual(ended, [])
   } finally {
     f.cleanup()
   }

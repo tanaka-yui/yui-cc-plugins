@@ -220,6 +220,34 @@ test('SS4 legacy review points default empty and invalid values fail closed', ()
     rmSync(file, { force: true })
   }
 })
+test('SS4b specReturned defaults to false for legacy states and a non-boolean fails closed', () => {
+  const file = join(sd, 'state.json')
+  const put = (extra: object) =>
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        judgingSince: null,
+        issues: {
+          'acme/app#1': { key: 'acme/app#1', phase: 'spec', generation: 1, targets: [], prs: [], ...extra },
+        },
+      }),
+    )
+  try {
+    put({})
+    assert.equal(readState('main').issues['acme/app#1']?.specReturned, false)
+    assert.equal(readState('main').issues['acme/app#1']?.phase, 'spec')
+    put({ specReturned: true })
+    assert.equal(readState('main').issues['acme/app#1']?.specReturned, true)
+    for (const specReturned of ['true', 1, null]) {
+      put({ specReturned })
+      assert.throws(() => readState('main'), /acme\/app#1/)
+    }
+  } finally {
+    rmSync(file, { force: true })
+  }
+})
+
 test('SS6 remote disk measurements are optional and invalid values fail closed', () => {
   const base = { version: 1, judgingSince: null, issues: {} }
   const put = (value: object) => writeFileSync(join(sd, 'state.json'), JSON.stringify({ ...base, ...value }))

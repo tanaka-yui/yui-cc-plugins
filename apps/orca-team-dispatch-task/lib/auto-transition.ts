@@ -117,7 +117,7 @@ export const resumeTransition = (issue: IssueState, save: () => void, fresh = fa
   )
     return false
   issue.phase = pending.then
-  if (['eng', 'review', 'done', 'failed', 'stopped'].includes(issue.phase)) issue.endedAt = autoNow()
+  if (['eng', 'spec', 'review', 'done', 'failed', 'stopped'].includes(issue.phase)) issue.endedAt = autoNow()
   if (issue.phase === 'failed') issue.failReason = null
   issue.pendingLabel = null
   issue.updatedAt = autoNow()
