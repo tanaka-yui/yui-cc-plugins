@@ -312,6 +312,15 @@ const main = (argv: string[]): number => {
       const targets = asArray(decision?.targets)
       const related = config.sources.find((s) => s.repo === issue?.repo)?.related ?? []
       const questions = questionsOf(decision?.questions)
+      // spec の行を捨てるときに添える理由（ほかの行は今までどおり理由なし）
+      const specReason =
+        decision?.route !== 'spec'
+          ? ''
+          : issue?.returnedFromEng || issue?.specReturned
+            ? '（エンジニア行きから戻された Issue と仕様待ちから戻された Issue は、仕様待ちにできません）'
+            : questions === null
+              ? '（questions は 1〜5 件の、空でない 1 行の文字列にしてください）'
+              : ''
       if (
         !decision ||
         !issue ||
@@ -331,7 +340,7 @@ const main = (argv: string[]): number => {
             decision.limitMinutes < 1 ||
             decision.limitMinutes > config.limits.maxMinutes)
       ) {
-        console.error(`判定を破棄しました: ${key ?? 'key がありません'}`)
+        console.error(`判定を破棄しました: ${key ?? 'key がありません'}${specReason}`)
         rejected = true
         continue
       }

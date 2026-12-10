@@ -402,12 +402,18 @@ const judged = (key: string): void => {
   writeState('main', s)
 }
 
+// design が plan の round 1 の依頼を出した（piamy の archive #1046-1048 と同じ。design_review には依頼が届いている）
+const asked = (dir: string): void => {
+  mkdirSync(join(dir, 'review'), { recursive: true })
+  writeFileSync(join(dir, 'review', 'plan-round-1-request.md'), 'x')
+}
+
 test('ES13 a stop whose reviewer never reported is recorded as failed-env', () => {
   const f = runtimeFixture()
   try {
     const i = f.track('running')
     judged(i.key)
-    reviewed(i.statusDir, f.checkout)
+    reviewed(i.statusDir, f.checkout, asked)
     released(f)
     f.overdue(i)
     f.cli('tick')
@@ -424,7 +430,7 @@ test('ES13b an ordinary failure whose reviewer never reported is recorded as fai
   try {
     const i = f.track('running')
     judged(i.key)
-    reviewed(i.statusDir, f.checkout)
+    reviewed(i.statusDir, f.checkout, asked)
     released(f)
     f.result(i)
     f.childRc('orca-wait', 5)
@@ -507,8 +513,8 @@ test('ES17 a role on a remote host, or whose worktree cannot be read, is not cou
     assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
     reviewed(i.statusDir, f.checkout, () => {}, { worktree_path: join(f.dir, 'missing') })
     assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
-    // 読める clean な worktree で作業の跡も無ければ、親に何も届けていない役
-    reviewed(i.statusDir, f.checkout)
+    // 読める clean な worktree で作業の跡も無く、依頼を出されたのに答えていなければ、親に何も届けていない役
+    reviewed(i.statusDir, f.checkout, asked)
     assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design_review'])
   } finally {
     f.cleanup()
@@ -550,6 +556,76 @@ test('ES15 silentRoles counts only roles with a dispatch and reads a broken rece
     assert.deepEqual(at(roles), ['constructor'])
   } finally {
     rmSync(dir, { recursive: true, force: true })
+    f.cleanup()
+  }
+})
+
+// exec と exec_review の組（exec は実装中でまだ worker_done を送っていない）。exec_review は最初の依頼を待って眠っている
+const execPair = (f: ReturnType<typeof runtimeFixture>, statusDir: string, withCommit: boolean): void => {
+  const path = roleWorktree(f, 'exec-wt')
+  writeFileSync(join(path, 'work'), 'x')
+  if (withCommit) {
+    f.git('-C', path, 'add', 'work')
+    f.git('-C', path, '-c', 'user.email=t@example.invalid', '-c', 'user.name=t', 'commit', '-q', '-m', 'work')
+  }
+  writeFileSync(
+    join(statusDir, 'workers.json'),
+    JSON.stringify({
+      run_id: 'run_1',
+      integration_branch: 'main',
+      integration_role: 'exec',
+      roles: {
+        exec: { dispatch: 'ctx_design', task: 'task_e', branch: 'b', worktree_path: path },
+        exec_review: { dispatch: 'ctx_review', task: 'task_r', branch: 'b2', worktree_path: f.checkout },
+      },
+    }),
+  )
+  writeFileSync(join(statusDir, 'received.json'), '[]')
+  mkdirSync(join(statusDir, 'roles', 'exec_review'), { recursive: true })
+  writeFileSync(join(statusDir, 'roles', 'exec_review', 'status.json'), '{"status":"starting"}')
+}
+
+test('ES18 a reviewer that was never asked anything is not silent, so an estimate stop while exec works is failed', () => {
+  const f = runtimeFixture()
+  try {
+    const i = f.track('running')
+    judged(i.key)
+    execPair(f, i.statusDir, true)
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
+    released(f)
+    f.overdue(i)
+    f.cli('tick')
+    f.cli('tick')
+    assert.equal(readState('main').issues[i.key]?.estimateStop, 'auto')
+    assert.deepEqual(history(), ['acme/app#7@1:failed'])
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('ES19 a reviewer counts as silent only after a request addressed to it went unanswered or was relayed', () => {
+  const f = runtimeFixture()
+  try {
+    const i = f.track('running')
+    // design がまだ計画中（コミット無し）でも、design_review は何も頼まれていないので数えない。design 自身は依頼する役の規則のまま
+    reviewed(i.statusDir, f.checkout)
+    writeFileSync(join(i.statusDir, 'received.json'), '[]')
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design'])
+    // 依頼があって答えが無ければ数える。答え（findings）が付けば数えない
+    asked(i.statusDir)
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design_review'])
+    writeFileSync(join(i.statusDir, 'review', 'plan-round-1-findings.md'), 'x')
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
+    // round 1 に答えた役は、round 2 が未回答でも何も届けなかった役ではない（今までの規則）
+    writeFileSync(join(i.statusDir, 'review', 'plan-round-2-request.md'), 'x')
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), [])
+    // 依頼の書き出しが無くても、依頼する役の relayed.json があれば依頼は届けられている
+    rmSync(join(i.statusDir, 'review'), { recursive: true })
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design'])
+    mkdirSync(join(i.statusDir, 'roles', 'design'), { recursive: true })
+    writeFileSync(join(i.statusDir, 'roles', 'design', 'relayed.json'), '[]')
+    assert.deepEqual(silentRoles(i.statusDir, f.checkout), ['design_review'])
+  } finally {
     f.cleanup()
   }
 })

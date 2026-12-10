@@ -911,9 +911,27 @@ const REVIEW_OUTPUT: Record<string, RegExp> = {
   exec: /^code-round-\d+-request\.md$/,
   exec_review: /^code-round-\d+-findings\.md$/,
 }
+// レビュー役の名前 → 依頼する役と書き出しの接頭辞。レビュー役は依頼する役の最初のレビュー依頼まで眠って待つので、
+// 依頼が出ていなければ何も届けていなくて当然（依頼する役が実装・計画の途中の失敗や見積もりの停止を環境の失敗と学ばない）
+const REVIEWERS: Record<string, { requester: string; prefix: string }> = {
+  design_review: { requester: 'design', prefix: 'plan' },
+  exec_review: { requester: 'exec', prefix: 'code' },
+}
+// レビュー役に宛てた依頼が出ているか。答え（findings）の無い round の request がある、または依頼する役の relayed.json がある
+const reviewRequested = (statusDir: string, reviewFiles: string[], role: string): boolean => {
+  const reviewer = Object.hasOwn(REVIEWERS, role) ? REVIEWERS[role] : undefined
+  if (!reviewer) return true
+  if (existsSync(join(statusDir, 'roles', reviewer.requester, 'relayed.json'))) return true
+  const requested = new RegExp(`^${reviewer.prefix}-round-(\\d+)-request\\.md$`)
+  return reviewFiles.some((name) => {
+    const round = requested.exec(name)?.[1]
+    return round !== undefined && !reviewFiles.includes(`${reviewer.prefix}-round-${round}-findings.md`)
+  })
+}
 // dispatch を記録した役のうち、親に何も届けていない役の名前。次の 4 つがすべて成り立つ役:
 // received.json にその dispatch の worker_done が無い / heartbeat.json が無い / relayed.json が無い / review/ に役のファイルが無い /
 // worktree に作業の跡（向き先より進んだコミット・未コミットの変更）が無い（遠くの役・読めない役は見えないので数えない）。
+// レビュー役は、宛てた依頼が出ているときだけ数える（依頼が無ければ眠って待っているだけ）。
 // 起動しなかった役（piamy #1046-1048 の design_review）は status.json が starting のまま残るだけで、これで見分ける
 export const silentRoles = (statusDir: string, checkout: string): string[] => {
   const workers = asObject(readJson(join(statusDir, 'workers.json')))
@@ -935,6 +953,7 @@ export const silentRoles = (statusDir: string, checkout: string): string[] => {
     if (existsSync(join(statusDir, 'roles', role, 'relayed.json'))) return false
     const output = Object.hasOwn(REVIEW_OUTPUT, role) ? REVIEW_OUTPUT[role] : undefined
     if (output && reviewFiles.some((name) => output.test(name))) return false
+    if (!reviewRequested(statusDir, reviewFiles, role)) return false
     // heartbeat を送らない worker もいる（piamy の実機）ので、worktree に作業の跡があれば働いている役とみなす
     return !roleShowsWork(workers, checkout, role)
   })

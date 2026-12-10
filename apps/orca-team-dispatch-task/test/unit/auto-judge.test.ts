@@ -806,6 +806,7 @@ test('AU204 spec rows are rejected for returned generations and for bad question
       const result = f.apply(specRow(extra))
       assert.equal(result.status, 1, result.stderr)
       assert.ok(result.stderr.includes('判定を破棄しました'))
+      assert.ok(result.stderr.includes('questions は 1〜5 件の、空でない 1 行の文字列にしてください'), result.stderr)
       assert.equal(readState('main').issues['acme/app#7']?.phase, 'judging')
       assert.ok(!f.calls().includes('issue comment'))
     } finally {
@@ -821,6 +822,7 @@ test('AU204 spec rows are rejected for returned generations and for bad question
       const result = f.apply(specRow())
       assert.equal(result.status, 1, result.stderr)
       assert.ok(result.stderr.includes('判定を破棄しました'))
+      assert.ok(result.stderr.includes('仕様待ちにできません'), result.stderr)
       assert.equal(readState('main').issues['acme/app#7']?.phase, 'judging')
       assert.ok(!f.calls().includes('issue comment'))
     } finally {
