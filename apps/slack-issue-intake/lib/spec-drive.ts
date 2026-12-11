@@ -33,6 +33,7 @@ import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type { ReadyStep, SpecTalkRow } from './db.ts'
+import type { SpecStatus } from './defaults.ts'
 import type { DriveContext } from './drive.ts'
 import type { JsonObject } from './json.ts'
 import type { SpecDecision } from './spec-decisions.ts'
@@ -246,7 +247,7 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     return o ? { ok: true, value: o } : { ok: false, error: 'Issue の応答が不正です' }
   }
   // confirm を出したときのステータス（前の版の行は Ready_Eng）。Ready にするとき、これを外す
-  const fromOf = (row: SpecTalkRow): string => row.fromStatus ?? STATUS_READY_ENG
+  const fromOf = (row: SpecTalkRow): SpecStatus => row.fromStatus ?? STATUS_READY_ENG
   // 今のステータスラベル、Ready が付いているか、閉じているか。status は currentStatus だが、元のステータスと Ready が
   // 両方付いた（付け替えが途中で止まった）ときは元のステータスにする（Backlog は優先順が Ready より後なので、
   // そのままでは Ready に見えて元のラベルが残る）

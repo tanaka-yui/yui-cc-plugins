@@ -440,6 +440,7 @@ export const MSG_ANSWER_PROPOSE = '起票してほしい場合は、このスレ
 export const MSG_ANSWER_FOOTER = '（ほかに聞きたいことがあれば、このスレッドでボットにメンションして返信してください）'
 // spec talk（メンションに答えて仕様を詰め、合意したら Ready にする。lib/spec-markers.ts）。話せるのはこの 2 つのステータスの Issue だけ
 export const SPEC_STATUSES = [STATUS_BACKLOG, STATUS_READY_ENG] as const
+export type SpecStatus = (typeof SPEC_STATUSES)[number]
 // 合意で Ready にしたときのコメントの最終行の印と、人が先に動かしていて打ち消すときの印。
 // orca-team-dispatch-task が同じ形の写しを持つ（test/fixtures/intake-spec-ready.json で固定）
 export const SPEC_MARKER_PREFIX = 'slack-issue-intake:spec-ready'

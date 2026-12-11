@@ -21,6 +21,7 @@ import { slackNames } from './work.ts'
 import { join } from 'node:path'
 
 import type { SpecTalkRow } from './db.ts'
+import type { SpecStatus } from './defaults.ts'
 import type { DriveContext } from './drive.ts'
 import type { WorkKnowledge } from './knowledge.ts'
 import type { RunPaths } from './paths.ts'
@@ -28,7 +29,6 @@ import type { SlackFailure } from './slack-api.ts'
 import type { FileRef } from './types.ts'
 import type { WorkThreadEntry } from './work.ts'
 
-export type SpecStatus = (typeof SPEC_STATUSES)[number]
 // work.json の specs の 1 件。submission の item と混ざらないよう、Issue を key（owner/repo#番号）で指す
 export type SpecWorkItem = {
   key: string

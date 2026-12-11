@@ -1,6 +1,7 @@
 import { loadConfig, saveConfig } from '../lib/config.ts'
-import { getIssueStatus, openDb, setMeta } from '../lib/db.ts'
+import { getIssueStatus, openDb, saveSpecTalk, setMeta } from '../lib/db.ts'
 import { META_STATUS_CURSOR, STATUS_MAX_ATTEMPTS } from '../lib/defaults.ts'
+import { acquireLease, releaseLease } from '../lib/lease.ts'
 import { homePaths } from '../lib/paths.ts'
 import { specCancelMarker, specReadyMarker } from '../lib/spec-markers.ts'
 import { NOW, templateText, textMessage, tsAt } from './fixtures/slack-messages.ts'
@@ -21,6 +22,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
+import type { SpecTalkRow } from '../lib/db.ts'
 import type { SlackReply, SlackRequest } from './helpers.ts'
 
 // orca-team-dispatch-task と共有するコメントの例
@@ -395,6 +397,37 @@ test('ST14 旧カーソルを既定リポジトリの from-slack に移して続
 const specComment = (id: number, minute: number, marker: string): Comment =>
   comment(id, `合意した仕様を足しました\n\n${marker}`, minute, 'NONE', 'intake-bot')
 const SPEC_THREAD = ['C0FORM0001', tsAt(5000)] as const
+// 印と同じ合意（チャンネルと合意の ts）を指す spec talk の行を置く。state で付け替えの途中か諦めたかを決める
+const seedTalk = (home: string, state: SpecTalkRow['state'], fromStatus: SpecTalkRow['fromStatus']) => {
+  const db = openDb(homePaths(home).db)
+  const lease = acquireLease(db, 'admin', null, new Date(NOW), 300000)
+  assert.ok(lease.ok)
+  const row: SpecTalkRow = {
+    repo: 'acme/app',
+    issueNumber: 42,
+    channel: SPEC_THREAD[0],
+    threadTs: SPEC_THREAD[1],
+    state,
+    approverId: 'U1',
+    latestTs: SPEC_THREAD[1],
+    latestUser: 'U1',
+    collectedTs: SPEC_THREAD[1],
+    rounds: 1,
+    summary: 'まとめ',
+    confirmTs: tsAt(4999),
+    fromStatus,
+    agreedTs: SPEC_THREAD[1],
+    agreedName: '起票者',
+    step: state === 'readying' ? 'label' : null,
+    stepAt: state === 'readying' ? NOW : null,
+    attempts: 0,
+    lastError: null,
+    updatedAt: NOW,
+  }
+  assert.equal(saveSpecTalk(db, lease.token, row, NOW, null), true)
+  releaseLease(db, lease.token)
+  db.close()
+}
 
 test('ST-SP1 spec-ready の印の直後の Ready は通知しない。cancel の印は今までどおり通知する', async (t) => {
   for (const [marker, notified] of [
@@ -434,12 +467,40 @@ test('ST-SP3 印のコメントが先でラベルが後なら、間に poll が�
   const f = await fixture(t)
   f.setIssues([issue(42, ['Ready_Eng'], 1)])
   await f.poll()
+  // 付け替えの途中（readying）の spec talk がある間だけ待つ。poll はこの行を進め、spec talk 自身が「Ready にしました」を書く
+  seedTalk(f.home, 'readying', 'Ready_Eng')
+  const statusPosts = () => f.posts().filter((p) => p.text.includes('ステータスが'))
   const comments = [specComment(10, 3, specReadyMarker(...SPEC_THREAD))]
   f.setIssues([issue(42, ['Ready_Eng'], 3, { comments })])
   await f.poll()
-  assert.deepEqual(f.posts(), [])
+  assert.deepEqual(statusPosts(), [])
+  assert.equal(f.row(42)?.lastCommentId, 0)
   f.setIssues([issue(42, ['Ready'], 4, { comments })])
   await f.poll()
-  assert.deepEqual(f.posts(), [])
+  assert.deepEqual(statusPosts(), [])
   assert.equal(f.row(42)?.status, 'Ready')
+})
+test('ST-SP4 諦めた（ended）合意の印が残っても、同じステータスの needs-spec と人の Ready への変化を知らせる', async (t) => {
+  const f = await fixture(t)
+  f.setIssues([issue(42, ['Backlog'], 1)])
+  await f.poll()
+  seedTalk(f.home, 'ended', 'Backlog')
+  // 打ち消しの印を書けずに諦めた Ready の印のあとに、orca の新しい仕様待ちのコメントが来た
+  const comments = [specComment(10, 3, specReadyMarker(...SPEC_THREAD)), comment(11, body('needs-spec'), 4)]
+  f.setIssues([issue(42, ['Backlog'], 4, { comments })])
+  await f.poll()
+  assert.equal(f.posts().length, 1)
+  assert.match(f.posts()[0]?.text ?? '', /仕様を確認させてください/)
+  assert.equal(f.row(42)?.lastCommentId, 11)
+  // 印が新しいコメントのうち最新のまま、人が Ready にした
+  const f2 = await fixture(t)
+  f2.setIssues([issue(42, ['Backlog'], 1)])
+  await f2.poll()
+  seedTalk(f2.home, 'ended', 'Backlog')
+  f2.setIssues([issue(42, ['Ready'], 3, { comments: [specComment(10, 3, specReadyMarker(...SPEC_THREAD))] })])
+  await f2.poll()
+  assert.deepEqual(
+    f2.posts().map((p) => p.text),
+    [`ステータスが Backlog から Ready に変わりました\n${REPO_URL}42`],
+  )
 })
