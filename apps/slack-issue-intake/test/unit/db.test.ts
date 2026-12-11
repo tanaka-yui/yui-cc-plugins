@@ -309,6 +309,7 @@ const specTalk = (over: Partial<SpecTalkRow> = {}): SpecTalkRow => ({
   rounds: 0,
   summary: null,
   confirmTs: null,
+  fromStatus: null,
   agreedTs: null,
   agreedName: null,
   step: null,
@@ -328,6 +329,7 @@ test('DB-SP1 spec_talks を書いて読み戻せる', () => {
     rounds: 2,
     summary: '仕様の要約',
     confirmTs: '2.5',
+    fromStatus: 'Backlog',
     agreedTs: '3.0',
     agreedName: 'Yui',
     step: 'comment',
@@ -403,7 +405,7 @@ test('DB-SP4 deleteSpecTalk は期待した state の行だけをリース付き
   db.close()
 })
 
-test('DB-SP5 confirm_ts の無い前の spec_talks には列を末尾に足し、書いて読み戻せる', () => {
+test('DB-SP5 confirm_ts と from_status の無い前の spec_talks には列を末尾に足し、書いて読み戻せる', () => {
   const file = join(tempHome(), 'db')
   // confirm_ts を足す前の形の表
   const old = new DatabaseSync(file)
@@ -415,10 +417,68 @@ test('DB-SP5 confirm_ts の無い前の spec_talks には列を末尾に足し�
   const db = openDb(file)
   const a = acquireLease(db, 'admin', null, new Date(NOW), 300000)
   assert.ok(a.ok)
-  const row = specTalk({ state: 'confirming', summary: 'まとめ', confirmTs: '2.5', lastError: 'e' })
+  const row = specTalk({
+    state: 'confirming',
+    summary: 'まとめ',
+    confirmTs: '2.5',
+    fromStatus: 'Backlog',
+    lastError: 'e',
+  })
   assert.equal(saveSpecTalk(db, a.token, row, NOW, null), true)
   assert.deepEqual(getSpecTalk(db, 'acme/app', 42), row)
   db.close()
   // 開き直しても列を二重に足さない
   openDb(file).close()
+})
+
+test('DB-SP6 from_status の無い前の spec_talks を開くと列が足され、既存の行は fromStatus が null になる', () => {
+  const file = join(tempHome(), 'db')
+  // confirm_ts まである、from_status を足す前の形の表と、既存の 1 行
+  const old = new DatabaseSync(file)
+  old.exec(`CREATE TABLE spec_talks(repo TEXT NOT NULL,issue_number INTEGER NOT NULL,channel TEXT NOT NULL,thread_ts TEXT NOT NULL,
+    state TEXT NOT NULL,approver_id TEXT,latest_ts TEXT NOT NULL,latest_user TEXT NOT NULL,collected_ts TEXT,rounds INTEGER NOT NULL,
+    summary TEXT,agreed_ts TEXT,agreed_name TEXT,step TEXT,step_at TEXT,attempts INTEGER NOT NULL,last_error TEXT,updated_at TEXT NOT NULL,
+    confirm_ts TEXT,PRIMARY KEY(repo,issue_number))`)
+  old
+    .prepare('INSERT INTO spec_talks VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+    .run(
+      'acme/app',
+      42,
+      CHANNEL,
+      '1.0',
+      'confirming',
+      'U1',
+      '2.0',
+      'U2',
+      '2.0',
+      1,
+      'まとめ',
+      null,
+      null,
+      null,
+      null,
+      0,
+      null,
+      NOW,
+      '1.5',
+    )
+  old.close()
+  const db = openDb(file)
+  const before = getSpecTalk(db, 'acme/app', 42)
+  assert.equal(before?.fromStatus, null)
+  assert.equal(before?.summary, 'まとめ')
+  const a = acquireLease(db, 'admin', null, new Date(NOW), 300000)
+  assert.ok(a.ok)
+  assert.equal(
+    saveSpecTalk(
+      db,
+      a.token,
+      { ...(before ?? assert.fail('行がありません')), fromStatus: 'Backlog' },
+      NOW,
+      'confirming',
+    ),
+    true,
+  )
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.fromStatus, 'Backlog')
+  db.close()
 })

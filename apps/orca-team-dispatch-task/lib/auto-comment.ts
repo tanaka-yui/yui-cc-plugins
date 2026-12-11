@@ -11,6 +11,7 @@ export type AutoEvent =
   | 'failed'
   | 'stalled'
   | 'needs-base'
+  | 'needs-spec'
   | 'over-estimate'
   | 'estimate-extended'
   | 'estimate-stopped'
@@ -52,6 +53,8 @@ export type CommentInput = {
   notice?: number
   nextMinutes?: number
   stopMinutes?: number
+  // needs-spec: 人に確認したいこと（1 行ずつ）
+  questions?: string[]
 }
 const TESTING_NEXT = '確認が済んだら Done にしてください。'
 const clean = (text: string): string =>
@@ -82,6 +85,7 @@ export const statusOfEvent = (event: AutoEvent): string =>
     'estimate-extended': STATUS.inProgress,
     'estimate-stopped': STATUS.failed,
     'needs-base': STATUS.backlog,
+    'needs-spec': STATUS.backlog,
     'needs-review': STATUS.inReview,
     'partial-merge': STATUS.inReview,
     // merge したら人の動作確認を待つ。Done にするのは確認した人
@@ -225,6 +229,19 @@ export const renderComment = (input: CommentInput): { status: string; body: stri
       body = `向き先のブランチを決められませんでした${input.why ? `（${clean(input.why)}）` : ''}。${labels.join(' か ')} の${labels.length === 2 ? 'どちら' : 'いずれ'}かのラベルを付けてください。${next}ラベルを付けずに ${pick} に戻すと ${fallback} で進めます。`
       break
     }
+    case 'needs-spec':
+      body = [
+        '**仕様を確認させてください**',
+        '',
+        input.reason ? `判定の理由: ${clean(input.reason)}` : '',
+        input.questions?.length
+          ? `確認したいこと:\n${input.questions.map((q, i) => `${i + 1}. ${clean(q)}`).join('\n')}`
+          : '',
+        'Slack のスレッドでボットにメンションして答えてください。仕様がまとまったら、確認のうえ自動で実装に入ります。Issue の本文に追記してから Ready に戻しても進められます。',
+      ]
+        .filter((line, i) => line !== '' || i === 1)
+        .join('\n')
+      break
   }
   if (event === 'ai-merged' || event === 'human-merged') {
     const back = [

@@ -5,6 +5,7 @@ import {
   SPEC_MESSAGE_MAX_CHARS,
   SPEC_SUMMARY_MAX_CHARS,
   SPEC_TEXT,
+  STATUS_BACKLOG,
   STATUS_READY_ENG,
 } from './defaults.ts'
 import { asArray, asObject, asString } from './json.ts'
@@ -45,15 +46,21 @@ export const validateSpecDecisions = (
     if (!s?.trim() || s.length > max) errors.push(`key=${key} ${label} は1〜${max}文字にしてください`)
     return s ?? ''
   }
-  // confirm と ready は、orca が足りないと判定した Ready_Eng の Issue だけ（空の判定の理由は無いとみなす）
-  const judged = (item: SpecWorkItem): boolean => item.status === STATUS_READY_ENG && Boolean(item.engReason?.trim())
+  // confirm と ready は、orca が足りないと判定した Ready_Eng の Issue か、仕様待ちで聞きたいことを書いた Backlog の
+  // Issue だけ（空の理由は無いとみなす）。印の無い Backlog は reply だけ
+  const judged = (item: SpecWorkItem): boolean =>
+    (item.status === STATUS_READY_ENG || item.status === STATUS_BACKLOG) && Boolean(item.judgeReason?.trim())
   // 設計書 6.4 の「直前の状態が confirming」を、pending の行の summary で見分ける。summary は最後の投稿が confirm の
   // 間だけ null でない（reply と waiting への移り・Ready のあとの新しい会話で消す）。合意のメンションは、まとめの
   // 投稿（confirmTs）より後のものだけ（まとめを見る前に書かれた「OK」を合意にしない）
   const readyProblem = (key: string, item: SpecWorkItem): string | null => {
     const row = current(key)
-    if (!judged(item)) return 'ready は判定の理由がある Ready_Eng の Issue だけに使えます'
+    if (!judged(item)) return 'ready は判定の理由がある Ready_Eng か仕様待ちの Backlog の Issue だけに使えます'
     if (row?.state !== 'pending' || row.summary === null) return 'ready はまとめを出したあとの返信にだけ使えます'
+    // confirm を出したときと同じステータスのときだけ（Backlog から出したまとめを、人が Ready_Eng にした Issue に使わない）。
+    // fromStatus が無い前の行は Ready_Eng として扱う
+    if (item.status !== (row.fromStatus ?? STATUS_READY_ENG))
+      return 'ready は confirm を出したときのステータスのままの Issue だけに使えます'
     if (row.confirmTs === null || compareTs(row.latestTs, row.confirmTs) <= 0)
       return 'ready はまとめの投稿より後のメンションにだけ使えます'
     if (row.collectedTs !== row.latestTs) return 'collect のあとに新しいメンションが来たので ready は使えません'
@@ -66,7 +73,8 @@ export const validateSpecDecisions = (
       const { paths, links } = checkSources(`key=${key}`, o.sources, item.knowledge, errors)
       decisions.push({ key, action: 'reply', message, sources: paths, links })
     } else if (o.action === 'confirm') {
-      if (!judged(item)) errors.push(`key=${key} confirm は判定の理由がある Ready_Eng の Issue だけに使えます`)
+      if (!judged(item))
+        errors.push(`key=${key} confirm は判定の理由がある Ready_Eng か仕様待ちの Backlog の Issue だけに使えます`)
       const message = text(key, o.message, 'message', SPEC_MESSAGE_MAX_CHARS)
       const summary = text(key, o.summary, 'summary', SPEC_SUMMARY_MAX_CHARS)
       // Slack に見せる文と本文に足す文がずれないよう、伏せ字になる・1 つの投稿に収まらない summary は断る

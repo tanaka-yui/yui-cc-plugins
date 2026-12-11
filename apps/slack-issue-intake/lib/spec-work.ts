@@ -5,10 +5,9 @@ import {
   ERROR_THREAD_NOT_FOUND,
   ISSUE_SCAN_PER_PAGE,
   MAX_ACTION_ATTEMPTS,
-  SPEC_ENG_REASON_EVENT,
   SPEC_FILES_DIR_PREFIX,
+  SPEC_REASON_EVENTS,
   SPEC_STATUSES,
-  STATUS_READY_ENG,
 } from './defaults.ts'
 import { stopError } from './drive.ts'
 import { isTrusted, parseMarker, statusSlug } from './issue-status.ts'
@@ -35,8 +34,8 @@ export type SpecWorkItem = {
   key: string
   status: SpecStatus
   issue: { repo: string; number: number; title: string; body: string }
-  // Ready_Eng のとき、orca-team-dispatch-task の判定のコメント（マーカーの行を除く）。無ければ null
-  engReason: string | null
+  // orca-team-dispatch-task のコメント（マーカーの行を除く）。Ready_Eng は判定の理由、Backlog は仕様待ちで聞きたいこと。無ければ null
+  judgeReason: string | null
   // スレッドのうち、記録した最新のメンション（latestTs）までの投稿
   thread: WorkThreadEntry[]
   // 記録した最新のメンション（ボットへのメンションを除く）。合意かどうかはこれだけで判断する
@@ -54,7 +53,7 @@ type Material = {
   ok: true
   title: string
   body: string
-  engReason: string | null
+  judgeReason: string | null
   approverName: string | null
   latestMention: SpecWorkItem['latestMention']
   thread: Array<{ from: WorkThreadEntry['from']; name: string | null; text: string; files: FileRef[] }>
@@ -81,11 +80,14 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
   }
   const { name, mentions } = slackNames(ctx)
   const botMention = new RegExp(`<@${rt.config.slack.botUserId}(?:\\|[^>]+)?>`, 'g')
-  // 信じられる書き手の、最後の行が ready-eng の判定のマーカーである最新のコメント。そのあとに信じられる書き手の、
-  // 判定より新しい世代の orca のマーカーがあれば、orca が拾い直したあと（人が手で Ready_Eng にしたなど）なので使わない
-  // （orca-team-dispatch-task の intakeReturnedFrom と同じ規則）
-  const engReason = async (row: SpecTalkRow): Promise<{ ok: true; reason: string | null } | Failure> => {
-    const slug = statusSlug(STATUS_READY_ENG)
+  // 信じられる書き手の、最後の行が status のマーカー（Ready_Eng は judged、Backlog は needs-spec）である最新のコメント。
+  // そのあとに信じられる書き手の、それより新しい世代の orca のマーカーがあれば、orca が拾い直したあと
+  // （人が手で Ready_Eng や Backlog にしたなど）なので使わない（orca-team-dispatch-task の intakeReturnedFrom と同じ規則）
+  const judgeReason = async (
+    row: SpecTalkRow,
+    status: SpecStatus,
+  ): Promise<{ ok: true; reason: string | null } | Failure> => {
+    const slug = statusSlug(status)
     let reason: string | null = null
     let generation = 0
     for (let page = 1; ; page++) {
@@ -104,7 +106,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
           login: asString(get(c, 'user', 'login')) ?? '',
         }
         if (!marker || !isTrusted(author, rt.config.github.login)) continue
-        if (marker.slug !== slug || marker.event !== SPEC_ENG_REASON_EVENT) {
+        if (marker.slug !== slug || marker.event !== SPEC_REASON_EVENTS[status]) {
           if (marker.generation > generation) reason = null
           continue
         }
@@ -124,7 +126,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
     const issue = asObject(parseJson(view.stdout))
     const title = asString(issue?.title)
     if (title === null) return failure('Issue の応答が不正です')
-    const reason = status === STATUS_READY_ENG ? await engReason(row) : { ok: true as const, reason: null }
+    const reason = await judgeReason(row, status)
     if (!reason.ok) return reason
     const replies = await fetchReplies(rt.slack, row.channel, row.threadTs, null, ctx.deadline)
     if (!replies.ok) return replies
@@ -155,7 +157,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       ok: true,
       title: maskSecrets(title),
       body: maskSecrets(asString(issue?.body) ?? ''),
-      engReason: reason.reason,
+      judgeReason: reason.reason,
       approverName: approver.name,
       latestMention: { name: latestAuthor.name, text: latestText.text },
       thread,
@@ -203,7 +205,7 @@ export const buildSpecWork = async (ctx: DriveContext, run: RunPaths, limit: num
       key: issueKey(row.repo, row.issueNumber),
       status,
       issue: { repo: row.repo, number: row.issueNumber, title: material.title, body: material.body },
-      engReason: material.engReason,
+      judgeReason: material.judgeReason,
       thread,
       latestMention: material.latestMention,
       // まとめの投稿より前に書かれたメンションには、確認済みのまとめとして見せない（起票者はまだ見ていない）

@@ -34,7 +34,7 @@ import {
   writeState,
 } from '../lib/auto-state.ts'
 import { runTick } from '../lib/auto-tick.ts'
-import { notifyNeedsBase, transition } from '../lib/auto-transition.ts'
+import { notifyBacklogComment, transition } from '../lib/auto-transition.ts'
 import { die } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asObject, asString, type Json } from '../lib/json.ts'
@@ -49,7 +49,7 @@ import {
 } from '../lib/setup-automation.ts'
 import { lanesShortfall } from '../lib/setup-lanes.ts'
 import { createPrompter } from '../lib/setup-prompt.ts'
-import { FEATURE_LABEL, STATUS } from '../lib/status.ts'
+import { STATUS } from '../lib/status.ts'
 import { envCount } from '../lib/sys.ts'
 import { terminalRows, terminalTable } from '../lib/terminals.ts'
 
@@ -61,8 +61,15 @@ import { isatty } from 'node:tty'
 const LINE_BREAK = /\r\n|[\r\n\u2028\u2029]/
 const CONTROL = /\p{Cc}/gu
 const plainLine = (text: string): string => text.replace(CONTROL, ' ')
+// spec の行の questions は 1〜5 個で、各要素は空でない 1 行の文字列。満たさなければ null
+const SPEC_QUESTIONS_MAX = 5
+const questionsOf = (value: Json | undefined): string[] | null => {
+  const list = asArray(value)
+  if (!list || list.length < 1 || list.length > SPEC_QUESTIONS_MAX) return null
+  const lines = list.filter((q): q is string => typeof q === 'string' && q.trim() !== '' && !LINE_BREAK.test(q))
+  return lines.length === list.length ? lines : null
+}
 // AI の判定に関係なく CLI が eng に回す理由（判定の履歴の forced）
-const FORCED_FEATURE = '新機能'
 const FORCED_TARGETS = '3 リポジトリ以上'
 
 const main = (argv: string[]): number => {
@@ -246,6 +253,7 @@ const main = (argv: string[]): number => {
               labels,
               category: issue.category,
               returnedFromEng: issue.returnedFromEng,
+              specReturned: issue.specReturned,
               autoReady: issue.autoReady,
               related,
               // 対象はまだ決まっていないので、related 全体で向き先の候補と判定の要否を出す
@@ -303,23 +311,36 @@ const main = (argv: string[]): number => {
       const issue = key ? state.issues[key] : null
       const targets = asArray(decision?.targets)
       const related = config.sources.find((s) => s.repo === issue?.repo)?.related ?? []
+      const questions = questionsOf(decision?.questions)
+      // spec の行を捨てるときに添える理由（ほかの行は今までどおり理由なし）
+      const specReason =
+        decision?.route !== 'spec'
+          ? ''
+          : issue?.returnedFromEng || issue?.specReturned
+            ? '（エンジニア行きから戻された Issue と仕様待ちから戻された Issue は、仕様待ちにできません）'
+            : questions === null
+              ? '（questions は 1〜5 件の、空でない 1 行の文字列にしてください）'
+              : ''
       if (
         !decision ||
         !issue ||
         issue.phase !== 'judging' ||
         issue.pendingLabel ||
         issue.generation !== decision.generation ||
-        !['auto', 'eng'].includes(asString(decision.route) ?? '') ||
-        !targets?.length ||
-        targets.some((t) => typeof t !== 'string' || !related.includes(t)) ||
-        typeof decision.limitMinutes !== 'number' ||
-        !Number.isInteger(decision.limitMinutes) ||
-        decision.limitMinutes < 1 ||
-        decision.limitMinutes > config.limits.maxMinutes ||
+        !['auto', 'eng', 'spec'].includes(asString(decision.route) ?? '') ||
         typeof decision.reason !== 'string' ||
-        !decision.reason.trim()
+        !decision.reason.trim() ||
+        // spec の行は targets・limitMinutes・base・rules を見ない。仕様待ちに戻せるのは、まだ戻していない世代だけ
+        (decision.route === 'spec'
+          ? issue.returnedFromEng || issue.specReturned || questions === null
+          : !targets?.length ||
+            targets.some((t) => typeof t !== 'string' || !related.includes(t)) ||
+            typeof decision.limitMinutes !== 'number' ||
+            !Number.isInteger(decision.limitMinutes) ||
+            decision.limitMinutes < 1 ||
+            decision.limitMinutes > config.limits.maxMinutes)
       ) {
-        console.error(`判定を破棄しました: ${key ?? 'key がありません'}`)
+        console.error(`判定を破棄しました: ${key ?? 'key がありません'}${specReason}`)
         rejected = true
         continue
       }
@@ -331,9 +352,8 @@ const main = (argv: string[]): number => {
         rejected = true
         continue
       }
-      const uniqueTargets = [...new Set(targets.filter((t): t is string => typeof t === 'string'))]
-      const feature = issue.category === FEATURE_LABEL && !issue.returnedFromEng
-      const toEng = decision.route === 'eng' || uniqueTargets.length > 2 || feature
+      const uniqueTargets = [...new Set((targets ?? []).filter((t): t is string => typeof t === 'string'))]
+      const toEng = decision.route === 'eng' || uniqueTargets.length > 2
       // 向き先を解くのにも、Backlog から動かすのにも今のラベルを読む
       const current = viewIssue(issue.repo, issue.number)
       if (!current) {
@@ -358,6 +378,32 @@ const main = (argv: string[]): number => {
         console.error(`向き先のラベルを待っているので飛ばしました: ${issue.key}`)
         continue
       }
+      if (decision.route === 'spec') {
+        // 仕様が足りない Issue は、人に尋ねて待つ。判定の学びの行は作らない
+        issue.reason = decision.reason
+        issue.updatedAt = autoNow()
+        // 判定の間に人が Ready にしたら、人が「やる」と決めた通常の Issue として扱う
+        if (issue.autoReady && current.labels.includes(STATUS.ready)) issue.autoReady = false
+        const fromBacklog = issue.autoReady || (issue.baseAsked && current.labels.includes(STATUS.backlog))
+        const from = fromBacklog ? STATUS.backlog : STATUS.ready
+        if (!current.labels.includes(from)) {
+          issue.phase = 'stopped'
+          onEnd(issue, 'stopped', current.labels)
+          save()
+          continue
+        }
+        const input = { reason: commentReason(name, config, issue, console.error), questions: questions ?? [] }
+        if (fromBacklog) {
+          // Backlog のまま判定した Issue はステータスを変えずにコメントだけ書く。書けなければ判定のままで次の判定に回る
+          if (notifyBacklogComment(issue, 'needs-spec', input, save)) {
+            issue.phase = 'spec'
+            issue.endedAt = autoNow()
+            issue.updatedAt = autoNow()
+            save()
+          }
+        } else transition(issue, 'needs-spec', input, STATUS.ready, STATUS.backlog, false, 'spec', save, onEnd)
+        continue
+      }
       // エンジニアに回す Issue の向き先はエンジニアが決める
       const resolution = toEng ? null : resolveBases(current.labels, uniqueTargets, config.repos)
       if (resolution?.kind === 'judge' && !issue.baseAsked && typeof decision.base !== 'string') {
@@ -366,13 +412,14 @@ const main = (argv: string[]): number => {
         continue
       }
       issue.targets = uniqueTargets
-      issue.limitMinutes = decision.limitMinutes
+      // 検査で整数と確かめ済み（spec の行はここへ来ない）
+      issue.limitMinutes = Number(decision.limitMinutes)
       issue.reason = decision.reason
       issue.updatedAt = autoNow()
       // AI の向きと、AI の判定に関係なく CLI が eng に回す理由を、この世代の結果と一緒に履歴へ残す
       issue.learn = {
         aiRoute: decision.route === 'eng' ? 'eng' : 'auto',
-        forced: feature ? FORCED_FEATURE : uniqueTargets.length > 2 ? FORCED_TARGETS : '',
+        forced: uniqueTargets.length > 2 ? FORCED_TARGETS : '',
         ruleIds,
         recorded: false,
       }
@@ -390,7 +437,6 @@ const main = (argv: string[]): number => {
           continue
         }
         if (uniqueTargets.length > 2) issue.reason += '（3 つ以上のリポジトリの Issue は自動実行の対象外です）'
-        if (feature) issue.reason += '（新機能の Issue はエンジニアが対応します）'
         transition(
           issue,
           'judged',
@@ -459,7 +505,7 @@ const main = (argv: string[]): number => {
         save()
         if (fromBacklog) {
           // Backlog のまま判定した Issue はステータスを変えずにコメントだけ書く。書けなければ次の判定で尋ね直す
-          if (!notifyNeedsBase(issue, input, save)) {
+          if (!notifyBacklogComment(issue, 'needs-base', input, save)) {
             issue.baseAsked = false
             save()
           }

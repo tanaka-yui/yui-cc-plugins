@@ -81,7 +81,16 @@ const validValues = (value: JsonObject, name: string): boolean => {
       hosts.flatMap((h) =>
         Object.keys(asObject(get(h, 'repos')) ?? {}).map((repo) => [
           repo,
-          { checkout: '/', verify: [], infra: false, verified: false, ci: true, baseBranch: null, branches: [] },
+          {
+            checkout: '/',
+            verify: [],
+            infra: false,
+            humanMerge: false,
+            verified: false,
+            ci: true,
+            baseBranch: null,
+            branches: [],
+          },
         ]),
       ),
     )
@@ -159,6 +168,8 @@ export const configJsonFromDraft = (draft: SetupDraft, base: JsonObject | null):
       const row = asObject(repo)
       if (!row) continue
       if (row.baseBranch === null) delete row.baseBranch
+      // 人が merge しない（既定）ときは humanMerge を書かない。y のあと n にしたら消す
+      if (row.humanMerge === false) delete row.humanMerge
       if (Array.isArray(row.branches) && row.branches.length === 0) delete row.branches
     }
   if (v.sources)
@@ -187,7 +198,7 @@ export const inUseConflicts = (state: AutoState, next: JsonObject): string[] => 
   const hosts = asArray(next.hosts) ?? [{ id: 'local', repos }]
   const conflicts: string[] = []
   for (const [key, issue] of Object.entries(state.issues)) {
-    if (['done', 'failed', 'stopped', 'eng'].includes(issue.phase)) continue
+    if (['done', 'failed', 'stopped', 'eng', 'spec'].includes(issue.phase)) continue
     const host = issue.host ? hosts.find((h) => get(h, 'id') === issue.host) : null
     if (issue.host && !host) conflicts.push(`${key} がマシン ${issue.host} を使っています`)
     for (const repo of issue.targets) {

@@ -31,6 +31,8 @@ export type AutoConfig = {
       checkout: string
       verify: string[]
       infra: boolean
+      // merge の関門だけ（infra と違い、確認コマンドの指示は変えない）。true なら PR は人が merge する
+      humanMerge: boolean
       verified: boolean
       ci: boolean
       baseBranch: string | null
@@ -74,6 +76,7 @@ export const parseAutoConfig = (value: Json | null, name: string): AutoConfig | 
     const checkout = asString(r?.checkout)
     const verify = r?.verify === undefined ? [] : strings(r.verify)
     const infra = boolean(r?.infra, false)
+    const humanMerge = boolean(r?.humanMerge, false)
     const verified = boolean(r?.verified, false)
     const ci = boolean(r?.ci, true)
     // null は未設定と同じ（下書きがそのまま書き戻せるように）。
@@ -85,6 +88,7 @@ export const parseAutoConfig = (value: Json | null, name: string): AutoConfig | 
       !isAbsolute(checkout) ||
       !verify ||
       infra === null ||
+      humanMerge === null ||
       verified === null ||
       ci === null ||
       (r?.baseBranch != null && !baseBranch) ||
@@ -92,7 +96,7 @@ export const parseAutoConfig = (value: Json | null, name: string): AutoConfig | 
       (branches.length > 0 && (!baseBranch || !branches.includes(baseBranch)))
     )
       return null
-    repos[repo] = { checkout, verify, infra, verified, ci, baseBranch, branches }
+    repos[repo] = { checkout, verify, infra, humanMerge, verified, ci, baseBranch, branches }
   }
   const sources: AutoConfig['sources'] = []
   for (const value of rawSources) {

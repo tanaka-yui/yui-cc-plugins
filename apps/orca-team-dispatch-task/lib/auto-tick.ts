@@ -23,6 +23,7 @@ import {
   noticeAdvice,
   openDraftPrs,
   readIssueComments,
+  roleShowsWork,
   stopAdvice,
 } from './auto-estimate.ts'
 import { continuationOf, github, type PrStatus, prStatus, readGithub, viewIssue } from './auto-github.ts'
@@ -903,6 +904,60 @@ const clean = (tick: Tick, issue: IssueState): void => {
     tick.save()
   }
 }
+// 役が review/ に書き出すファイル名（レビュー役は findings、依頼する役は request）
+const REVIEW_OUTPUT: Record<string, RegExp> = {
+  design: /^plan-round-\d+-request\.md$/,
+  design_review: /^plan-round-\d+-findings\.md$/,
+  exec: /^code-round-\d+-request\.md$/,
+  exec_review: /^code-round-\d+-findings\.md$/,
+}
+// レビュー役の名前 → 依頼する役と書き出しの接頭辞。レビュー役は依頼する役の最初のレビュー依頼まで眠って待つので、
+// 依頼が出ていなければ何も届けていなくて当然（依頼する役が実装・計画の途中の失敗や見積もりの停止を環境の失敗と学ばない）
+const REVIEWERS: Record<string, { requester: string; prefix: string }> = {
+  design_review: { requester: 'design', prefix: 'plan' },
+  exec_review: { requester: 'exec', prefix: 'code' },
+}
+// レビュー役に宛てた依頼が出ているか。答え（findings）の無い round の request がある、または依頼する役の relayed.json がある
+const reviewRequested = (statusDir: string, reviewFiles: string[], role: string): boolean => {
+  const reviewer = Object.hasOwn(REVIEWERS, role) ? REVIEWERS[role] : undefined
+  if (!reviewer) return true
+  if (existsSync(join(statusDir, 'roles', reviewer.requester, 'relayed.json'))) return true
+  const requested = new RegExp(`^${reviewer.prefix}-round-(\\d+)-request\\.md$`)
+  return reviewFiles.some((name) => {
+    const round = requested.exec(name)?.[1]
+    return round !== undefined && !reviewFiles.includes(`${reviewer.prefix}-round-${round}-findings.md`)
+  })
+}
+// dispatch を記録した役のうち、親に何も届けていない役の名前。次の 4 つがすべて成り立つ役:
+// received.json にその dispatch の worker_done が無い / heartbeat.json が無い / relayed.json が無い / review/ に役のファイルが無い /
+// worktree に作業の跡（向き先より進んだコミット・未コミットの変更）が無い（遠くの役・読めない役は見えないので数えない）。
+// レビュー役は、宛てた依頼が出ているときだけ数える（依頼が無ければ眠って待っているだけ）。
+// 起動しなかった役（piamy #1046-1048 の design_review）は status.json が starting のまま残るだけで、これで見分ける
+export const silentRoles = (statusDir: string, checkout: string): string[] => {
+  const workers = asObject(readJson(join(statusDir, 'workers.json')))
+  const roles = asObject(get(workers, 'roles')) ?? {}
+  const received = (asArray(readJson(join(statusDir, 'received.json'))) ?? []).flatMap((e) =>
+    typeof e === 'string' ? [e.split('|')] : [],
+  )
+  let reviewFiles: string[] = []
+  try {
+    reviewFiles = readdirSync(join(statusDir, 'review'))
+  } catch {
+    // review/ が無ければ書き出しも無い
+  }
+  return Object.keys(roles).filter((role) => {
+    const dispatch = asString(get(roles[role], 'dispatch'))
+    if (!dispatch) return false
+    if (received.some((parts) => parts[0] === 'worker_done' && parts[2] === dispatch)) return false
+    if (existsSync(join(statusDir, 'roles', role, 'heartbeat.json'))) return false
+    if (existsSync(join(statusDir, 'roles', role, 'relayed.json'))) return false
+    const output = Object.hasOwn(REVIEW_OUTPUT, role) ? REVIEW_OUTPUT[role] : undefined
+    if (output && reviewFiles.some((name) => output.test(name))) return false
+    if (!reviewRequested(statusDir, reviewFiles, role)) return false
+    // heartbeat を送らない worker もいる（piamy の実機）ので、worktree に作業の跡があれば働いている役とみなす
+    return !roleShowsWork(workers, checkout, role)
+  })
+}
 const finishFailure = (tick: Tick, issue: IssueState): void => {
   if (!canAutoCall('失敗の仕上げ')) return
   if (!issue.failReason || issue.pendingLabel || issue.startAttempt || !owns(tick, issue)) return
@@ -925,6 +980,12 @@ const finishFailure = (tick: Tick, issue: IssueState): void => {
   const reason = issue.failReason + (result?.envFailure ? ` 環境が原因: ${result.envFailure}` : '')
   // 遷移の保存で一緒に残し、続きの tick で遷移が終わったときに読む
   if (result?.envFailure) issue.failEnv = true
+  // 一度も報告しなかった役がいれば、相方が起きていても往復は進まないので環境の失敗とみなす（失敗と見積もりの停止の両方）
+  const silent = silentRoles(issue.statusDir, checkout)
+  if (silent.length) {
+    issue.failEnv = true
+    console.log(`${issue.key}: 親に何も届けなかった役があるので環境の失敗として記録します: ${silent.join(', ')}`)
+  }
   const view = viewIssue(issue.repo, issue.number)
   if (!view) return
   const from = view.labels.includes(STATUS.inProgress) ? STATUS.inProgress : STATUS.ready
@@ -1277,6 +1338,9 @@ const finish = (tick: Tick, issue: IssueState): void => {
     reasons.push('確認できないリポジトリです。')
   if (multi ? targets.some((t) => tick.config.repos[t.repo]?.infra) : options.infra)
     reasons.push('インフラの変更は確認が必要です。')
+  // infra は確認コマンドの指示も変えるので、merge の関門だけを足す設定は別にある
+  if (multi ? targets.some((t) => tick.config.repos[t.repo]?.humanMerge) : options.humanMerge)
+    reasons.push('このリポジトリの PR は人が merge します。')
   if (multi ? statuses.some((s) => s?.state === 'CLOSED') : status.state === 'CLOSED')
     reasons.push('PR が閉じられています。')
   // 記録が無い Issue の向き先は run が実際に使ったものに揃える（戻しの PR と同じ解決）。読めなければ理由を足さない。

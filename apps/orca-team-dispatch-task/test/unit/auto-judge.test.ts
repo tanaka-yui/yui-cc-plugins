@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 
 import type { IssueState } from '../../lib/auto-state.ts'
+import type { Json } from '../../lib/json.ts'
 
 const setup = () => {
   const f = fixture()
@@ -28,7 +29,7 @@ const setup = () => {
       ...extra,
     },
   ]
-  const apply = (value = decision()) => {
+  const apply = (value: Json = decision()) => {
     const file = join(f.dir, 'decisions.json')
     f.put(file, value)
     return f.cli('judge-apply', '--file', file)
@@ -42,6 +43,7 @@ test('AU23 judge-list leases and publishes pending with exact decisions path', (
     assert.equal(result.status, 0, result.stderr)
     const out = JSON.parse(result.stdout)
     assert.equal(out.issues.length, 2)
+    for (const issue of out.issues) assert.equal(issue.specReturned, false)
     assert.equal(out.checkouts['acme/app'], f.raw.repos['acme/app'].checkout)
     assert.equal(out.decisionsFile, join(autoDir('main'), 'judge/decisions.json'))
     assert.deepEqual(JSON.parse(readFileSync(join(autoDir('main'), 'judge/pending.json'), 'utf8')), out)
@@ -224,24 +226,32 @@ test('a non-closing pending label transition yields to a person closing the issu
   }
 })
 
-test('AU29b closed engineering candidates disappear; fresh features are forced to engineering', () => {
-  for (const closed of [true, false]) {
-    const f = setup()
-    try {
-      const state = readState('main')
-      const issue = state.issues['acme/app#7']
-      assert.ok(issue)
-      if (!closed) {
-        issue.category = 'feature'
-        writeState('main', state)
-      } else f.respond('issue_view', { state: 'CLOSED', title: '題', labels: [] })
-      f.apply(f.decision({ route: closed ? 'eng' : 'auto' }))
-      const current = readState('main').issues[issue.key]
-      assert.equal(current?.phase, closed ? undefined : 'eng')
-      if (!closed) assert.ok(current?.reason.includes('新機能'))
-    } finally {
-      f.cleanup()
-    }
+test('AU29b closed engineering candidates disappear', () => {
+  const f = setup()
+  try {
+    f.respond('issue_view', { state: 'CLOSED', title: '題', labels: [] })
+    f.apply(f.decision({ route: 'eng' }))
+    assert.equal(readState('main').issues['acme/app#7'], undefined)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('AU206 a feature label no longer forces engineering', () => {
+  const f = setup()
+  try {
+    edit((i) => {
+      i.category = 'feature'
+      i.returnedFromEng = false
+    })
+    const result = f.apply(f.decision({ route: 'auto' }))
+    assert.equal(result.status, 0, result.stderr)
+    const issue = readState('main').issues['acme/app#7']
+    assert.equal(issue?.phase, 'queued')
+    assert.ok(!issue?.reason.includes('新機能'))
+    assert.equal(issue?.learn?.forced, '')
+  } finally {
+    f.cleanup()
   }
 })
 
@@ -747,5 +757,113 @@ test('AU176 judge-list names the usual base of each related repository', () => {
     assert.deepEqual(issue?.base.usual, { 'acme/app': 'develop', 'other/api': null })
   } finally {
     f.cleanup()
+  }
+})
+
+const specRow = (extra: object = {}) => [
+  {
+    key: 'acme/app#7',
+    generation: 1,
+    route: 'spec',
+    reason: '仕様が足りません',
+    questions: ['文言', '期間'],
+    ...extra,
+  },
+]
+
+test('AU203 spec moves a Ready issue back to Backlog with the questions and waits in phase spec', () => {
+  const f = setup()
+  try {
+    const body = commentFile(f)
+    const result = f.apply(specRow())
+    assert.equal(result.status, 0, result.stderr)
+    const calls = f.calls()
+    assert.ok(calls.indexOf('issue comment') < calls.indexOf('issue edit'))
+    assert.match(calls, /--add-label Backlog --remove-label Ready/)
+    assert.ok(body().includes('文言'))
+    assert.ok(body().includes('期間'))
+    assert.ok(body().trimEnd().endsWith('<!-- orca-auto:backlog:1:needs-spec -->'))
+    const issue = readState('main').issues['acme/app#7']
+    assert.equal(issue?.phase, 'spec')
+    assert.equal(issue?.learn, null)
+    assert.equal(issue?.pendingLabel, null)
+    assert.ok(issue?.endedAt)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('AU204 spec rows are rejected for returned generations and for bad questions', () => {
+  for (const extra of [
+    { questions: [] },
+    { questions: ['1', '2', '3', '4', '5', '6'] },
+    { questions: [''] },
+    { questions: ['a\nb'] },
+    { questions: undefined },
+  ]) {
+    const f = setup()
+    try {
+      const result = f.apply(specRow(extra))
+      assert.equal(result.status, 1, result.stderr)
+      assert.ok(result.stderr.includes('判定を破棄しました'))
+      assert.ok(result.stderr.includes('questions は 1〜5 件の、空でない 1 行の文字列にしてください'), result.stderr)
+      assert.equal(readState('main').issues['acme/app#7']?.phase, 'judging')
+      assert.ok(!f.calls().includes('issue comment'))
+    } finally {
+      f.cleanup()
+    }
+  }
+  for (const flag of ['returnedFromEng', 'specReturned'] as const) {
+    const f = setup()
+    try {
+      edit((i) => {
+        i[flag] = true
+      })
+      const result = f.apply(specRow())
+      assert.equal(result.status, 1, result.stderr)
+      assert.ok(result.stderr.includes('判定を破棄しました'))
+      assert.ok(result.stderr.includes('仕様待ちにできません'), result.stderr)
+      assert.equal(readState('main').issues['acme/app#7']?.phase, 'judging')
+      assert.ok(!f.calls().includes('issue comment'))
+    } finally {
+      f.cleanup()
+    }
+  }
+})
+
+test('AU205 an auto-ready issue is asked in Backlog by comment only and is not listed again', () => {
+  const f = setup()
+  try {
+    edit((i) => {
+      i.autoReady = true
+    })
+    view(f, ['Backlog'])
+    const body = commentFile(f)
+    const result = f.apply(specRow())
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(f.calls().includes('issue comment'))
+    assert.ok(!f.calls().includes('issue edit'))
+    assert.ok(body().includes('orca-auto:backlog:1:needs-spec'))
+    const issue = readState('main').issues['acme/app#7']
+    assert.equal(issue?.phase, 'spec')
+    assert.ok(issue?.endedAt)
+    assert.equal(issue?.learn, null)
+    const listed = f.cli('judge-list')
+    assert.equal(listed.status, 0, listed.stderr)
+    assert.ok(!JSON.parse(listed.stdout).issues.some((i: { key: string }) => i.key === 'acme/app#7'))
+  } finally {
+    f.cleanup()
+  }
+  const g = setup()
+  try {
+    edit((i) => {
+      i.autoReady = true
+    })
+    view(g, ['Backlog'])
+    g.put(join(g.gh, 'issue_comment.rc'), 1)
+    g.apply(specRow())
+    assert.equal(readState('main').issues['acme/app#7']?.phase, 'judging')
+  } finally {
+    g.cleanup()
   }
 })

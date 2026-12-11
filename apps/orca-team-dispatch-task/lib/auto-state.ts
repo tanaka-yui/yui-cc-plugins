@@ -26,6 +26,8 @@ export type Phase =
   | 'failed'
   | 'stopped'
   | 'eng'
+  // 仕様待ち。Backlog に戻して人の答えを待っている（拾い直しは Ready にされたとき）
+  | 'spec'
 export type PrRef = { repo: string; number: number; url: string }
 export type EstimateStop = 'slack' | 'auto' | 'label'
 export type IssueState = {
@@ -75,6 +77,8 @@ export type IssueState = {
   // この世代は slack-issue-intake の spec talk が Ready_Eng から Ready にした（拾うときにコメントの印を読む）。
   // true の世代は、その拾う元の autoMerge が無効なら AI が merge せず、学びに eng-returned を書かない
   intakeReturned: boolean
+  // この世代は仕様待ち（spec）から Ready に戻された。古い状態は false
+  specReturned: boolean
   // 対象ごとの向き先ブランチ。null は既定のブランチ。判定でキューに入るときに決まる
   bases: Record<string, string | null>
   // この世代で向き先を尋ねた（needs-base）。同じ世代では二度尋ねない
@@ -145,6 +149,7 @@ export const readState = (name: string): AutoState => {
         'failed',
         'stopped',
         'eng',
+        'spec',
       ].includes(String(issue.phase)) ||
       typeof issue.generation !== 'number' ||
       !Array.isArray(issue.targets) ||
@@ -172,6 +177,8 @@ export const readState = (name: string): AutoState => {
     else if (typeof issue.autoReady !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     if (issue.intakeReturned === undefined) issue.intakeReturned = false
     else if (typeof issue.intakeReturned !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
+    if (issue.specReturned === undefined) issue.specReturned = false
+    else if (typeof issue.specReturned !== 'boolean') throw new Error(`状態ファイルが壊れています: ${key}`)
     for (const field of ['bases', 'prevBases']) {
       if (issue[field] === undefined) issue[field] = {}
       else {

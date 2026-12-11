@@ -294,6 +294,8 @@ export const STATUS_EVENTS: Record<string, { mention: boolean; template: string 
   failed: { mention: true, template: 'AI の対応が失敗しました（Failed）\n{issue}\n\n{comment}' },
   stalled: { mention: true, template: 'AI の作業が進んでいません\n{issue}\n\n{comment}' },
   'needs-base': { mention: true, template: '向き先のブランチを教えてください\n{issue}\n\n{comment}' },
+  // 仕様が決まっていないので、人に確認したいことを尋ねる（答え方はコメントに書いてある）
+  'needs-spec': { mention: true, template: '仕様を確認させてください\n{issue}\n\n{comment}' },
   // 見積もり時間を超えた。止めずに、続けるか止めるかを尋ねる（答え方はコメントに書いてある）
   'over-estimate': {
     mention: true,
@@ -306,10 +308,11 @@ export const STATUS_EVENTS: Record<string, { mention: boolean; template: string 
   },
 }
 // ステータスが変わらなくても書く event（stalled・over-estimate・estimate-extended はラベルが In progress のまま、
-// needs-base は Backlog のまま、estimate-stopped は人が先に Failed にしたときラベルの変化と別の回に届く）
+// needs-base と needs-spec は Backlog のまま、estimate-stopped は人が先に Failed にしたときラベルの変化と別の回に届く）
 export const STATUS_EVENTS_WITHOUT_CHANGE: readonly string[] = [
   'stalled',
   'needs-base',
+  'needs-spec',
   'over-estimate',
   'estimate-extended',
   'estimate-stopped',
@@ -450,8 +453,12 @@ export const SPEC_SECTION_END = '<!-- slack-issue-intake:spec-section-end -->'
 export const SLACK_TEXT_MAX = 4000
 // confirm の投稿の先頭に付けるメンション（<@ID> など）に見込む文字数
 export const SPEC_MENTION_RESERVE_CHARS = 40
-// collect が engReason にする、orca-team-dispatch-task が Ready_Eng にしたときのマーカーの event
-export const SPEC_ENG_REASON_EVENT = 'judged'
+// collect が judgeReason にする、orca-team-dispatch-task のコメントのマーカーの event。
+// Ready_Eng は判定（judged）、Backlog は仕様待ちで聞きたいこと（needs-spec）
+export const SPEC_REASON_EVENTS: Readonly<Record<(typeof SPEC_STATUSES)[number], string>> = {
+  [STATUS_BACKLOG]: 'needs-spec',
+  [STATUS_READY_ENG]: 'judged',
+}
 // spec talk の添付を置く、run の files の下のディレクトリ名の接頭辞（submission の id のディレクトリと分ける）
 export const SPEC_FILES_DIR_PREFIX = 'spec-'
 export const SPEC_TEXT = {

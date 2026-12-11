@@ -13,6 +13,12 @@ export const INTAKE_SPEC_CANCEL_MARKER_PREFIX = 'slack-issue-intake:spec-ready-c
 const TRUSTED_ASSOCIATIONS: readonly string[] = ['OWNER', 'MEMBER', 'COLLABORATOR']
 const JUDGED_SLUG = STATUS_LABELS.find((label) => label.name === statusOfEvent('judged'))?.slug ?? ''
 const JUDGED_MARKER = new RegExp(`^<!-- orca-auto:${JUDGED_SLUG}:([1-9][0-9]*):judged -->$`)
+// 仕様待ち（needs-spec）の印。判定の印と同じく、intake の合意の起点になる
+const NEEDS_SPEC_SLUG = STATUS_LABELS.find((label) => label.name === statusOfEvent('needs-spec'))?.slug ?? ''
+const NEEDS_SPEC_MARKER = new RegExp(`^<!-- orca-auto:${NEEDS_SPEC_SLUG}:([1-9][0-9]*):needs-spec -->$`)
+// 合意の起点になる印（判定か仕様待ち）
+const BASE_MARKERS: readonly RegExp[] = [JUDGED_MARKER, NEEDS_SPEC_MARKER]
+const isBaseMarker = (line: string): boolean => BASE_MARKERS.some((marker) => marker.test(line))
 // orca の印（事象を問わない）。世代を読む
 const ORCA_MARKER = /^<!-- orca-auto:[^:\s]+:([1-9][0-9]*):[^:\s]+ -->$/
 const generationOf = (line: string, marker: RegExp): number => Number(marker.exec(line)?.[1] ?? 0)
@@ -38,7 +44,8 @@ const specMarker = (line: string, prefix: string): string | null => {
   return parts.length === 2 && parts.every(Boolean) ? parts.join(':') : null
 }
 
-// 最新の判定のコメントより後に intake の spec-ready の印があり、同じ合意の cancel がその後に無ければ true。
+// 最新の判定（または仕様待ち）のコメントより後に intake の spec-ready の印があり、
+// 同じ合意の cancel がその後に無ければ true。
 // 印の後に判定より新しい世代の orca の印があれば、その印は拾い直した世代で使い終えている（古い世代の印は数えない）
 export const intakeReturnedFrom = (comments: IssueComment[], trustedLogins: readonly string[]): boolean => {
   const logins = trustedLogins.map((login) => login.toLowerCase())
@@ -47,9 +54,9 @@ export const intakeReturnedFrom = (comments: IssueComment[], trustedLogins: read
       ? lastLine(comment.body)
       : '',
   )
-  const judged = lines.findLastIndex((line) => JUDGED_MARKER.test(line))
+  const judged = lines.findLastIndex(isBaseMarker)
   if (judged < 0) return false
-  const generation = generationOf(lines[judged] ?? '', JUDGED_MARKER)
+  const generation = generationOf(lines[judged] ?? '', ORCA_MARKER)
   return lines.some((line, i) => {
     const agreement = i > judged ? specMarker(line, INTAKE_SPEC_MARKER_PREFIX) : null
     return (

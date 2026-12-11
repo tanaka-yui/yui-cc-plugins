@@ -62,6 +62,7 @@ const makeIssue = (repo: string, row: ReadyIssue, pick: string): IssueState => (
   returnedFromEng: false,
   autoReady: false,
   intakeReturned: false,
+  specReturned: false,
   bases: {},
   baseAsked: false,
   prevBases: {},
@@ -192,7 +193,7 @@ export const syncIssues = (
       } else if (
         !issue.cleanupPending &&
         !issue.pendingLabel &&
-        ['failed', 'stopped', 'eng', 'review', 'done'].includes(issue.phase)
+        ['failed', 'stopped', 'eng', 'spec', 'review', 'done'].includes(issue.phase)
       ) {
         const intake = readIntake(source.repo, row.number)
         if (intake === null) {
@@ -243,6 +244,7 @@ export const syncIssues = (
           returnedFromEng: from === 'eng' || intake.agreed,
           autoReady: false,
           intakeReturned: intake.returned,
+          specReturned: from === 'spec',
           bases: {},
           baseAsked: false,
           host: null,
@@ -313,7 +315,7 @@ export const syncIssues = (
     }
     const source = sources.find((s) => s.repo === issue.repo)
     const pick = source?.pick ?? STATUS.ready
-    const tombstone = ['done', 'failed', 'stopped', 'eng'].includes(issue.phase)
+    const tombstone = ['done', 'failed', 'stopped', 'eng', 'spec'].includes(issue.phase)
     if (
       tombstone &&
       (issue.cleanupPending ||
@@ -334,6 +336,15 @@ export const syncIssues = (
         if (issue.phase === 'eng') onEnd?.(issue, 'eng-kept', view.labels)
         delete state.issues[key]
         result.dropped.push(key)
+      } else if (
+        issue.phase === 'spec' &&
+        view.state !== 'CLOSED' &&
+        !view.labels.includes(STATUS.backlog) &&
+        !view.labels.includes(pick)
+      ) {
+        // 仕様待ちの Issue を人が Backlog でも Ready でもないステータスにした。学びは書かず、止めた Issue として残す
+        issue.phase = 'stopped'
+        issue.updatedAt = now
       }
     } else if (issue.phase === 'judging' || issue.phase === 'queued') {
       if (view.state === 'CLOSED') {

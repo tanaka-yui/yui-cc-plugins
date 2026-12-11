@@ -165,7 +165,14 @@ export const applySpecDecision = async (
   const patch: Partial<SpecTalkRow> =
     d.action === 'reply'
       ? { state: 'waiting', rounds: current.rounds + 1, summary: null, confirmTs: null }
-      : { state: 'confirming', rounds: current.rounds + 1, summary: d.summary, confirmTs: posted.ts }
+      : {
+          state: 'confirming',
+          rounds: current.rounds + 1,
+          summary: d.summary,
+          confirmTs: posted.ts,
+          // ready とラベルの付け替えは、このときのステータスから Ready にする
+          fromStatus: item.status,
+        }
   const at = now()
   return saveSpecTalk(
     rt.db,
@@ -238,7 +245,11 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     const o = asObject(parseJson(r.stdout))
     return o ? { ok: true, value: o } : { ok: false, error: 'Issue の応答が不正です' }
   }
-  // 今のステータスラベル（currentStatus）、Ready が付いているか、閉じているか
+  // confirm を出したときのステータス（前の版の行は Ready_Eng）。Ready にするとき、これを外す
+  const fromOf = (row: SpecTalkRow): string => row.fromStatus ?? STATUS_READY_ENG
+  // 今のステータスラベル、Ready が付いているか、閉じているか。status は currentStatus だが、元のステータスと Ready が
+  // 両方付いた（付け替えが途中で止まった）ときは元のステータスにする（Backlog は優先順が Ready より後なので、
+  // そのままでは Ready に見えて元のラベルが残る）
   const labelState = async (
     row: SpecTalkRow,
   ): Promise<{ ok: true; status: string | null; hasReady: boolean; closed: boolean } | StepFailure> => {
@@ -248,10 +259,12 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
     const state = asString(read.value.state)
     if (!labels || state === null) return { ok: false, error: 'Issue の応答が不正です' }
     const names = labels.map((l) => asString(get(l, 'name')) ?? '')
+    const has = (label: string): boolean => names.some((n) => n.toLowerCase() === label.toLowerCase())
+    const status = currentStatus(names)
     return {
       ok: true,
-      status: currentStatus(names),
-      hasReady: names.some((n) => n.toLowerCase() === STATUS_READY.toLowerCase()),
+      status: status === STATUS_READY && has(fromOf(row)) ? fromOf(row) : status,
+      hasReady: has(STATUS_READY),
       closed: state.toUpperCase() === 'CLOSED',
     }
   }
@@ -309,14 +322,14 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
       if (read.closed) return cancel(row, agreedTs)
       if (read.status === STATUS_READY) return { ok: true, patch: {} }
       // 人が先にほかのステータスにした。付け替えない
-      if (read.status !== STATUS_READY_ENG) return cancel(row, agreedTs)
-      // Ready を足してから Ready_Eng を外す。途中で止まっても Ready_Eng（と Ready）が残り、次の回にここから続ける
-      // （両方あれば currentStatus は Ready_Eng を返す）
+      if (read.status !== fromOf(row)) return cancel(row, agreedTs)
+      // Ready を足してから元のステータス（Ready_Eng か Backlog）を外す。途中で止まっても元のステータス（と Ready）が
+      // 残り、次の回にここから続ける（labelState は両方あれば元のステータスを返す）
       if (!read.hasReady) {
         const added = await editLabel(row, '--add-label', STATUS_READY)
         if (!added.ok) return added
       }
-      const removed = await editLabel(row, '--remove-label', STATUS_READY_ENG)
+      const removed = await editLabel(row, '--remove-label', fromOf(row))
       return removed.ok ? { ok: true, patch: {} } : removed
     }
     // スレッドへの知らせ。届かなくても Ready にする（返信の転記と同じく、知らせはやり直さない）
@@ -339,6 +352,7 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
               rounds: 0,
               summary: null,
               confirmTs: null,
+              fromStatus: null,
               agreedTs: null,
               agreedName: null,
               step: null,
@@ -373,7 +387,7 @@ export const driveSpec = async (ctx: DriveContext, start: SpecTalkRow): Promise<
               return failed(
                 ctx,
                 current,
-                `${e}（Ready を外せなかったので、Ready と Ready_Eng が両方残っているかもしれません。Ready の印は打ち消していません）`,
+                `${e}（Ready を外せなかったので、Ready と ${fromOf(current)} が両方残っているかもしれません。Ready の印は打ち消していません）`,
               )
           }
           const cancelled = await cancel(current, fresh.agreedTs)

@@ -1,7 +1,7 @@
-// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P11
-// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C11
-// apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9
-// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A20
+// メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P12
+// collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C12
+// apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9・SPK-D10
+// apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A21
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
 import { loadConfig, saveConfig } from '../lib/config.ts'
@@ -313,6 +313,25 @@ test('SPK-P5 confirming のまま Backlog に戻れば waiting になり、ま�
   assert.equal(row?.rounds, 2)
 })
 
+test('SPK-P12 Backlog から出した confirming は Backlog のままなら confirming を保ち、Ready_Eng から出した confirming は Backlog で waiting になる', async (t) => {
+  const f = await fixture(t, { labels: ['Backlog'], comments: [needsSpec(500, '配色が決まっていません')] })
+  await f.poll()
+  f.reply([{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+  await f.poll()
+  f.setTalk({ state: 'confirming', summary: 'まとめ', confirmTs: later(11), rounds: 2, fromStatus: 'Backlog' })
+  const r = await f.poll()
+  assert.match(r.stdout, /agent_work=0/, r.stderr)
+  const row = f.talk()
+  assert.equal(row?.state, 'confirming')
+  assert.equal(row?.summary, 'まとめ')
+  assert.equal(row?.confirmTs, later(11))
+  // Ready_Eng から出したまとめは、Backlog に動いたら今までどおり waiting
+  f.setTalk({ fromStatus: 'Ready_Eng' })
+  await f.poll()
+  assert.equal(f.talk()?.state, 'waiting')
+  assert.equal(f.talk()?.summary, null)
+})
+
 test('SPK-P10 confirming から Backlog を経て Ready_Eng に戻ったあとの合意のメンションには ready を使えない', async (t) => {
   const f = await fixture(t, { labels: ['Ready_Eng'], comments: [judged(500, '方針が決まっていません')] })
   await f.poll()
@@ -451,7 +470,7 @@ test('SPK-C1 work.json に specs が入る', async (t) => {
   assert.equal(spec?.key, 'acme/app#42')
   assert.equal(spec?.status, 'Ready_Eng')
   assert.deepEqual(spec?.issue, { repo: 'acme/app', number: 42, title: ISSUE_TITLE, body: ISSUE_BODY })
-  assert.equal(spec?.engReason, '画面の配色の方針が決まっていません')
+  assert.equal(spec?.judgeReason, '画面の配色の方針が決まっていません')
   assert.deepEqual(spec?.thread, [
     { from: 'bot', name: null, text: '前の答えです', attachments: [] },
     { from: 'human', name: `name-${REPORTER}`, text: `@name-${BOT_USER} 赤にしてください xoxb-***`, attachments: [] },
@@ -468,12 +487,12 @@ test('SPK-C1 work.json に specs が入る', async (t) => {
   assert.equal(row?.collectedTs, later(10))
 })
 
-test('SPK-C2 判定のコメントが無い Ready_Eng は engReason が null', async (t) => {
+test('SPK-C2 判定のコメントが無い Ready_Eng は judgeReason が null', async (t) => {
   const f = await fixture(t, { labels: ['Ready_Eng'] })
   await pendingTalk(f, [{ ts: later(10), user: 'UOTHER001', text: mention('手で Ready_Eng にした Issue です') }])
   const { r, work } = await f.collect()
   assert.equal(r.code, 0, r.stderr)
-  assert.equal(work?.specs[0]?.engReason, null)
+  assert.equal(work?.specs[0]?.judgeReason, null)
   // 起票者ではない人のメンション
   assert.equal(work?.specs[0]?.latestFromApprover, false)
 })
@@ -488,13 +507,13 @@ test('SPK-C3 信じられない書き手の判定のマーカーは理由に使�
   })
   await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
   const { work } = await f.collect()
-  assert.equal(work?.specs[0]?.engReason, '信じられる判定')
+  assert.equal(work?.specs[0]?.judgeReason, '信じられる判定')
   const only = await fixture(t, {
     labels: ['Ready_Eng'],
     comments: [judged(501, 'なりすました判定', { association: 'NONE', login: 'stranger' })],
   })
   await pendingTalk(only, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
-  assert.equal((await only.collect()).work?.specs[0]?.engReason, null)
+  assert.equal((await only.collect()).work?.specs[0]?.judgeReason, null)
 })
 
 // orca-team-dispatch-task のマーカー付きのコメント（marker は世代と事象を含む最後の行）
@@ -511,11 +530,11 @@ const orcaComment = (
   created_at: '2026-11-10T00:00:00Z',
 })
 
-test('SPK-C11 判定のあとに orca がより新しい世代の印を書いていれば、その判定は engReason に使わない', async (t) => {
+test('SPK-C11 判定のあとに orca がより新しい世代の印を書いていれば、その判定は judgeReason に使わない', async (t) => {
   const reason = async (comments: JsonObject[]): Promise<string | null | undefined> => {
     const f = await fixture(t, { labels: ['Ready_Eng'], comments })
     await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
-    return (await f.collect()).work?.specs[0]?.engReason
+    return (await f.collect()).work?.specs[0]?.judgeReason
   }
   // gen1 で Ready_Eng → 人が戻して gen2 が走った → そのあとエンジニアが手で Ready_Eng にした。答えるだけにする
   assert.equal(
@@ -545,6 +564,36 @@ test('SPK-C11 判定のあとに orca がより新しい世代の印を書いて
   )
 })
 
+// orca-team-dispatch-task が仕様待ちで Backlog にしたときの、聞きたいことのコメント
+const needsSpec = (id: number, reason: string, generation = 1, author = { association: 'MEMBER', login: 'orca-bot' }) =>
+  orcaComment(id, reason, `backlog:${generation}:needs-spec`, author)
+
+test('SPK-C12 needs-spec のコメントがある Backlog の Issue は、その聞きたいことを judgeReason にする', async (t) => {
+  const reason = async (comments: JsonObject[], labels = ['Backlog']): Promise<string | null | undefined> => {
+    const f = await fixture(t, { labels, comments })
+    await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('相談です') }])
+    return (await f.collect()).work?.specs[0]?.judgeReason
+  }
+  assert.equal(
+    await reason([needsSpec(500, '- 配色はどうしますか\n- 対象の画面はどれですか')]),
+    '- 配色はどうしますか\n- 対象の画面はどれですか',
+  )
+  // 印の無い Backlog は答えるだけ
+  assert.equal(await reason([]), null)
+  assert.equal(await reason([orcaComment(500, '別のコメント', 'backlog:1:created')]), null)
+  // 信じられない書き手の印は読まない
+  assert.equal(await reason([needsSpec(500, 'なりすまし', 1, { association: 'NONE', login: 'stranger' })]), null)
+  // needs-spec より新しい世代の orca の印があれば（orca が拾い直したあと）読まない。同じ世代の印では消えない
+  assert.equal(await reason([needsSpec(500, '聞きたいこと'), orcaComment(501, '開始', 'in-progress:2:started')]), null)
+  assert.equal(
+    await reason([needsSpec(500, '聞きたいこと'), orcaComment(501, '開始', 'in-progress:1:started')]),
+    '聞きたいこと',
+  )
+  // Ready_Eng の Issue は judged だけを読み、Backlog の needs-spec は読まない（逆も同じ）
+  assert.equal(await reason([needsSpec(500, '聞きたいこと')], ['Ready_Eng']), null)
+  assert.equal(await reason([judged(500, '判定の理由')]), null)
+})
+
 test('SPK-C4 何度答えた行も打ち切らず、答えた回数だけを渡す', async (t) => {
   const f = await fixture(t, { labels: ['Backlog'] })
   await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('まだ相談です') }])
@@ -552,7 +601,7 @@ test('SPK-C4 何度答えた行も打ち切らず、答えた回数だけを渡�
   const { work } = await f.collect()
   const spec = work?.specs[0]
   assert.equal(spec?.status, 'Backlog')
-  assert.equal(spec?.engReason, null)
+  assert.equal(spec?.judgeReason, null)
   assert.equal(spec?.roundsAnswered, 50)
   assert.equal(spec?.confirmed, '前に出したまとめ')
   assert.equal(f.talk()?.state, 'pending')
@@ -667,6 +716,43 @@ test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わ�
   assert.doesNotMatch(bad.stderr, /xoxb-123-secret/)
   assert.equal(f.posts().length, posted)
   assert.equal(f.talk()?.state, 'pending')
+})
+
+test('SPK-D10 needs-spec のある Backlog の item は confirm と ready を使え、理由が無い Backlog では断る', async (t) => {
+  const f = await fixture(t, {
+    labels: ['Backlog'],
+    comments: [needsSpec(500, '配色が決まっていません')],
+    marked: true,
+  })
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('赤でお願いします') }])
+  const { work } = await f.collect()
+  const runId = work?.runId ?? assert.fail('work.json がありません')
+  assert.equal(work?.specs[0]?.status, 'Backlog')
+  // まとめを出す前の ready は、Backlog でも断る（まとめが先）
+  const early = await f.apply(runId, { runId, decisions: [], specs: [{ key: 'acme/app#42', action: 'ready' }] })
+  assert.equal(early.code, 3)
+  assert.match(early.stderr, /key=acme\/app#42 ready はまとめを出したあと/)
+  const confirmed = await f.apply(runId, {
+    runId,
+    decisions: [],
+    specs: [{ key: 'acme/app#42', action: 'confirm', message: 'まとめました', summary: '- 赤にする' }],
+  })
+  assert.equal(confirmed.code, 0, confirmed.stderr)
+  assert.equal(f.talk()?.state, 'confirming')
+  // confirm を適用したときのステータスを残す（ready と最後のラベルの付け替えが使う）
+  assert.equal(f.talk()?.fromStatus, 'Backlog')
+  const plain = await fixture(t, { labels: ['Backlog'] })
+  await pendingTalk(plain, [{ ts: later(10), user: REPORTER, text: mention('赤でお願いします') }])
+  const w = (await plain.collect()).work
+  const id = w?.runId ?? assert.fail('work.json がありません')
+  const refused = await plain.apply(id, {
+    runId: id,
+    decisions: [],
+    specs: [{ key: 'acme/app#42', action: 'confirm', message: 'まとめました', summary: '- 赤にする' }],
+  })
+  assert.equal(refused.code, 3)
+  assert.match(refused.stderr, /key=acme\/app#42 confirm は判定の理由がある/)
+  assert.equal(plain.talk()?.state, 'pending')
 })
 
 const KEY = 'acme/app#42'
@@ -1182,4 +1268,96 @@ test('SPK-A20 ラベルの段で上限に達したとき Ready が残ってい�
   assert.ok(!g.issueNow().comments.some((c) => lastLine(c) === specCancelMarker(CHANNEL, later(10))))
   assert.equal(g.talk()?.state, 'ended')
   assert.match(g.talk()?.lastError ?? '', /Ready と Ready_Eng が両方残っているかもしれません/)
+})
+
+// 仕様待ちで Backlog にされた Issue（本文の最後の行は intake の印）
+const backlogFixture = (t: Parameters<typeof fixture>[0]) =>
+  fixture(t, { labels: ['Backlog'], comments: [needsSpec(500, '配色の方針が決まっていません')], marked: true })
+
+test('SPK-A21 needs-spec の Backlog の Issue で合意すると、本文に仕様を足し、印付きのコメントを書き、Ready を足して Backlog を外す', async (t) => {
+  const f = await backlogFixture(t)
+  await f.poll()
+  const runId = await agree(f, [], 10, SUMMARY)
+  assert.equal(f.talk()?.fromStatus, 'Backlog')
+  const gh = f.ghCalls().length
+  const before = f.posts().length
+  const r = await decide(f, runId, { action: 'ready' })
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /^spec key=acme\/app#42 state=ready$/m)
+  const now = f.issueNow()
+  assert.equal(now.body, `${ISSUE_BODY}\n\n${section(20, SUMMARY)}\n\n${issueMarker(CHANNEL, f.thread)}`)
+  assert.equal(lastLine(now.comments.at(-1) ?? ''), specReadyMarker(CHANNEL, later(20)))
+  assert.deepEqual(now.labels, ['from-slack', 'Ready'])
+  // 順は Ready_Eng の例と同じ。Ready を足してから Backlog を外す
+  const writes = f
+    .ghCalls()
+    .slice(gh)
+    .filter((c) => ['issue edit', 'issue comment'].includes(c.argv.slice(0, 2).join(' ')))
+    .map((c) => c.argv.find((a) => a.startsWith('--') && a !== '--repo'))
+  assert.deepEqual(writes, ['--body-file', '--body', '--add-label', '--remove-label'])
+  const removed = editCalls(f).find((c) => c.argv.includes('--remove-label'))
+  assert.ok(removed?.argv.includes('Backlog'))
+  assert.deepEqual(f.posts().slice(before), [{ text: `<@${REPORTER}> ${SPEC_TEXT.readyThread}`, thread: f.thread }])
+  assert.equal(f.talk()?.state, 'ready')
+  // 次の poll は Backlog → Ready の変化を知らせない（spec talk が自分で知らせた）
+  await f.poll()
+  assert.deepEqual(f.posts().slice(before), [{ text: `<@${REPORTER}> ${SPEC_TEXT.readyThread}`, thread: f.thread }])
+
+  // 人が先に Ready_Eng にしていたら、付け替えず cancel の印を書いて ended
+  const g = await backlogFixture(t)
+  await g.poll()
+  const id = await agree(g, [], 10, SUMMARY)
+  g.relabel(['Ready_Eng'])
+  const cancelled = await decide(g, id, { action: 'ready' })
+  assert.equal(cancelled.code, 0, cancelled.stderr)
+  assert.match(cancelled.stdout, /^spec key=acme\/app#42 state=ended$/m)
+  assert.deepEqual(g.issueNow().labels, ['from-slack', 'Ready_Eng'])
+  assert.equal(editCalls(g).filter((c) => c.argv.includes('--add-label')).length, 0)
+  assert.equal(lastLine(g.issueNow().comments.at(-1) ?? ''), specCancelMarker(CHANNEL, later(20)))
+  assert.equal(g.talk()?.state, 'ended')
+})
+
+test('SPK-A22 Backlog の付け替えが途中で止まって Ready と Backlog が両方付いていても、Backlog を外して続ける', async (t) => {
+  const f = await backlogFixture(t)
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('OK') }])
+  f.setTalk({
+    state: 'readying',
+    step: 'label',
+    stepAt: NOW,
+    summary: SUMMARY,
+    confirmTs: later(5),
+    agreedTs: later(10),
+    agreedName: 'name',
+    fromStatus: 'Backlog',
+  })
+  f.relabel(['Backlog', 'Ready'])
+  const gh = editCalls(f).length
+  await f.poll()
+  assert.deepEqual(f.issueNow().labels, ['from-slack', 'Ready'])
+  const edits = editCalls(f).slice(gh)
+  assert.equal(edits.length, 1)
+  assert.ok(edits[0]?.argv.includes('--remove-label'))
+  assert.equal(f.talk()?.state, 'ready')
+})
+
+test('SPK-A23 Backlog の会話で Ready も外せなかったときの lastError は、残りうるラベルを Ready と Backlog と書く', async (t) => {
+  const f = await backlogFixture(t)
+  await pendingTalk(f, [{ ts: later(10), user: REPORTER, text: mention('OK') }])
+  f.setTalk({
+    state: 'readying',
+    step: 'label',
+    stepAt: NOW,
+    summary: SUMMARY,
+    confirmTs: later(5),
+    agreedTs: later(10),
+    agreedName: 'name',
+    fromStatus: 'Backlog',
+    attempts: STATUS_MAX_ATTEMPTS - 1,
+  })
+  f.relabel(['Backlog', 'Ready'])
+  await f.poll({ FAKE_GH_EDIT: 'fail' })
+  assert.deepEqual(f.issueNow().labels, ['from-slack', 'Backlog', 'Ready'])
+  assert.equal(f.talk()?.state, 'ended')
+  assert.match(f.talk()?.lastError ?? '', /Ready と Backlog が両方残っているかもしれません/)
+  assert.doesNotMatch(f.talk()?.lastError ?? '', /Ready_Eng/)
 })

@@ -9,7 +9,7 @@ import { AUTO_GITHUB_PAGE_SIZE, AUTO_TIMELINE_MAX_PAGES, github, readGithub } fr
 import { autoRun as run } from './auto-paths.ts'
 import { workerLastChange } from './awaiting.ts'
 import { readJson } from './fs.ts'
-import { asArray, asObject, asString, get } from './json.ts'
+import { asArray, asObject, asString, get, type JsonObject } from './json.ts'
 import { repoTargets, roleWorktrees } from './multi-repo.ts'
 import { STATUS_LABELS } from './status.ts'
 
@@ -178,6 +178,32 @@ export const readIssueComments = (repo: string, number: number): IssueComment[] 
 
 const git = (dir: string, ...args: string[]) => run('git', ['-C', dir, ...args])
 const count = (stdout: string): number => stdout.split('\n').filter((line) => line.trim()).length
+// worktree の向き先からの変更（コミット数・変更したファイル数・未コミット数）。読めなければ null
+const worktreeChanges = (dir: string, base: string): { commits: number; files: number; uncommitted: number } | null => {
+  const commits = git(dir, 'rev-list', '--count', `refs/remotes/origin/${base}..HEAD`)
+  const files = git(dir, 'diff', '--name-only', `refs/remotes/origin/${base}...HEAD`)
+  if (commits.rc !== 0 || files.rc !== 0) return null
+  const dirty = git(dir, 'status', '--porcelain')
+  return {
+    commits: Number(commits.stdout.trim()) || 0,
+    files: count(files.stdout),
+    uncommitted: dirty.rc === 0 ? count(dirty.stdout) : 0,
+  }
+}
+// 役の worktree に作業の跡（向き先より進んだコミット、または未コミットの変更）があるか。
+// 遠くのマシンの役・worktree を読めない役は見えないので、あるものとして数える（保守的。今までどおり failed で学ぶ）
+export const roleShowsWork = (workers: JsonObject | null, checkout: string, role: string): boolean => {
+  if (asString(get(workers, 'roles', role, 'environment'))) return true
+  const worktrees = roleWorktrees(workers, checkout, role)
+  if (!worktrees.length) return true
+  const targets = repoTargets(workers, checkout)
+  return worktrees.some((w) => {
+    const base = targets.find((t) => t.repo === w.repo)?.integrationBranch ?? ''
+    if (!w.worktreePath || !existsSync(w.worktreePath) || !base) return true
+    const changes = worktreeChanges(w.worktreePath, base)
+    return !changes || changes.commits > 0 || changes.uncommitted > 0
+  })
+}
 export type EstimateFacts = {
   // コメントに書く事実の行
   facts: string[]
@@ -207,17 +233,14 @@ export const estimateFacts = (issue: IssueState, checkout: string, now: string):
         facts.push(`変更: ${repo} の作業場所を読めません`)
         continue
       }
-      const range = `refs/remotes/origin/${base}..HEAD`
-      const commits = git(w.worktreePath, 'rev-list', '--count', range)
-      const files = git(w.worktreePath, 'diff', '--name-only', `refs/remotes/origin/${base}...HEAD`)
-      const dirty = git(w.worktreePath, 'status', '--porcelain')
-      if (commits.rc !== 0 || files.rc !== 0) {
+      const changes = worktreeChanges(w.worktreePath, base)
+      if (!changes) {
         facts.push(`変更: ${repo} のブランチを読めません`)
         continue
       }
-      const uncommitted = dirty.rc === 0 ? count(dirty.stdout) : 0
+      const { commits, files, uncommitted } = changes
       facts.push(
-        `変更: ${repo} のブランチ ${w.branch} にコミット ${Number(commits.stdout.trim()) || 0} 件・変更したファイル ${count(files.stdout)} 件${uncommitted ? `（ほかに未コミットの変更 ${uncommitted} 件）` : ''}`,
+        `変更: ${repo} のブランチ ${w.branch} にコミット ${commits} 件・変更したファイル ${files} 件${uncommitted ? `（ほかに未コミットの変更 ${uncommitted} 件）` : ''}`,
       )
     }
   const last = workerLastChange(issue.statusDir)
