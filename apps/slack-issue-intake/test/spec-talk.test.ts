@@ -1,6 +1,6 @@
 // メンションを spec talk として記録し、ステータスの変化に合わせて閉じる（lib/spec-talk.ts）。SPK-P1〜SPK-P12
 // collect が pending の行を work.json の specs に入れる（lib/spec-work.ts）。SPK-C1〜SPK-C12
-// apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9・SPK-D10
+// apply が spec の決定を検査する（lib/spec-decisions.ts）。SPK-D9・SPK-D12
 // apply と poll が spec の決定を投稿し、合意した仕様を本文に足して Ready にする（lib/spec-drive.ts）。SPK-A1〜SPK-A21
 // 1 回目の poll で statusSync が issue_status2 に今のラベルを記録し、relayReplies がスレッドの読み取り位置を記録する。
 // メンションは 2 回目からの poll で転記され、spec talk になる
@@ -718,7 +718,7 @@ test('SPK-D9 apply は spec の決定の誤りを submission の誤りと合わ�
   assert.equal(f.talk()?.state, 'pending')
 })
 
-test('SPK-D10 needs-spec のある Backlog の item は confirm と ready を使え、理由が無い Backlog では断る', async (t) => {
+test('SPK-D12 needs-spec のある Backlog の item は confirm と ready を使え、理由が無い Backlog では断る', async (t) => {
   const f = await fixture(t, {
     labels: ['Backlog'],
     comments: [needsSpec(500, '配色が決まっていません')],

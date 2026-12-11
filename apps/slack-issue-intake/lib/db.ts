@@ -4,6 +4,7 @@ import {
   META_LABELS_HASH,
   META_STATUS_CURSOR,
   SOURCE_LABEL,
+  SPEC_STATUSES,
   SQLITE_BUSY_TIMEOUT_MS,
   statusCursorKey,
   USER_NAME_TTL_HOURS,
@@ -16,6 +17,7 @@ import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
 import type { SQLInputValue, SQLOutputValue } from 'node:sqlite'
+import type { SpecStatus } from './defaults.ts'
 import type { JsonObject } from './json.ts'
 import type {
   FileRef,
@@ -412,7 +414,7 @@ export type SpecTalkRow = {
   summary: string | null
   confirmTs: string | null
   // confirm を適用したときの Issue のステータス（Ready_Eng か Backlog）。null は前の版の行で、Ready_Eng として扱う
-  fromStatus: string | null
+  fromStatus: SpecStatus | null
   agreedTs: string | null
   agreedName: string | null
   step: ReadyStep | null
@@ -421,6 +423,8 @@ export type SpecTalkRow = {
   lastError: string | null
   updatedAt: string
 }
+// from_status は SPEC_STATUSES のどれかだけを読む。知らない値は前の版の行と同じ null（Ready_Eng 扱い）にする
+const specStatusOf = (value: string | null): SpecStatus | null => SPEC_STATUSES.find((s) => s === value) ?? null
 const specTalkRow = (r: Row): SpecTalkRow => ({
   repo: String(r.repo),
   issueNumber: Number(r.issue_number),
@@ -434,7 +438,7 @@ const specTalkRow = (r: Row): SpecTalkRow => ({
   rounds: Number(r.rounds),
   summary: nullable(r, 'summary'),
   confirmTs: nullable(r, 'confirm_ts'),
-  fromStatus: nullable(r, 'from_status'),
+  fromStatus: specStatusOf(nullable(r, 'from_status')),
   agreedTs: nullable(r, 'agreed_ts'),
   agreedName: nullable(r, 'agreed_name'),
   step: nullable(r, 'step') as ReadyStep | null,

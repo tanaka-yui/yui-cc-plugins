@@ -431,6 +431,15 @@ test('DB-SP5 confirm_ts と from_status の無い前の spec_talks には列を�
   openDb(file).close()
 })
 
+test('DB-SP7 from_status は Backlog・Ready_Eng だけを読み、知らない値は null（Ready_Eng 扱い）にする', () => {
+  const { db, token } = setup()
+  assert.equal(saveSpecTalk(db, token, specTalk({ fromStatus: 'Backlog' }), NOW, null), true)
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.fromStatus, 'Backlog')
+  db.prepare("UPDATE spec_talks SET from_status='Ready' WHERE repo='acme/app' AND issue_number=42").run()
+  assert.equal(getSpecTalk(db, 'acme/app', 42)?.fromStatus, null)
+  db.close()
+})
+
 test('DB-SP6 from_status の無い前の spec_talks を開くと列が足され、既存の行は fromStatus が null になる', () => {
   const file = join(tempHome(), 'db')
   // confirm_ts まである、from_status を足す前の形の表と、既存の 1 行

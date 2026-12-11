@@ -1,5 +1,5 @@
 import { mentionPrefix } from './config.ts'
-import { advanceCursor, getIssueStatus, getMeta, issueKey, saveIssueStatus, trackedIssues } from './db.ts'
+import { advanceCursor, getIssueStatus, getMeta, getSpecTalk, issueKey, saveIssueStatus, trackedIssues } from './db.ts'
 import {
   ADOPTED_LABEL,
   ERROR_DEADLINE,
@@ -135,7 +135,16 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
     // spec talk が合意の印のコメントを書いてから Ready にした場合は、spec talk 自身がスレッドへ知らせるので重ねない。
     // 印は intake 自身（config.github.login）が書いた新しいコメントのうち最新のものだけを見る。cancel の印や印なしは今までどおり
     const own = fresh.filter((c) => c.login === rt.config.github.login).at(-1)
-    const specReady = own ? parseSpecMarker(own.body)?.kind === 'ready' : false
+    const ownMarker = own ? parseSpecMarker(own.body) : null
+    const readyMarker = ownMarker?.kind === 'ready' ? ownMarker : null
+    // 印が指す合意（同じチャンネル・同じ合意の ts）の spec talk の行。新しい会話になった・消えた行は null
+    const talk = readyMarker ? getSpecTalk(rt.db, thread.repo, issue.number) : null
+    const agreed =
+      talk && readyMarker && talk.channel === readyMarker.channel && talk.agreedTs === readyMarker.ts ? talk : null
+    // 付け替えの途中（readying）の間だけ待つ。諦めた（ended）印が残っても、同じステータスの知らせ（needs-spec など）を止め続けない
+    const specPending = agreed?.state === 'readying'
+    // Ready への変化を重ねて知らせないのは、合意を諦めた（ended）と分かっている印のとき以外。行が消えて分からないときは今までどおり抑える
+    const specReady = readyMarker !== null && agreed?.state !== 'ended'
     // orca-team-dispatch-task はコメントを書いてからラベルを動かす。その間に読んだときは（ラベルが変わらず、
     // 最新のマーカーがまだ合わない）、何も記録せずに次の回へ回す。seenUpdatedAt を進めないので、ラベルが変わった回に
     // 同じコメントをもう一度読み、AI の変化として知らせる
@@ -143,7 +152,7 @@ export const statusSync = async (ctx: DriveContext): Promise<StatusReport> => {
     // 印のコメントが先、ラベルが後。間に poll が挟まれたときは、記録せずに次の回へ回して Ready に変わった回に抑える
     // 付け替え前のステータスは Ready_Eng か、仕様待ちの Backlog
     const fromSpec = row.status === STATUS_READY_ENG || row.status === STATUS_BACKLOG
-    if (specReady && fromSpec && to.status === row.status && row.state === to.state) return true
+    if (specPending && fromSpec && to.status === row.status && row.state === to.state) return true
     const next: IssueStatusRow = {
       repo: thread.repo,
       issueNumber: issue.number,
