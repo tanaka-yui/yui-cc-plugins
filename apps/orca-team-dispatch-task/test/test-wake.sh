@@ -130,5 +130,14 @@ wake --role design >/dev/null 2>&1; rc=$?
   && ok "WK13 分けるかの答えを書いた役は起こす" || fail "WK13 (rc=$rc)"
 teardown
 
+setup; mkdir -p "$ORCA_STUB_DIR/roles/design"
+echo '{"asked_at":1}' > "$ORCA_STUB_DIR/roles/design/awaiting-user.json"
+touch -t 202001010000 "$ORCA_STUB_DIR/roles/design/awaiting-user.json"
+echo '{"approved_at":2,"at_once":4,"parts":["api"],"added":{}}' > "$ORCA_STUB_DIR/division.json"
+wake --role design >/dev/null 2>&1; rc=$?
+[[ "$rc" -eq 0 ]] && grep -c 'terminal send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "WK14 分け方の OK を記録した役は起こす" || fail "WK14 (rc=$rc)"
+teardown
+
 echo "---"; [[ "$fails" -eq 0 ]] && echo "test-wake: ALL PASS" || echo "test-wake: $fails FAILED"
 exit $(( fails > 0 ))

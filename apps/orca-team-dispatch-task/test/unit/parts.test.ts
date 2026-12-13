@@ -3,6 +3,7 @@ import { allMail } from '../../lib/inbox.ts'
 import { get } from '../../lib/json.ts'
 import {
   adoptStart,
+  approval,
   confirmStop,
   coordinatorHandle,
   coordinatorMail,
@@ -153,6 +154,23 @@ test('PT19 孫タスクの設定は全部の役に agent があるときだけ�
   assert.deepEqual(partConfig(dir), config)
   write(dir, 'workers.json', { part_config: { ...config, roles: { ...roles, exec: {} } } })
   assert.equal(partConfig(dir), null)
+})
+
+test('PT20 承認済みの一覧と追加分を読む', (t) => {
+  const dir = fixture(t)
+  const accepted = { approved_at: 1, at_once: 3, parts: ['api'], added: { 'api-2': 'why' } }
+  assert.equal(approval(dir), null)
+  write(dir, 'division.json', accepted)
+  assert.deepEqual(approval(dir), { atOnce: 3, slugs: ['api', 'api-2'] })
+  for (const invalid of [
+    { ...accepted, at_once: 5 },
+    { ...accepted, at_once: '2' },
+    { at_once: 3, parts: ['api'], added: {} },
+    { ...accepted, parts: [] },
+  ]) {
+    write(dir, 'division.json', invalid)
+    assert.equal(approval(dir), null)
+  }
 })
 
 test('PT3 新規 Run は一度だけ作る', (t) => {

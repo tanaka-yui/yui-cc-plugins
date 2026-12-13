@@ -268,4 +268,50 @@ d=$(st design-status --status-dir "$SD")
   && ok "OS18 設計だけの状態を表示する" || fail "OS18 ($a/$b/$c/$d)"
 teardown
 
+record_division() { node "$P/skills/orca-team-dispatch-task/scripts/record-division.ts" --status-dir "$SD" "$@" 2>&1; }
+setup; divided_task "$SD"; rm "$SD/division.json"
+out=$(record_division --parts api,ui --at-once 2); rc=$?
+out2=$(record_division --parts api,ui); rc2=$?
+out3=$(record_division --add api-2 --why 'redo of api'); rc3=$?
+added=$(jq -c '[.at_once,.parts,.added,(.approved_at|type)]' "$SD/division.json")
+record_division --parts api >/dev/null
+last=$(jq -c '[.at_once,.parts,.added]' "$SD/division.json")
+[[ "$rc/$rc2/$rc3" == 0/0/0 && "$out" == 'approved=yes at_once=2 parts=api,ui' && "$out2" == "$out" && "$out3" == 'added=api-2' \
+  && "$added" == '[2,["api","ui"],{"api-2":"redo of api"},"number"]' && "$last" == '[2,["api"],{}]' ]] \
+  && ok 'OS20 最後に OK をもらった一覧だけを有効にする' || fail "OS20 ($out / $out2 / $out3 / $added / $last)"
+teardown
+
+for mode in both neither no-reason with-limit high decimal invalid duplicate directory unreadable unmarked unconfigured part missing empty no-approval; do
+  setup; divided_task "$SD"
+  args=(--parts api); expected=2; reason=""
+  case "$mode" in
+    both) args+=(--add ui --why why);;
+    neither) args=(--status-dir "$SD");;
+    no-reason) args=(--add ui);;
+    with-limit) args=(--add ui --why why --at-once 2);;
+    high) args+=(--at-once 5);;
+    decimal) args+=(--at-once 1.5);;
+    invalid) args=(--parts api,../ui);;
+    duplicate) args=(--parts api,api);;
+    directory) args+=(--status-dir "$SD/division.md");;
+    unreadable) echo bad > "$SD/workers.json";;
+    unmarked) jq 'del(.split)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    unconfigured) jq 'del(.part_config)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    part) jq '.part_of="/tmp/parent"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    missing) rm "$SD/division.md";;
+    empty) : > "$SD/division.md";;
+    no-approval) args=(--add ui --why why); echo bad > "$SD/division.json";;
+  esac
+  case "$mode" in
+    unreadable|unmarked|unconfigured|part) expected=1; reason='is not a divided task';;
+    missing|empty) expected=1; reason='division.md is missing or empty';;
+    no-approval) expected=1; reason='the user has not agreed to a division yet';;
+  esac
+  cp "$SD/division.json" "$SD/before"
+  out=$(record_division "${args[@]}"); rc=$?
+  [[ "$rc" -eq "$expected" && "$out" == *"$reason"* ]] && cmp -s "$SD/division.json" "$SD/before" \
+    && ok "OS20 $mode は記録を変えない" || fail "OS20 $mode ($out)"
+  teardown
+done
+
 echo "---"; echo "failures: $fails"; exit "$fails"

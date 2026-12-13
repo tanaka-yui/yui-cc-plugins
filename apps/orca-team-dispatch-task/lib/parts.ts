@@ -27,6 +27,9 @@ export const PARTS_FILE = 'parts.json'
 export const SPLIT_FILE = 'split.json'
 export const SEEN_FILE = 'parts-seen.json'
 export const MAX_RUNNING_PARTS = 4
+export const DIVISION_FILE = 'division.md'
+export const APPROVAL_FILE = 'division.json'
+export const validSlug = /^[a-z0-9][a-z0-9-]{0,29}$/
 
 export type PartsRecord = { run_id: string; parent_handle: string }
 export type PartState = {
@@ -51,6 +54,25 @@ const workersOf = (dir: string): Json | null => read(dir, 'workers.json')
 const integrationRole = (workers: Json | null): string => string(get(workers, 'integration_role'))
 const roleOf = (workers: Json | null, role: string): Json | undefined => get(workers, 'roles', role)
 const stopFile = (dir: string, role: string): string => join(dir, 'roles', role, 'stopped.json')
+
+export type Approval = { atOnce: number; slugs: string[] }
+export const approval = (taskDir: string): Approval | null => {
+  const record = read(taskDir, APPROVAL_FILE)
+  const atOnce = get(record, 'at_once')
+  const parts = asArray(get(record, 'parts'))
+  if (
+    typeof get(record, 'approved_at') !== 'number' ||
+    typeof atOnce !== 'number' ||
+    !Number.isInteger(atOnce) ||
+    atOnce < 1 ||
+    atOnce > MAX_RUNNING_PARTS ||
+    !parts?.length
+  )
+    return null
+  const slugs = [...parts.map(string), ...Object.keys(asObject(get(record, 'added')) ?? {})]
+  if (slugs.some((slug) => !validSlug.test(slug))) return null
+  return { atOnce, slugs: [...new Set(slugs)] }
+}
 
 export const splitOf = (taskDir: string): 'on' | 'off' | '' => {
   if (get(workersOf(taskDir), 'split') === 'on') return 'on'

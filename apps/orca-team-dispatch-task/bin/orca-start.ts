@@ -30,6 +30,7 @@ import {
   SPLIT_FILE,
   splitOf,
   taskDivides,
+  validSlug,
 } from '../lib/parts.ts'
 import {
   buildInOnePiece,
@@ -66,7 +67,6 @@ import type { OrcaResult } from '../lib/orca.ts'
 import type { Creation } from '../lib/parts.ts'
 
 const NAME = 'orca-start'
-const validSlug = /^[a-z0-9][a-z0-9-]{0,29}$/
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN = resolve(HERE, '..')
 const SCRIPTS = join(PLUGIN, 'skills', 'orca-team-dispatch-task', 'scripts')
