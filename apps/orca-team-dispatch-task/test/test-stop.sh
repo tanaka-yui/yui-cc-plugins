@@ -229,12 +229,20 @@ teardown
 
 setup; split_task "$SD" design; nested_orca
 part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+cat > "$ORCA_STUB_DIR/orchestration_worker-stop.hook" <<'HOOK'
+#!/usr/bin/env bash
 echo 'stop_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-stop.hook"
 ap="$SD/.dispatch/api"
+jq '.roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
 out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+notified=$(grep -c 'orchestration send.*abort-reviewer:' "$ORCA_STUB_DIR/calls.log")
 echo 'stop_unknown failed' > "$ORCA_STUB_DIR/worker/ctx_api"
 out2=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc2=$?
-[[ "$rc" -eq 1 && "$out" == *'terminal switch'* && "$rc2" -eq 0 ]] \
+[[ "$rc" -eq 1 && "$out" == *'terminal switch'* && "$notified" -eq 1 && "$rc2" -eq 0 ]] \
+  && [[ "$(grep -c 'worker-stop --dispatch ctx_api' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
   && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
   && ok "SP25 停止を証明できるまで同じコマンドで確かめる" || fail "SP25 ($out / $out2)"
 teardown

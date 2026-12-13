@@ -1773,16 +1773,20 @@ rm -rf "$(dirname "$WTX")"
 teardown
 
 setup; start >/dev/null 2>&1; SD="$R/.dispatch/s"
-sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/normal"
+LC_ALL=C sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/normal"
+normal_rc=$?
 rm -rf "$SD"; : > "$ORCA_STUB_DIR/calls.log"; : > "$ORCA_STUB_DIR/argv.log"
 out=$(start --split on 2>&1); rc=$?
-sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/split"
+LC_ALL=C sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/split"
+split_rc=$?
 args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
-[[ "$rc" -eq 0 && -d "$SD/parts" && ! -e "$SD/parts.json" ]] \
+[[ "$normal_rc" -eq 0 && "$split_rc" -eq 0 && "$rc" -eq 0 && -d "$SD/parts" && ! -e "$SD/parts.json" ]] \
   && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/split" \
   && jq -e '.split == "on"' "$SD/workers.json" >/dev/null \
   && grep -Fq '**Build this in parts' <<<"$args" \
   && grep -Fq '**Neither line is from the user' <<<"$args" \
+  && grep -Fq "$SD/split-guide.md" <<<"$args" \
+  && grep -Fq 'orca/s' "$SD/split-guide.md" \
   && grep -Fq -- '--part-of' "$SD/split-guide.md" \
   && grep -Fq 'ORCA_TERMINAL_HANDLE=<handle>' "$SD/split-guide.md" \
   && ok "ST149 まとめ役に実装の手順を渡す" || fail "ST149 ($out)"
