@@ -2357,6 +2357,151 @@ for review in on off; do
 done
 between() { :; }
 
+without_split_section() { awk '/^\*\*Decide whether this divides/{skip=1} /^(PLAN ONLY\.|Do the work in this worktree)/{skip=0} !skip' "$1"; }
+for weight in configured design-only discuss; do
+  mode=plan; [[ "$weight" != discuss ]] || mode=brainstorm
+  take "$T/possible" "$four" --weight "$weight"
+  take "$T/legacy" "$four" --design-mode "$mode"
+  without_split_section "$T/possible/spec-2" > "$T/trimmed"
+  awk '/^If this plan ends with/{skip=1} !skip; /^$/{skip=0}' "$T/possible/spec-1" > "$T/reviewer"
+  awk 1 "$T/legacy/spec-2" > "$T/design-reference"
+  awk 1 "$T/legacy/spec-1" > "$T/reviewer-reference"
+  cmp -s "$T/trimmed" "$T/design-reference" && cmp -s "$T/reviewer" "$T/reviewer-reference" &&
+    cmp -s "$T/possible/spec-3" "$T/legacy/spec-3" && cmp -s "$T/possible/spec-4" "$T/legacy/spec-4" \
+    && ok "ST173 $weight で新しい節を除くと従来の指示が一致する" || fail "ST173 $weight"
+done
+take "$T/possible-one" '{}' --weight configured
+take "$T/legacy-one" '{}' --design-mode plan
+without_split_section "$T/possible-one/spec-1" > "$T/trimmed"
+awk 1 "$T/legacy-one/spec-1" > "$T/design-reference"
+cmp -s "$T/trimmed" "$T/design-reference" && ok "ST173 review 無しの設計役" || fail "ST173 one"
+
+for via in terminal parent; do
+  take "$T/ask-$via" "$four" --weight configured --ask-via "$via"
+  spec="$T/ask-$via/spec-2"
+  sed -n '/^\*\*Decide whether this divides/,/^PLAN ONLY\./p' "$spec" > "$T/ask-section"
+  ask=$(cat "$T/ask-section")
+  if [[ "$ask" == *'ORCA_BIN=@1@/test/lib/orca-stub.sh node @1@/skills/orca-team-dispatch-task/scripts/record-split.ts --status-dir @0@/.dispatch/s --split on'* &&
+    "$ask" == *'go by it and do not ask again'* &&
+    "$ask" == *'a reviewer for each'* ]]; then
+    if [[ "$via" == parent && "$ask" == *'told: "unanswered"'* && "$ask" == *'--resume <message id>'* &&
+      "$ask" == *'record nothing until a person has answered'* && "$ask" != *awaiting-user.ts* ]] ||
+      [[ "$via" == terminal && "$ask" == *awaiting-user.ts* && "$ask" != *'told: "unanswered"'* ]]; then
+      ok "ST174 $via で尋ねて答えを記録する"
+    else fail "ST174 $via ask"; fi
+  else fail "ST174 $via record"; fi
+done
+
+for variant in one four light; do
+  setup; four_roles; SD="$R/.dispatch/s"; weight=configured
+  case "$variant" in
+    one) cfg=$two ;;
+    four) cfg=$four ;;
+    light) cfg=$light; weight=light ;;
+  esac
+  printf '%s\n' "$cfg" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  start --weight "$weight" >/dev/null 2>&1; rc=$?
+  if [[ "$rc" -eq 0 ]] && jq -e 'has("split") | not' "$SD/workers.json" >/dev/null; then
+    snapshot "$T/start-$variant" >/dev/null
+    if [[ "$variant" == one && -d "$SD/parts" && -f "$SD/split-guide.md" ]] &&
+      grep -c -- '--parts-of' "$T/start-one/spec-2" >/dev/null &&
+      grep -c 'one more than the highest round' "$T/start-one/spec-2" >/dev/null &&
+      grep -c -- '--or-later' "$T/start-one/spec-1" >/dev/null ||
+      [[ "$variant" != one && ! -e "$SD/parts" && ! -e "$SD/split-guide.md" ]]; then
+      ok "ST175 起動時の部分の手順 $variant"
+    else fail "ST175 $variant guide"; fi
+  else fail "ST175 $variant start"; fi
+  teardown; unset W1 W2 W3 W4
+done
+
+record_for_start() {
+  node "$P/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" --split "$1" >/dev/null
+}
+for answer in on off no-parts; do
+  setup; four_roles; SD="$R/.dispatch/s"
+  if start --weight configured >/dev/null 2>&1; then
+    design_done
+    case "$answer" in
+      no-parts) record_for_start off ;;
+      *) printf '\n## Parts\n' >> "$SD/plan.md"; record_for_start "$answer" ;;
+    esac
+    if exec_phase >/dev/null 2>&1; then
+      snapshot "$T/answer-$answer" >/dev/null
+      spec="$T/answer-$answer/spec-4"
+      if { [[ "$answer" == on && -f "$SD/split-guide.md" ]] &&
+        grep -Fc '**Build this in parts' "$spec" >/dev/null && grep -c -- '--parts-of' "$spec" >/dev/null; } ||
+        { [[ "$answer" == off && ! -e "$SD/split-guide.md" ]] &&
+        grep -Fc '**Build it in one piece.**' "$spec" >/dev/null && ! grep -Fc '**Build this in parts' "$spec" >/dev/null; } ||
+        { [[ "$answer" == no-parts ]] && cmp -s "$spec" "$T/legacy/spec-4"; }; then
+        ok "ST176 実装役が答えに従う $answer"
+      else fail "ST176 $answer spec"; fi
+    else fail "ST176 $answer start"; fi
+  else fail "ST176 $answer design"; fi
+  teardown; unset W1 W2 W3 W4
+done
+
+take "$T/light-review-explicit" "$light" --design-mode plan --review-mode on --phase-b off --agent codex --model gpt-6.2-sol --effort medium
+cmp -s "$T/light-review/spec-1" "$T/light-review-explicit/spec-1" &&
+  cmp -s "$T/light-review/spec-2" "$T/light-review-explicit/spec-2" \
+  && ok "ST177 軽いタスクの指示文はレビュー付きでも同じ" || fail "ST177"
+
+setup
+out=$(ORCA_FAIL_WRITE_AT=split-guide start --weight configured 2>&1); rc=$?
+[[ "$rc" -eq 1 ]] && grep -c 'worktree rm --worktree id:wt_1' "$ORCA_STUB_DIR/calls.log" >/dev/null &&
+  ! grep -c 'task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST178 手順を書けなければ worktree を戻す" || fail "ST178 ($out)"
+teardown
+
+for variant in weighted legacy; do
+  setup; four_roles; SD="$R/.dispatch/s"
+  echo '{"phase_b":"on"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  args=(--design-mode plan --split on)
+  [[ "$variant" != weighted ]] || args=(--weight design-only)
+  start "${args[@]}" >/dev/null 2>&1; first=$?
+  design_done; printf '\n## Parts\n' >> "$SD/plan.md"
+  [[ "$variant" != weighted ]] || record_for_start on
+  printf '%s\n' "$four" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  if [[ "$first" -eq 0 ]] && exec_phase >/dev/null 2>&1; then
+    nested_orca
+    echo '{"ok":true,"result":{"task":{"id":"task_api","run_id":"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_task-create"
+    echo '{"ok":true,"result":{"state":"ready","runId":"run_n","dispatchId":"ctx_api","effects":[{"kind":"terminal","role":"agent","id":"term_api"}]}}' > "$ORCA_STUB_DIR/orchestration_worker-start"
+    export ORCA_TERMINAL_HANDLE=term_w ORCA_CREATE_SETTLE_SECS=0
+    out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+    want='["exec","exec_review"]'; [[ "$variant" != weighted ]] || want='["exec"]'
+    [[ "$rc" -eq 0 ]] && jq -e --argjson want "$want" '(.roles|keys)==$want
+      and (.review_mode == (if ($want|length)==1 then "off" else "on" end))' "$SD/.dispatch/api/workers.json" >/dev/null \
+      && ok "ST179 伝えたレビュー構成のまま部分を起こす $variant" || fail "ST179 $variant ($out)"
+  else fail "ST179 $variant exec"; fi
+  teardown; unset W1 W2 W3 W4 ORCA_CREATE_SETTLE_SECS
+done
+
+for variant in absent broken started legacy; do
+  setup; four_roles; SD="$R/.dispatch/s"
+  args=(--weight configured); [[ "$variant" != legacy ]] || args=(--design-mode plan)
+  start "${args[@]}" >/dev/null 2>&1; first=$?
+  design_done; printf '\n## Parts\n' >> "$SD/plan.md"
+  case "$variant" in
+    broken) echo broken > "$SD/split.json" ;;
+    started)
+      echo broken > "$SD/split.json"; echo '{}' > "$SD/building.json"
+      jq '.roles.exec.worktree_id="wt_partial"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json" ;;
+  esac
+  : > "$ORCA_STUB_DIR/calls.log"
+  out=$(exec_phase 2>&1); rc=$?
+  if [[ "$first" -eq 0 && "$variant" == legacy && "$rc" -eq 0 ]]; then
+    ok "ST180 従来の起動では答えを要求しない"
+  elif [[ "$first" -eq 0 && "$rc" -eq 1 && "$out" == *record-split.ts* ]] &&
+    ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null &&
+    { [[ "$variant" == started ]] || [[ ! -e "$SD/building.json" ]]; }; then
+    answer=off; phrase='**Build it in one piece.**'
+    if [[ "$variant" == started ]]; then answer=on; phrase='**Build this in parts'; fi
+    record_for_start "$answer" && exec_phase >/dev/null 2>&1 &&
+      grep -Fc "$phrase" "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok "ST180 答えを記録すると実装を起こす $variant" || fail "ST180 $variant retry"
+  else fail "ST180 $variant ($out)"; fi
+  teardown; unset W1 W2 W3 W4
+done
+
 rm -rf "$T"
 
 echo "---"; echo "failures: $fails"; exit "$fails"

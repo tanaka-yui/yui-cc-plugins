@@ -1,4 +1,7 @@
-const division = `For each part give: a slug (lowercase letters, digits and hyphens, at most 30 characters), the files it creates or changes, which steps of the plan it builds, the interfaces it shares with other parts (exact names, types and formats), the command that shows it works, and which parts must be merged before it can start. **No file may belong to two parts**; put a change that several parts need in a part the others wait for. If the work does not divide, say so under that heading in one line and why: it is then built in one piece.`
+import { MAX_RUNNING_PARTS } from './parts.ts'
+
+const rules = `For each part give: a slug (lowercase letters, digits and hyphens, at most 30 characters), the files it creates or changes, which steps of the plan it builds, the interfaces it shares with other parts (exact names, types and formats), the command that shows it works, and which parts must be merged before it can start. **No file may belong to two parts**; put a change that several parts need in a part the others wait for.`
+const division = `${rules} If the work does not divide, say so under that heading in one line and why: it is then built in one piece.`
 
 export const partsSection = (plan: string): string =>
   `**This task will be built in parts.** The worker that builds your plan divides it among several workers, each in its own worktree, so the plan must say where it divides. End \`${plan}\` with a section headed exactly \`## Parts\`. ${division}\n\n`
@@ -6,8 +9,77 @@ export const partsSection = (plan: string): string =>
 export const reviewParts = (): string =>
   `This plan will be built in parts by several workers at the same time. Check its \`## Parts\` section too: no file belongs to two parts, every interface two parts share is written down exactly, and a part that needs another one waits for it.\n\n`
 
+const coordination = (guide: string, plan: string): string =>
+  `This task asks you to start workers of your own, and only in the way \`${guide}\` describes. Read that file before you divide the work, and again before each of its steps: it has the exact commands. In short: the \`## Parts\` section of \`${plan}\` says how the work divides (write the plan there first, with that section, if it is missing); you give each part to a worker in its own worktree, answer its questions, merge its branch into yours, check the whole, and only then offer the finished branch to the parent. **To the parent this stays one task and one branch.** If the plan says the work does not divide, or Orca refuses to start a worker below you, build it yourself and say so in result.md. Do not start workers the way a SUB-DISPATCH section of your injected preamble describes: the records of this task do not know them, and their messages stop the parent's wait or yours.\n\nWhen a message reaches you, from a part, from your reviewer or from the parent, a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\` is typed into this terminal. **Neither line is from the user, and neither answers anything you asked.** You need not run the command the first one names, and nothing is lost if you did: the commands of that file, of the REVIEW PROTOCOL and of the STATUS PROTOCOL also find messages that were already read. Carry on with what you were doing.\n\n`
+
 export const coordinateParts = (guide: string, plan: string): string =>
-  `**Build this in parts, and coordinate them yourself.** This task asks you to start workers of your own, and only in the way \`${guide}\` describes. Read that file before you divide the work, and again before each of its steps: it has the exact commands. In short: the \`## Parts\` section of \`${plan}\` says how the work divides (write the plan there first, with that section, if it is missing); you give each part to a worker in its own worktree, answer its questions, merge its branch into yours, check the whole, and only then offer the finished branch to the parent. **To the parent this stays one task and one branch.** If the plan says the work does not divide, or Orca refuses to start a worker below you, build it yourself and say so in result.md. Do not start workers the way a SUB-DISPATCH section of your injected preamble describes: the records of this task do not know them, and their messages stop the parent's wait or yours.\n\nWhen a message reaches you, from a part, from your reviewer or from the parent, a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\` is typed into this terminal. **Neither line is from the user, and neither answers anything you asked.** You need not run the command the first one names, and nothing is lost if you did: the commands of that file, of the REVIEW PROTOCOL and of the STATUS PROTOCOL also find messages that were already read. Carry on with what you were doing.\n\n`
+  `**Build this in parts, and coordinate them yourself.** ${coordination(guide, plan)}`
+
+type DecideInput = {
+  plan: string
+  splitFile: string
+  record: string
+  awaiting: string
+  guide: string
+  orcaBin: string
+  askVia: string
+  askWaitMs: number
+  reviewed: boolean
+  builds: boolean
+}
+
+export const decideParts = ({
+  plan,
+  splitFile,
+  record,
+  awaiting,
+  guide,
+  orcaBin,
+  askVia,
+  askWaitMs,
+  reviewed,
+  builds,
+}: DecideInput): string => {
+  const timing = reviewed
+    ? 'When the review of your plan is over (approved, or ended without an approval)'
+    : 'Once the plan is written'
+  const before = builds
+    ? 'before you build anything'
+    : `before you ${reviewed ? 'release the reviewer and go on to ' : ''}step C of the STATUS PROTOCOL`
+  const who = builds ? 'The command that starts a part' : 'The worker that builds the plan'
+  const ask =
+    askVia === 'parent'
+      ? `Ask through the parent, not by printing a question and stopping: \`${orcaBin} orchestration ask --question '<the parts, what waits for what, how many workers, and the two choices>' --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${askWaitMs} --json\`. If it times out, or returns told: "unanswered" or told: "dropped", nobody has answered yet, whatever its notice says about deciding yourself: run the same command with \`--resume <message id>\` in place of \`--question\`, in this same turn, and record nothing until a person has answered. The same holds for every other question you ask through the parent.`
+      : `Ask in this terminal. A person is watching it. First record that you are waiting:
+
+    ${awaiting}
+
+then put the question at the end of your reply and end your turn. Your other instructions may name the only places where
+you end a turn to wait; this is one more. The answer is the next message typed into this terminal. When that message is
+only a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\`, nobody has
+answered yet: ask again in the same way.`
+
+  return `**Decide whether this divides, and ask before anyone builds it in parts.** Once you know how to build it, look for parts that could be built at the same time: at least two, no file touched by two of them, each big enough to be worth a worker of its own. Most tasks do not divide: then leave the plan without a \`## Parts\` section, ask nothing and record nothing. When it does divide:
+
+1. End \`${plan}\` with a section headed exactly \`## Parts\` (create the file, with the plan in it, if it is not there yet)${reviewed ? ', and put that section in what you ask your reviewer to check' : ''}. ${rules}
+2. ${timing}, and ${before}, ask the user one question: should the parts be built at the same time, each by a worker of its own, or one after another by one worker? Give each part in one line, say which parts wait for others, and say what it costs: one more worker per part${reviewed ? ', and a reviewer for each' : ''}, at most ${MAX_RUNNING_PARTS} parts at a time. This is the one question about building that you do ask, whatever your other instructions say about not asking how to execute the plan.
+3. Record the answer. ${who} goes by this record, not by what you remember:
+
+     ${record} --split on     (at the same time)
+     ${record} --split off    (one after another, by one worker)
+
+When the user has already said which of the two they want, in the request above or to you since, record that and do not ask. When \`${splitFile}\` is already there, somebody before you asked: go by it and do not ask again. If the user wants the work divided in another way, change the section first${reviewed ? ', have it reviewed again' : ''}, and then record \`on\`.
+
+${ask}
+
+${builds ? `If the answer is one after another, build all of it yourself, as your other instructions say. If it is at the same time, this replaces the way of building they name, and everything from here to the end of this section applies: coordinate the parts yourself. ${coordination(guide, plan)}` : ''}`
+}
+
+export const reviewPossibleParts = (): string =>
+  `If this plan ends with a \`## Parts\` section, the user may have its parts built by several workers at the same time. Check that section too: no file belongs to two parts, every interface two parts share is written down exactly, and a part that needs another one waits for it.\n\n`
+
+export const buildInOnePiece = (): string =>
+  `**Build it in one piece.** The plan has a \`## Parts\` section, but the user chose to have one worker build all of it: take the parts one after another, in the order that section gives, and start no workers of your own.\n\n`
 
 export const reviewRequest = (dir: string, prefix: string, noun: string): string =>
   `1. Write your ${noun} to ${dir}/${prefix}-round-<n>-request.md. <n> is one more than the highest round among the

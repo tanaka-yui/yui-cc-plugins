@@ -1,4 +1,4 @@
-import { coordinateParts, partsSection, renderSplitGuide, reviewParts } from '../../lib/split-guide.ts'
+import { coordinateParts, decideParts, partsSection, renderSplitGuide, reviewParts } from '../../lib/split-guide.ts'
 
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -35,4 +35,37 @@ test('重さ無しの分割指示が変わらない', () => {
   const plan = '/tmp/s/plan.md'
   const sections = partsSection(plan) + reviewParts() + coordinateParts('/tmp/s/split-guide.md', plan)
   assert.equal(fingerprint(sections), 'f882eb6a157f1be0')
+})
+
+test('分割の質問と待ち方を、尋ねる場所・レビュー・実装役に合わせる', () => {
+  for (const askVia of ['terminal', 'parent']) {
+    for (const reviewed of [false, true]) {
+      for (const builds of [false, true]) {
+        const section = decideParts({
+          plan: '/tmp/s/plan.md',
+          splitFile: '/tmp/s/split.json',
+          record: 'ORCA_BIN=/bin/orca node /plugin/record-split.ts --status-dir /tmp/s',
+          awaiting: 'ORCA_BIN=/bin/orca node /plugin/awaiting-user.ts --role-dir /tmp/s/roles/design',
+          guide: '/tmp/s/split-guide.md',
+          orcaBin: '/bin/orca',
+          askVia,
+          askWaitMs: 1800000,
+          reviewed,
+          builds,
+        })
+        assert.doesNotMatch(section, /undefined|\$\{/)
+        assert.match(section, /For each part give:.*in a part the others wait for\./)
+        assert.equal(section.includes('a reviewer for each'), reviewed)
+        assert.equal(section.includes('This task asks you to start workers of your own'), builds)
+        for (const phrase of [
+          'told: "unanswered"',
+          '--resume <message id>',
+          'record nothing until a person has answered',
+        ]) {
+          assert.equal(section.includes(phrase), askVia === 'parent')
+        }
+        assert.equal(section.includes('awaiting-user.ts'), askVia === 'terminal')
+      }
+    }
+  }
 })

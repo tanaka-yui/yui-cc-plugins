@@ -27,18 +27,24 @@ import {
   partRoles,
   partState,
   partWorktrees,
+  SPLIT_FILE,
+  splitOf,
+  taskDivides,
 } from '../lib/parts.ts'
 import {
+  buildInOnePiece,
   coordinateParts,
+  decideParts,
   nextReviewRequest,
   partsSection,
   renderSplitGuide,
   reviewParts,
+  reviewPossibleParts,
   reviewRequest,
 } from '../lib/split-guide.ts'
 import { envCount, nowSeconds, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
-import { BUILDING_FILE, isWeight, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
+import { asksSplit, BUILDING_FILE, isWeight, splitUnanswered, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
 
 import { randomBytes } from 'node:crypto'
 import {
@@ -65,6 +71,7 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN = resolve(HERE, '..')
 const SCRIPTS = join(PLUGIN, 'skills', 'orca-team-dispatch-task', 'scripts')
 const RESOLVER = join(SCRIPTS, 'config-resolve.ts')
+const RECORD_SPLIT = join(SCRIPTS, 'record-split.ts')
 const SENDER = join(HERE, 'orca-send.ts')
 // `orchestration ask --wait` の 1 回の待ち時間（Orca の上限の 30 分）
 const ASK_WAIT_MS = 1_800_000
@@ -129,6 +136,8 @@ type Context = {
   designMode: string
   askVia: string
   split: boolean
+  asksSplit: boolean
+  declined: boolean
   part: { task: string; taskDir: string; base: string } | null
 }
 // 移植元の理由（bin/orca-start.sh）:
@@ -154,11 +163,15 @@ const renderSpec = (context: Context, role: string): string => {
   const qRoleDir = shellQuote(join(context.statusDir, 'roles', role))
   const qPlan = shellQuote(join(context.statusDir, 'plan.md'))
   const qGuide = shellQuote(join(context.statusDir, 'split-guide.md'))
-  const continueReviewRounds = context.split || context.part !== null
+  const buildsPlan = context.config.integration_role === 'design'
+  const continueReviewRounds = context.split || context.part !== null || (context.asksSplit && buildsPlan)
   const taskPlan = context.part && shellQuote(join(context.part.taskDir, 'plan.md'))
   const taskSpec = context.part && shellQuote(join(context.part.taskDir, 'spec.md'))
   const coordinatesParts = context.split && role === context.config.integration_role
-  const qPartsOf = coordinatesParts ? ` --parts-of ${shellQuote(context.statusDir)}` : ''
+  const qPartsOf =
+    coordinatesParts || (context.asksSplit && buildsPlan && role === 'design')
+      ? ` --parts-of ${shellQuote(context.statusDir)}`
+      : ''
   const coordination = coordinatesParts ? coordinateParts(qGuide, qPlan) : ''
   const qSpec = shellQuote(join(context.statusDir, 'spec.md'))
   const qRequestFile = shellQuote(join(context.statusDir, 'request.md'))
@@ -270,7 +283,7 @@ J. End your turn and stay idle.`
 You review. **You do not implement anything and you change no file** except the findings
 files described below. The work itself belongs to another worker.
 
-${context.split && role === 'design_review' ? reviewParts() : ''}${context.part ? `**That worker builds one part of a larger task.** Review only what its brief asks for. The plan of the whole task is at ${taskPlan}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
+${role === 'design_review' ? (context.asksSplit ? reviewPossibleParts() : context.split ? reviewParts() : '') : ''}${context.part ? `**That worker builds one part of a larger task.** Review only what its brief asks for. The plan of the whole task is at ${taskPlan}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
@@ -466,7 +479,7 @@ ${qPlan}. Read it first. If ${qSpec} exists, it is the
 design the plan was written from: read it too. The original request is at
 ${qRequestFile} for context.
 
-${block}${coordination}1. Build what the plan describes, in this worktree, and commit it on this branch.
+${block}${context.declined ? buildInOnePiece() : coordination}1. Build what the plan describes, in this worktree, and commit it on this branch.
 2. **Follow the plan.** If a step turns out to be wrong or impossible, do the rest, and say
    in result.md exactly which step you departed from and why. Do not silently redesign it.
 3. Do not edit ${qPlan} or ${qSpec}. They are the record
@@ -555,11 +568,25 @@ each change is for, and how someone would tell it worked. If the request cannot 
 asked, say so in the plan rather than inventing a different task.`
       : 'Do the work in this worktree and commit it on this branch.'
   const block = context.reviewMode === 'on' ? reviewBlock('design_review', 'review-plan:', 'plan', 'plan') : ''
+  const division = context.asksSplit
+    ? decideParts({
+        plan: qPlan,
+        splitFile: shellQuote(join(context.statusDir, SPLIT_FILE)),
+        record: `${qNode} ${shellQuote(RECORD_SPLIT)} --status-dir ${shellQuote(context.statusDir)}`,
+        awaiting: `${qNode} ${qAwaiting} --role-dir ${qRoleDir}`,
+        guide: qGuide,
+        orcaBin: qOrcaBin,
+        askVia: context.askVia,
+        askWaitMs: ASK_WAIT_MS,
+        reviewed: context.reviewMode === 'on',
+        builds: buildsPlan,
+      })
+    : coordination || (context.split ? partsSection(qPlan) : '')
   const design = `TASK: ${context.slug}
 
 ${request}
 
-${block}${approach}${coordination || (context.split ? partsSection(qPlan) : '')}${task}`
+${block}${approach}${division}${task}`
   return `${design}\n\n${closing}`
 }
 
@@ -1197,7 +1224,7 @@ const launchRole = (context: Context, role: string): boolean => {
     cleanupBeforeTask()
     return false
   }
-  if (context.split && role === context.config.integration_role) {
+  if ((context.split || context.asksSplit) && role === context.config.integration_role) {
     try {
       mkdirSync(join(context.statusDir, 'parts'), { recursive: true })
       const guide = renderSplitGuide({
@@ -1632,6 +1659,8 @@ const startPart = ({
     designMode: 'direct',
     askVia: 'none',
     split: false,
+    asksSplit: false,
+    declined: false,
     part: { task: basename(taskDir), taskDir, base: `refs/heads/${branch}` },
   }
   for (const name of order) {
@@ -1981,6 +2010,13 @@ const main = (argv: string[]): number => {
       )
       return 1
     }
+    if (splitUnanswered(statusDir)) {
+      log(
+        NAME,
+        `${join(statusDir, 'plan.md')} divides the work into parts, but there is no readable answer in ${join(statusDir, SPLIT_FILE)}; ask the user and record it with ${shellQuote(RECORD_SPLIT)} first`,
+      )
+      return 1
+    }
     if (reviewMode === 'on') {
       if (started('exec_review')) log(NAME, `exec_review has already started for ${slug}; starting exec only`)
       else launchOrder.push('exec_review')
@@ -2166,6 +2202,8 @@ const main = (argv: string[]): number => {
     designMode: mode,
     askVia: ask,
     split: continuing ? isSplit(statusDir) : split === 'on',
+    asksSplit: phase !== 'exec' && asksSplit(weight),
+    declined: phase === 'exec' && splitOf(statusDir) === 'off' && taskDivides(statusDir),
     part: null,
   }
   for (const role of launchOrder) if (!launchRole(context, role)) return 1
