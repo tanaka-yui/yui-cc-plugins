@@ -80,3 +80,27 @@ test('terminalTable は端末の無い役に handle を推測せず、表を壊�
     '| タスク | Issue | 役 | agent / model | 状態 | 切り替え |\n|---|---|---|---|---|---|\n| a\\|b | - | exec | - | - | （端末の記録なし） |\n',
   )
 })
+
+test('terminalRows は孫タスクの 4 役をタスク名と孫タスク名で並べる', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'terminals-parts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'parent')
+  const part = join(dir, '.dispatch', 'api')
+  mkdirSync(part, { recursive: true })
+  writeFileSync(join(dir, 'workers.json'), '{"split":"on","roles":{"design":{"terminal":"term_w"}}}')
+  const roles = ['design', 'design_review', 'exec', 'exec_review']
+  writeFileSync(
+    join(part, 'workers.json'),
+    JSON.stringify({
+      part_of: dir,
+      integration_role: 'exec',
+      roles: Object.fromEntries(roles.map((role) => [role, { terminal: `term_${role}`, worktree_path: part }])),
+    }),
+  )
+  assert.deepEqual(
+    terminalRows(dir, '')
+      .slice(1)
+      .map((row) => [row.task, row.role, row.terminal]),
+    roles.map((role) => ['parent/api', role, `term_${role}`]),
+  )
+})

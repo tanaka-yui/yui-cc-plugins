@@ -13,6 +13,8 @@ import { readJson } from '../lib/fs.ts'
 import { asArray, asString, get } from '../lib/json.ts'
 import { subjectMatches } from '../lib/mail-wait.ts'
 import { isSplit, partOf } from '../lib/parts.ts'
+import { run } from '../lib/sys.ts'
+import { weightOf } from '../lib/weight.ts'
 
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -64,18 +66,33 @@ const main = (argv: string[]): number => {
   const reviewer = asString(get(workers, 'roles', `${role}_review`, 'dispatch')) ?? ''
   if (reviewer === '') return answer('none')
   const sent = asArray(readJson(join(statusDir, 'sent.json'))) ?? []
-  if (isSplit(statusDir) || partOf(statusDir)) {
+  const divides = weightOf(statusDir) === 'divide'
+  if (divides || isSplit(statusDir) || partOf(statusDir)) {
     const terminal = asString(get(workers, 'roles', role, 'terminal'))
     if (!terminal) return answer('unreviewed')
     const pattern = new RegExp(`^review-${prefix}: round (\\d+)`)
     let round = 0
+    let lastRequest = ''
     for (const entry of sent) {
       if (get(entry, 'to') !== `${role}_review` || get(entry, 'from') !== terminal) continue
-      const match = pattern.exec(asString(get(entry, 'subject')) ?? '')
-      if (match) round = Math.max(round, Number(match[1]))
+      const subject = asString(get(entry, 'subject')) ?? ''
+      const match = pattern.exec(subject)
+      if (match && Number(match[1]) >= round) {
+        round = Number(match[1])
+        lastRequest = subject
+      }
     }
     if (!round || !verdictIn(join(statusDir, 'review', `${prefix}-round-${round}-findings.md`)))
       return answer('unreviewed')
+    if (divides) {
+      const repo = asString(get(readJson(join(statusDir, 'run.json')), 'repo_root'))
+      const branch = asString(get(workers, 'roles', role, 'branch'))
+      if (!repo || !branch) return answer('unreviewed')
+      const head = run('git', ['-C', repo, 'rev-parse', '--verify', `refs/heads/${branch}`])
+      const commit = head.stdout.trim()
+      if (head.rc !== 0 || !commit || lastRequest !== `review-plan: round ${round} merged whole ${commit}`)
+        return answer('unreviewed')
+    }
     const delivered = sent.some(
       (entry) =>
         get(entry, 'to') === role &&

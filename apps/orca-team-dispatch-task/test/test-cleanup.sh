@@ -1720,4 +1720,38 @@ run --plan "$PLAN_FILE" --approve a:record
   && ok "CL72 控えが書けなければ記録を残す" || fail "CL72 ($OUT / $ERR)"
 teardown
 
+
+part_world; divided_task "$SD"; full_part "$SD" api merged "$T/wt"
+ap="$SD/.dispatch/api"
+git -C "$REPO" worktree add -qb orca/s "$T/coord"
+jq --arg path "$T/coord" '.roles.design.worktree_path=$path' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+for name in design design_review exec exec_review; do
+  echo retained > "$ORCA_STUB_DIR/workers/ctx_api_$name"
+  printf 'r1::%s\n' "$T/wt/api-$name" > "$ORCA_STUB_DIR/terminals/term_api_$name"
+done
+auto --status-dir "$ap"
+clean=true
+for name in design design_review exec exec_review; do
+  [[ ! -e "$T/wt/api-$name" && "$(cat "$ORCA_STUB_DIR/workers/ctx_api_$name")" == released ]] || clean=false
+done
+[[ "$RC" -eq 0 && "$clean" == true && -d "$T/coord" && -e "$ORCA_STUB_DIR/terminals/term_w" ]] \
+  && [[ "$(grep -c '^worktree rm --worktree identity:wt2:local:inst_api_' "$ORCA_STUB_DIR/calls.log")" -eq 4 ]] \
+  && ok 'CL74 孫タスクの 4 役を片付ける' || fail "CL74 ($OUT / $ERR)"
+teardown
+
+part_world; divided_task "$SD"; full_part "$SD" api planned
+ap="$SD/.dispatch/api"
+node "$P/bin/orca-merge.ts" --status-dir "$ap" --not-used 'out of scope' >/dev/null
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$ap"
+[[ "$RC" -eq 0 && "$OUT" == *'not used: out of scope'* ]] \
+  && ok 'CL75 計画済みの孫タスクを使わない理由を表示する' || fail "CL75 ($OUT / $ERR)"
+echo retained > "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" != *'parts of this task are in the way'* && "$OUT" == *'offer record:'* ]] \
+  && ok 'CL75 使わない孫タスクが親の片付けを止めない' || fail "CL75 parent ($OUT / $ERR)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

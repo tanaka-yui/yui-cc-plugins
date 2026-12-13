@@ -6,7 +6,7 @@ import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get } from '../lib/json.ts'
 import { isSplit, partOf, partState } from '../lib/parts.ts'
 import { run, runNode } from '../lib/sys.ts'
-import { plansOnly, settledPlan } from '../lib/weight.ts'
+import { plansOnly, settledPlan, weightOf } from '../lib/weight.ts'
 
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -181,8 +181,14 @@ const main = (argv: string[]): number => {
 
   // ★ verdict が届かないままレビュー済みとして取り込まない。明示 override だけ通す。
   const review = runNode(join(HERE, 'review-state.ts'), ['--status-dir', statusDir, '--role', role])
-  const reviewState = review.rc === 0 ? review.stdout.trim() : 'none'
+  const divides = weightOf(statusDir) === 'divide'
+  const reviewState = review.rc === 0 ? review.stdout.trim() : divides ? 'unreviewed' : 'none'
   if (reviewState === 'unreviewed' && !allowUnreviewed) {
+    if (divides)
+      return stop(
+        statusDir,
+        `the merged whole needs a delivered verdict for the commit being merged. Read ${statusDir}/roles/${role}/result.md and ${statusDir}/review. Pass --allow-unreviewed only if the user agrees.`,
+      )
     const scope = part || isSplit(statusDir) ? ' for the last review its current worker asked for' : ''
     return stop(
       statusDir,

@@ -266,4 +266,11 @@ for mode in both neither no-reason with-limit high decimal invalid duplicate dir
   teardown
 done
 
+
+setup; divided_task "$SD"; full_part "$SD" api planned
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=planned merged=no open=-'* ]] \
+  && ok 'OS21 実装を待っている計画を表示する' || fail "OS21 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

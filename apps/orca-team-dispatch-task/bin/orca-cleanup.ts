@@ -446,10 +446,15 @@ const partsBlocking = (taskDir: string): string[] => {
   return [`parts of this task are in the way: ${reasons.join(', ')}${next}`]
 }
 
-const partResources = (dir: string, taskDir: string, sink: Sink): ReturnType<typeof partWorktrees> | null => {
+const partResources = (
+  dir: string,
+  taskDir: string,
+  sink: Sink,
+  role: string,
+): ReturnType<typeof partWorktrees> | null => {
   const rows = listWorktrees(taskDir)
   if (!rows) {
-    sink.kept.push({ kind: 'worktree', role: 'exec', reasons: ['its worktrees cannot be listed'] })
+    sink.kept.push({ kind: 'worktree', role, reasons: ['its worktrees cannot be listed'] })
     return null
   }
   const resources = partWorktrees(dir, rows)
@@ -508,7 +513,8 @@ const planTask = (
   const sink: Sink = { offers: emptyOffers(), kept: [], stopped: { reasons: [], reported: [], inspect: [] } }
   const partProof = { ...(unattended ? { unattended: true as const } : {}), ...(notUsed ? { not_used: notUsed } : {}) }
   const parentBlockers = partsBlocking(dir)
-  const resources = taskDir ? partResources(dir, taskDir, sink) : null
+  const partRole = part?.role || 'exec'
+  const resources = taskDir ? partResources(dir, taskDir, sink, partRole) : null
   if (taskDir) {
     const gate = partGate(dir)
     if (gate || roles.length === 0) {
@@ -517,7 +523,7 @@ const planTask = (
           ? 'nothing of this part was started'
           : gate
       if (reason && (sink.kept.length === 0 || roles.length > 0))
-        sink.kept.push({ kind: 'worktree', role: 'exec', reasons: [reason] })
+        sink.kept.push({ kind: 'worktree', role: partRole, reasons: [reason] })
       sink.kept.push({ kind: 'record', role: null, reasons: ['it is removed with the record of its task'] })
       return {
         slug: basename(dir),

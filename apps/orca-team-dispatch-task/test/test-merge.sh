@@ -367,4 +367,34 @@ out=$(m 2>&1); rc=$?
   && ok "MG36 実装を始めた後の merge は不採用記録を書き換える" || fail "MG36 ($out)"
 teardown
 
+
+source "$P/test/lib/parts-fixture.sh"
+setup; divided_task "$SD"; divided_review "$SD" 2
+first=$(m 2>&1); first_rc=$?
+divided_review "$SD" 2 "$(git -C "$WT" rev-parse HEAD)"
+same_round=$(node "$P/bin/review-state.ts" --status-dir "$SD" --role design)
+git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm correction
+stale=$(m 2>&1); stale_rc=$?
+if [[ "$first_rc/$stale_rc" == 1/1 && "$same_round" == reviewed && "$first" == *'merged whole'* && "$stale" == *'merged whole'* ]] && ! in_main; then
+  divided_review "$SD" 3 "$(git -C "$WT" rev-parse HEAD)"
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq 0 ]] && in_main && ok 'MG37 現在のコミットの全体レビューで取り込む' || fail "MG37 ($out)"
+else fail "MG37 ($first / $stale)"; fi
+teardown
+
+setup; divided_task "$SD"; divided_review "$SD" 2 "$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm correction
+out=$(node "$P/bin/orca-merge.ts" --status-dir "$SD" --allow-unreviewed 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && in_main && ok 'MG37 明示した場合は古い判定でも取り込む' || fail "MG37 override ($out)"
+teardown
+
+for state in planned design_failed; do
+  setup; divided_task "$SD"; full_part "$SD" api "$state"
+  ap="$SD/.dispatch/api"
+  out=$(node "$P/bin/orca-merge.ts" --status-dir "$ap" --not-used why 2>&1); rc=$?
+  [[ "$rc" -eq 0 ]] && jq -e '.not_used=="why" and .merged==false' "$ap/integration-result.json" >/dev/null \
+    && ok "MG38 $state を使わないと記録する" || fail "MG38 $state ($out)"
+  teardown
+done
+
 echo "---"; echo "failures: $fails"; exit "$fails"

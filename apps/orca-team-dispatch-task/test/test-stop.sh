@@ -351,4 +351,22 @@ out=$(st --role design 2>&1); rc=$?
   && ok "SP27 印が無くてもまとめ役と部分を止める" || fail "SP27 ($out)"
 teardown
 
+
+setup; divided_task "$SD"; nested_orca
+full_part "$SD" api designing; full_part "$SD" ui planned
+mkdir "$ORCA_STUB_DIR/worker"
+cat > "$ORCA_STUB_DIR/orchestration_worker-stop.hook" <<'HOOK'
+#!/usr/bin/env bash
+prev=""; id=""
+for arg in "$@"; do [[ "$prev" != --dispatch ]] || id="$arg"; prev="$arg"; done
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/$id"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-stop.hook"
+out=$(st --role design 2>&1); rc=$?
+calls=$(stops)
+[[ "$rc" -eq 0 && "$calls" == *'--dispatch ctx_api_design '* && "$calls" == *'--dispatch ctx_api_design_review '* \
+  && "$calls" != *'--dispatch ctx_ui_'* ]] \
+  && ok 'SP28 子を停止すると設計中の孫タスクも停止する' || fail "SP28 ($out / $calls)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

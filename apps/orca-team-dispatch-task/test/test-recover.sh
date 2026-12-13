@@ -811,4 +811,16 @@ out=$(rec 2>&1); rc=$?
   && ok "RC60 止めた役は作業の途中でも置き換えない" || fail "RC60 (rc=$rc out=$out)"
 teardown
 
+
+setup; divided_task "$SD"; nested_orca
+git init -q -b main "$SD/repo"; git -C "$SD/repo" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+jq --arg repo "$SD/repo" '.repo_root=$repo' "$SD/run.json" > "$SD/run.tmp"; mv "$SD/run.tmp" "$SD/run.json"
+full_part "$SD" api designing "$SD"
+mkdir "$ORCA_STUB_DIR/worker"; echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api_design"
+ap="$SD/.dispatch/api"
+out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && grep -c -- '--worktree identity:wt2:local:inst_api_design --retry-of ctx_api_design' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok 'RC61 失われた孫タスクの設計役を置き換える' || fail "RC61 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

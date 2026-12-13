@@ -136,6 +136,21 @@ part() {
       comment:("stamp_"+$slug),instanceId:("inst_"+$slug),identity:{key:("wt2:local:inst_"+$slug)}}' >> "$ORCA_STUB_DIR/worktrees.jsonl"
   fi
 }
+
+# 分割したタスクのレビュー依頼と、配送済みの判定を記録する。
+divided_review() {
+  local dir=$1 round=$2 head=${3:-} subject="review-plan: round $2"
+  [[ -z "$head" ]] || subject="$subject merged whole $head"
+  jq '.roles.design_review={dispatch:"ctx_division_review"}' "$dir/workers.json" > "$dir/w"
+  mv "$dir/w" "$dir/workers.json"
+  mkdir -p "$dir/review"
+  printf 'VERDICT: approved\n' > "$dir/review/plan-round-$round-findings.md"
+  [[ -f "$dir/sent.json" ]] || echo '[]' > "$dir/sent.json"
+  jq --arg request "$subject" --arg verdict "review-verdict: round $round" '.+[
+    {from:"term_w",to:"design_review",subject:$request},{from:"term_review",to:"design",subject:$verdict}
+  ]' "$dir/sent.json" > "$dir/sent.tmp"
+  mv "$dir/sent.tmp" "$dir/sent.json"
+}
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return; fi
 
 set -uo pipefail

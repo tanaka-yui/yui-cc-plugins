@@ -1,18 +1,21 @@
 // 成果のブランチを push して pull request を作る。
-// Usage: node orca-pr.ts --status-dir <d> --repo <owner/repo> [--issue <N>] [--remote <name>]
+// Usage: node orca-pr.ts --status-dir <d> --repo <owner/repo> [--issue <N>] [--remote <name>] [--allow-unreviewed]
 // Exit: 0 = PR がある / 1 = 作れなかった / 2 = 使用法エラー
 // ★ --repo は呼び出し側が決める。remote を自分で推測すると fork に成果を送る事故になる。
 import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asObject, asString, get, parseJson } from '../lib/json.ts'
 import { repoTargets, resultFileOf, roleWorktrees } from '../lib/multi-repo.ts'
-import { run, which } from '../lib/sys.ts'
+import { run, runNode, which } from '../lib/sys.ts'
+import { weightOf } from '../lib/weight.ts'
 
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const NAME = 'orca-pr'
+const HERE = dirname(fileURLToPath(import.meta.url))
 const value = (file: string, ...path: string[]): string => asString(get(readJson(file), ...path)) ?? ''
 const git = (repo: string, ...args: string[]) => run('git', ['-C', repo, ...args])
 const nonempty = (file: string): boolean => {
@@ -87,6 +90,7 @@ const main = (argv: string[]): number => {
   let repo = ''
   let issue = ''
   let remote = 'origin'
+  let allowUnreviewed = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--status-dir' || arg === '--repo' || arg === '--issue' || arg === '--remote') {
@@ -96,6 +100,8 @@ const main = (argv: string[]): number => {
       if (arg === '--repo') repo = next
       if (arg === '--issue') issue = next
       if (arg === '--remote') remote = next
+    } else if (arg === '--allow-unreviewed') {
+      allowUnreviewed = true
     } else {
       die(NAME, `unknown option: ${arg}`)
     }
@@ -165,6 +171,14 @@ const main = (argv: string[]): number => {
       integrationFile,
       `the base branch ${base} does not exist on ${remote}; push it first, or dispatch from a branch that is already there`,
     )
+  }
+  if (!allowUnreviewed && weightOf(statusDir) === 'divide') {
+    const review = runNode(join(HERE, 'review-state.ts'), ['--status-dir', statusDir, '--role', role])
+    if (review.rc !== 0 || review.stdout.trim() === 'unreviewed')
+      return stop(
+        integrationFile,
+        `the merged whole needs a delivered verdict for the commit being offered. Read ${resultFile} and ${statusDir}/review. Pass --allow-unreviewed only if the user agrees.`,
+      )
   }
   if (git(root, 'push', remote, `refs/heads/${branch}:refs/heads/${branch}`).rc !== 0) {
     return stop(integrationFile, `could not push ${branch} to ${remote}; no pull request was created`)
