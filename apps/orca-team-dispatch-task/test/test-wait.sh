@@ -2328,6 +2328,23 @@ HOOK
   teardown2
 done
 
+setup; design_stage "$SD" d r; set_weight "$SD" design-only
+printf '# Plan\n' > "$SD/plan.md"
+echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD/received.json"
+jq '.roles.design.terminal=""' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+export STARTING_DURING_FINISH="$SD"
+cat > "$ORCA_STUB_DIR/orchestration_worker-show.hook" <<'HOOK'
+#!/usr/bin/env bash
+echo '{}' > "$STARTING_DURING_FINISH/building.json"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-show.hook"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 9 && "$out" == *"unstarted_role task=$(basename "$SD") role=exec"* &&
+  "$out" != *planned_task* ]] \
+  && ok "WT203c 端末の照合中に実装が始まれば終了コードを更新する" || fail "WT203c ($rc $out)"
+unset STARTING_DURING_FINISH
+teardown
+
 for building in none new old; do
   setup2; design_stage "$SD2" d r; set_weight "$SD2" design-only
   echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD2/received.json"

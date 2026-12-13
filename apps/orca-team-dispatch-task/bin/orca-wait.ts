@@ -360,7 +360,8 @@ const dispatchedRoles = (statusDir: string): string[] =>
     .map(([role]) => role)
 const integrationRoleOf = (statusDir: string): string =>
   string(get(read(statusDir, 'workers.json'), 'integration_role')) || 'design'
-const outcomeRoleOf = (statusDir: string): string => (plansOnly(statusDir) ? 'design' : integrationRoleOf(statusDir))
+const outcomeRoleOf = (statusDir: string, onlyPlan = plansOnly(statusDir)): string =>
+  onlyPlan ? 'design' : integrationRoleOf(statusDir)
 const roleSettled = (statusDir: string, role: string): boolean => (roleOutcome(statusDir, role) ?? '') !== ''
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **成果が載る見込みの無くなったタスクは失敗で決着する。**作る役（design / exec）を
@@ -1605,13 +1606,13 @@ const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
 // ★ **全役が決着したのに集約できない理由は、1 回だけ言う。**黙って回ると、待っているのか詰まっているのかを
 //   外から見分けられない
 type Outcome = 'succeeded' | 'failed' | 'unstarted'
-const settleDir = (state: State, statusDir: string): { outcome: Outcome | null; reason: string } => {
+const settleDir = (state: State, statusDir: string, onlyPlan: boolean): { outcome: Outcome | null; reason: string } => {
   const pending = { outcome: null, reason: '' }
   const mine = state.expected.entries.filter((entry) => entry.statusDir === statusDir)
   if (mine.some((entry) => (roleOutcome(entry.statusDir, entry.role) ?? '') === '')) return pending
   if (taskGivenUp(statusDir)) return { outcome: 'failed', reason: '' }
   const slug = basename(statusDir)
-  const role = outcomeRoleOf(statusDir)
+  const role = outcomeRoleOf(statusDir, onlyPlan)
   const dispatch = string(get(read(statusDir, 'workers.json'), 'roles', role, 'dispatch'))
   if (dispatch === '') {
     if (!dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
@@ -1640,20 +1641,35 @@ const settleDir = (state: State, statusDir: string): { outcome: Outcome | null; 
   }
   return { outcome: final, reason: '' }
 }
-const aggregate = (state: State): Outcome | null => {
+type Settlement = { outcome: Outcome; planned: string[]; unstarted: string[] }
+const aggregate = (state: State): Settlement | null => {
   if (state.parts && partDirs(state.parts.taskDir).some((dir) => partState(dir).state === 'unreadable')) return null
-  const verdicts = state.statusDirs.map((statusDir) => settleDir(state, statusDir))
+  const verdicts = state.statusDirs.map((dir) => {
+    const onlyPlan = plansOnly(dir)
+    return { dir, onlyPlan, ...settleDir(state, dir, onlyPlan) }
+  })
   for (const { reason } of verdicts) {
     if (reason === '' || state.noted.has(reason)) continue
     state.noted.add(reason)
     log(NAME, reason)
   }
   if (verdicts.some((verdict) => verdict.outcome === null)) return null
-  if (verdicts.some((verdict) => verdict.outcome === 'unstarted')) return 'unstarted'
-  return verdicts.some((verdict) => verdict.outcome === 'failed') ? 'failed' : 'succeeded'
+  const unstarted = verdicts.filter((verdict) => verdict.outcome === 'unstarted').map(({ dir }) => dir)
+  const outcome =
+    unstarted.length > 0
+      ? 'unstarted'
+      : verdicts.some((verdict) => verdict.outcome === 'failed')
+        ? 'failed'
+        : 'succeeded'
+  const planned = verdicts
+    .filter((verdict) => verdict.onlyPlan && verdict.outcome === 'succeeded')
+    .map(({ dir }) => dir)
+  return { outcome, planned, unstarted }
 }
 // ★ 段の終わり（9）では集約の outcome= 行を出さない。まだ結末が無いので、起動されていない役を名指しする
-const finish = (state: State, outcome: Outcome): number => {
+const finish = (state: State): number | null => {
+  const ready = aggregate(state)
+  if (!ready) return null
   const lines: string[] = []
   for (const entry of state.expected.entries) {
     // worker_done 後は healthy() の対象外になる。空の端末 ID は決着時にも Orca から補う
@@ -1667,13 +1683,15 @@ const finish = (state: State, outcome: Outcome): number => {
       `task=${entry.task} role=${entry.role} dispatch=${entry.dispatch} status_dir=${entry.statusDir} outcome=${roleResult}${review}`,
     )
   }
-  for (const statusDir of state.statusDirs) {
-    if (plansOnly(statusDir) && settleDir(state, statusDir).outcome === 'succeeded')
-      lines.push(`planned_task task=${basename(statusDir)} plan=${join(statusDir, 'plan.md')}`)
+  // ★ 端末やレビューの照合中に実装が始まることがある。終了コードと planned_task は同じ判定を使う。
+  const settlement = ready.planned.length > 0 ? aggregate(state) : ready
+  if (!settlement) return null
+  const { outcome, planned, unstarted } = settlement
+  for (const statusDir of planned) {
+    lines.push(`planned_task task=${basename(statusDir)} plan=${join(statusDir, 'plan.md')}`)
   }
   if (outcome === 'unstarted') {
-    for (const statusDir of state.statusDirs) {
-      if (settleDir(state, statusDir).outcome !== 'unstarted') continue
+    for (const statusDir of unstarted) {
       lines.push(`unstarted_role task=${basename(statusDir)} role=${integrationRoleOf(statusDir)}`)
     }
   } else {
@@ -1926,8 +1944,8 @@ const main = (argv: string[]): number => {
   beat(state)
   let drained = drainBatch(state)
   if (drained !== 0) return drained === 2 ? 4 : drained === 6 ? 6 : 1
-  let outcome = aggregate(state)
-  if (outcome !== null) return finish(state, outcome)
+  let finished = finish(state)
+  if (finished !== null) return finished
   let rounds = 0
   let waiterErrors = 0
   while (true) {
@@ -1965,8 +1983,8 @@ const main = (argv: string[]): number => {
     waiterErrors = 0
     drained = drainBatch(state)
     if (drained !== 0) return drained === 2 ? 4 : drained === 6 ? 6 : 1
-    outcome = aggregate(state)
-    if (outcome !== null) return finish(state, outcome)
+    finished = finish(state)
+    if (finished !== null) return finished
     if (!healthy(state)) return 4
     rewakeStalled(state)
     if (!checkStall(state)) {
