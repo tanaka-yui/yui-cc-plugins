@@ -25,7 +25,7 @@ Orca の worktree で N タスクを worker に並列実行させるプラグイ
 SKILL.md の block が読む状態は `bin/orca-state.ts`（wait-stamp / design-status / integration / mailbox /
 accounts / terminals / parts。読むだけ）、issue モードの実行の前後は `bin/orca-issue-loop.ts`（start / claim / reconcile /
 release）が受け持つ。issue の state file の場所と除外は `lib/issue.ts`（`orca-issue.ts` と共有）。
-部分の記録と Run は `lib/parts.ts`、既読を含む受信箱は `lib/inbox.ts`、まとめ役の手順書は `lib/split-guide.ts` が扱う。
+部分の記録と Run は `lib/parts.ts`、既読を含む受信箱は `lib/inbox.ts`、まとめ役の手順書は `lib/split-guide.ts` が扱う。進め方と設計段階の判定は `lib/weight.ts`、分けるかの答えを保存する入口は `skills/.../scripts/record-split.ts`。
 
 ## TypeScript（node）で書く部分
 
@@ -277,7 +277,7 @@ reviewer・依頼側のレビュー待ち・`completion.ts await` のどれも�
 CM27b）。
 
 **停滞を見つけるのは親、止めるかを決めるのはユーザー。**`orca-wait.ts` はタスク単位で
-「子が書くもの」（status / result / completion / spec / plan / review / worktree の変更と commit）の
+「子が書くもの」（status / result / completion / spec / plan / split.json / review / worktree の変更と commit）の
 最終変化時刻を見て、`--stall-after-min`（既定 120）を越えたら exit 8 で抜ける。**親が書く
 ファイル（`wait.json` / `.woken` / `received.json` / `questions.json` / `stall.json`）は
 数えない** — 数えると親の鼓動で常に「変化あり」になる。人を待っている間（`agentWait` と
@@ -456,7 +456,7 @@ repository で子が remote を自分で解決し、**personal fork へ push し
 
 Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足した段階。PR 無し・ループ無し。
 
-- 手動 dispatch の `--split on` では、まとめ役が同時に最大 4 部分を起こして、その成果を 1 本のブランチにまとめる。
+- 計画が分かれたときは設計役がユーザーに尋ねる。分けると答えたタスクでは、まとめ役が同時に最大 4 部分を起こし、成果を 1 本のブランチにまとめる。`--split on` は重さを渡さない起動用に残す。
 
 - **役ごとの agent / model / effort は設定できる**（global と project の 2 層 + 1 回きりの
   コマンドライン上書き）。アカウントは選べない（上記の理由）
@@ -494,7 +494,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   答えは `orca-start.ts --integration` で `workers.json` に記録し、Step 4 はそれを読む。
   `orca-merge.ts` は `pr` の記録を、`orca-pr.ts` は `merge` の記録を拒む（記録が無い旧版は通す）。
   回帰は `test-docs.sh` の SK19、`test-start.sh` の ST91-93、MG21 / MG22、PR15 / PR16
-- **`design_mode` で取りかかり方を選べる**（`direct` 既定 / `plan` / `brainstorm`）。
+- **`design_mode` が取りかかり方を決める**（`direct` 既定 / `plan` / `brainstorm`）。手動 dispatch では進め方の選択に従う。
   cmux 版の Step 1c 相当だが、**Orca では端末を Orca が作るので起動フラグに触れない** —
   spec 本文の指示として効かせる。`--issue` は無人なので `brainstorm` を `plan` へ落とす
   （cmux 版が loop-mode で「plan mode に固定」としているのと同じ理由）
@@ -504,14 +504,8 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   plan は status dir に置く。`phase_b=off` の実装は Subagent-driven に固定し、最後の
   finishing-a-development-branch は走らせない（取り込み方は Step 1b で決まっており、取り込むのは親）。
   回帰は `test-start.sh` の ST62 / ST94-99、`test-docs.sh` の SK21
-- **取りかかり方は dispatch ごとに 1 回の質問でまとめて尋ねる**（SKILL.md の Step 1b。cmux 版 1c
-  と同じ「brainstorming で始めるタスクを選ぶ」形）。1 問 4 タスク × 最大 4 問で 1 回に 16 件まで。
-  設定値は「推奨として示す答え」であって黙って使われる値ではない。**散文の「尋ねよ」では守られない**
-  （cmux 版の 1c は MUST もテストも無く、実際に飛ばされる）ので、Step 2 の block に
-  `: "${DESIGN_MODE:?...}"` を置き、**尋ねていないタスクを起動不能にする**ことで担保する。
-  2 択（`brainstorm` / `plan`）なので、**`direct` に到達できるのは設定と `--issue` だけ**。
-  回帰は `test-docs.sh` の SK17（両文書に Step 1b があること、1 回にまとめること、ガードとフラグがあること）
-- **親は設計しない**（cmux 版の当初の思想）。親の仕事はタスク分割と Step 1b の 1 問だけで、
+- **進め方は手動 dispatch のたびにタスクごとの単一選択で尋ねる**（Step 1b）。最初の呼び出しは取り込み方と質問先と合わせて 2 タスクまで。残りは 1 回に最大 4 タスクずつ尋ねる。Step 2 の `: "${WEIGHT:?...}"` が答えの入力を要求する。
+- **親は設計しない**（cmux 版の当初の思想）。親の仕事はタスク分割と Step 1b の質問で、
   brainstorming・計画・要件の質問・設計のためのコード調査は worker が自分の worktree で並列に行う。
   宣言が無いと親が superpowers:brainstorming を自分で走らせてから dispatch してしまうので、
   description・本文冒頭・Step 1 の 3 箇所に書く。回帰は `test-docs.sh` の SK18
@@ -799,6 +793,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 
 | 判断 | 担当 |
 |---|---|
+| 分けるかどうか | ユーザー。設計役が計画のあとに尋ねる |
 | 分け方、部分の質問、衝突の解消、成果を使わない理由 | まとめ役 |
 | 待機を再開する、失敗または停止を確認した worker を置き換える | まとめ役 |
 | 生死未確認の worker を引き受ける・再起動する、未レビューの部分を取る、動いている部分を止める | ユーザー。まとめ役が `ask_via` に従って尋ねる |
@@ -806,3 +801,11 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 
 - 実機の Task 0 では Orca 1.4.306 の深さ 2 の起動、受信箱と質問、連鎖停止、Run の引き継ぎ、worktree の `identity:` を確認した。設定の深さを 1 にした場合と、人が操作した端末が閉じるまで `stop_unknown` になる場合は未確認。実装後の Task 11 は親が行う。
 - 回帰は `parts.test.ts` の PT1〜15、CM32〜37、AM9〜13、ST147〜163、WT178〜194、OS13・14、SN18・19、MG26〜32、SP21〜26、RC53〜55、CL58〜66、SK51 の各領域で確認する。
+
+## 進め方の重さと設計だけ（3.33.0）
+
+- `--weight light` は `roles.light` の組で計画と実装を 1 人で行う。`configured` は設定の役で計画から始め、`discuss` は相談を先に行う。`design-only` は設計と必要ならレビューで止まり、あとから実装を起こせる。明示した旗が重さの既定に優先する。重さを指定しない起動では従来の指示文・呼び出し・記録を保つ。
+- `configured`・`discuss`・`design-only` の指示には、分けるかを決める節を加える。節を除いた既存の指示を比較できる形にし、計画レビュー中と実装前の質問の順を節で指定する。分割の答えは `split.json` に記録する。部分の記録ができたら、答えのファイルが壊れても部分を見失わないよう開始済みの証拠として読む。
+- `plansOnly` を待機・状態表示・取り込み・片付けで共有する。worktree だけ作って起動が止まると dispatch の有無では区別できないので、実装の起動前に `building.json` を書く。走っている待機が `workers.json` を書き戻すことがあり、同じファイルでは印が消えうる。
+- 設計だけのタスクを残し、先に同じ Run の別タスクを片付けるときは `cleared-<run_id>.txt` に dispatch ID を控える。人が操作した端末を Orca が引き続き `retained` と返しても、残りの片付けが [C7] で止まらないようにする。複数の片付けが並行しても互いの ID を失わないよう追記にする。
+- 回帰は WG1、CF56〜59、ST164〜180、PT16〜17、OS15〜19、SN20、WK13、SP27、WT195〜205、MG33〜36、CL67〜73、SK17・SK51・SK52 で確認する。

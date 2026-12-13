@@ -269,32 +269,28 @@ grep -q 'at most four tasks at once' "$S" && grep -q 'Step 6 asks one question p
   && ! grep -q 'Step 1b と Step 6 がそれぞれタスクごとに 1 問' "$G" \
   && ok "SK15 質問の割り方" || fail "SK15"
 
-# SK17: 取りかかり方は設定から黙って読まれず、dispatch ごとにタスク単位で尋ねられる。
-#       散文の「尋ねよ」は守られないので、Step 2 のガードが省略を実行不能にすることまで固定する。
+# SK17: 進め方は dispatch ごとにタスク単位の単一選択で尋ね、Step 2 に渡す。
 bad=""
 grep -q '^## Step 1b: Ask how each task starts' "$S" || bad="$bad [step-1b:SKILL]"
 grep -q '^## Step 1b: 各タスクの取りかかり方を尋ねる' "$G" || bad="$bad [step-1b:guide]"
 step1b_s=$(sed -n '/^## Step 1b: /,/^## Step 2: /p' "$S")
 step1b_g=$(sed -n '/^## Step 1b: /,/^## Step 2: /p' "$G")
 for section in "$step1b_s" "$step1b_g"; do
-  grep -q 'brainstorm' <<<"$section" || bad="$bad [brainstorm]"
-  grep -q '`plan`'     <<<"$section" || bad="$bad [plan]"
-  grep -q 'superpowers:brainstorming' <<<"$section" || bad="$bad [superpowers]"
-  grep -q 'direct'     <<<"$section" || bad="$bad [direct]"
-  grep -q -- '--issue' <<<"$section" || bad="$bad [issue]"
-  grep -q 'multiSelect' <<<"$section" || bad="$bad [multiSelect]"
+  for term in '`light`' '`configured`' '`discuss`' '`design-only`' 'superpowers:brainstorming' '--issue' 'roles.light.agent'; do
+    grep -Fq -- "$term" <<<"$section" || bad="$bad [$term]"
+  done
+  grep -Fq 'multiSelect' <<<"$section" && bad="$bad [multiSelect]"
 done
-# 取りかかり方は 1 回の AskUserQuestion にまとめて尋ねる（cmux 版 1c と同じ形）。タスクごとの 1 問へ戻さない
-grep -q 'one `AskUserQuestion` call' <<<"$step1b_s" || bad="$bad [one-call:SKILL]"
-grep -q 'four tasks per question' <<<"$step1b_s" || bad="$bad [four-per-q:SKILL]"
-grep -q '1 回の `AskUserQuestion`' <<<"$step1b_g" || bad="$bad [one-call:guide]"
-grep -q '1 問に 4 タスクまで' <<<"$step1b_g" || bad="$bad [four-per-q:guide]"
-grep -q 'once for every task' <<<"$step1b_s" && bad="$bad [per-task:SKILL]"
+grep -Fq 'one single-select question per task' <<<"$step1b_s" || bad="$bad [per-task:SKILL]"
+grep -Fq 'the first call covers two tasks' <<<"$step1b_s" || bad="$bad [first-call:SKILL]"
+grep -Fq 'タスクごとに 1 問の単一選択' <<<"$step1b_g" || bad="$bad [per-task:guide]"
+grep -Fq '最初の呼び出しでは 2 タスク' <<<"$step1b_g" || bad="$bad [first-call:guide]"
 for f in "$S" "$G"; do
-  grep -q 'DESIGN_MODE:?' "$f" || bad="$bad [guard:$(basename "$f")]"
-  grep -q -- '--design-mode "\$DESIGN_MODE"' "$f" || bad="$bad [flag:$(basename "$f")]"
+  grep -Fq 'WEIGHT:?' "$f" || bad="$bad [guard:$(basename "$f")]"
+  grep -Fq -- '--weight "$WEIGHT"' "$f" || bad="$bad [flag:$(basename "$f")]"
+  grep -Fq 'DESIGN_MODE' "$f" && bad="$bad [old-var:$(basename "$f")]"
 done
-[[ -z "$bad" ]] && ok "SK17 取りかかり方を 1 回にまとめて尋ねる" || fail "SK17:$bad"
+[[ -z "$bad" ]] && ok "SK17 進め方をタスクごとに尋ねる" || fail "SK17:$bad"
 
 # SK18: 親は設計しない（cmux 版の当初の思想）。宣言が description・本文・訳の全部にある
 bad=""
@@ -470,7 +466,7 @@ if command -v zsh >/dev/null 2>&1; then
     chmod +x "$x"
   done
   envs=(PLUGIN="$stub" ORCA_BIN="$stub/orca" PATH="$stub/path:$PATH" SD=/sd SLUG=s REQ=/req NUM=7
-        DESIGN_MODE=plan SPLIT=off ASK_VIA=terminal INTEGRATION=merge ROLE=design TERM_HANDLE=term_x AGENT=claude
+        WEIGHT=configured LIGHT_AGENT=claude LIGHT_MODEL=sonnet LIGHT_EFFORT=high ASK_VIA=terminal INTEGRATION=merge ROLE=design TERM_HANDLE=term_x AGENT=claude
         MODEL='claude-opus-5-5[1m]' EFFORT=max)
   total=$(grep -c '^```bash$' "$S")
   for ((n = 1; n <= total; n++)); do
@@ -856,18 +852,26 @@ grep -Fq '新機能でもエンジニア行きに固定しない' "$G" && bad="$
 APP_FILTER="${P#"$ROOT"/}"
 (cd "$ROOT" && node "$ROOT/scripts/check-doc-lang.mjs" "$APP_FILTER") >/dev/null 2>&1 \
   && ok "SK10 doc-lang" || fail "SK10 doc-lang"
-# SK51: 分けるかは Step 1b の同じ呼び出しで尋ね、Step 2 のガードが省略を実行不能にする。親は部分に手を出さない
+# SK51: 分けるかは計画を書いた子が尋ね、親は部分に手を出さない。
 bad=""
-grep -q 'which tasks to split' <<<"$step1b_s" || bad="$bad [question]"
+grep -q 'Do not ask whether to split a task' <<<"$step1b_s" || bad="$bad [question]"
 grep -q 'It never splits an issue' <<<"$step1b_s" || bad="$bad [issue]"
-for section in "$step1b_s" "$step1b_g"; do grep -q '`SPLIT`' <<<"$section" || bad="$bad [var]"; done
 for f in "$S" "$G"; do n=$(basename "$f")
-  grep -q 'SPLIT:?' "$f" || bad="$bad [guard:$n]"
-  grep -q -- '--split "\$SPLIT"' "$f" || bad="$bad [flag:$n]"
-  grep -qF 'orca-state.ts" parts --status-dir "$SD"' "$f" || bad="$bad [parts:$n]"
-  grep -qF 'Nested worker depth' "$f" || bad="$bad [depth:$n]"
+  grep -Fq 'SPLIT' "$f" && bad="$bad [old-var:$n]"
+  grep -Fq 'record-split.ts' "$f" || bad="$bad [record:$n]"
+  grep -Fq 'orca-state.ts" parts --status-dir "$SD"' "$f" || bad="$bad [parts:$n]"
+  grep -Fq 'Nested worker depth' "$f" || bad="$bad [depth:$n]"
 done
 grep -qF 'Do not start, wait' "$S" || bad="$bad [hands-off]"
-[[ -z "$bad" ]] && ok "SK51 分けるかを毎回尋ね、親は部分に手を出さない" || fail "SK51:$bad"
+[[ -z "$bad" ]] && ok "SK51 計画を書いた子が分けるか尋ねる" || fail "SK51:$bad"
+
+# SK52: 設計だけのタスクは計画を見せ、あとから実装か片付けへ進む。
+bad=""
+for f in "$S" "$G"; do
+  for term in planned_task design-only --not-used split.json building.json 'cleared-<run_id>.txt'; do
+    grep -Fq -- "$term" "$f" || bad="$bad [$(basename "$f"):$term]"
+  done
+done
+[[ -z "$bad" ]] && ok "SK52 設計だけの流れを案内する" || fail "SK52:$bad"
 
 echo "---"; echo "failures: $fails"; exit "$fails"

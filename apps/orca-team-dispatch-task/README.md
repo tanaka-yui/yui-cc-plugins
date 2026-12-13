@@ -9,7 +9,7 @@ merge を行う。worker のセッションは完了後もその場で保持さ�
 承認されたものだけを行う（設定 `cleanup` で、PR を作ったタスクを PR の作成直後か merge のあとに尋ねずに片付けることもできる）。
 起動後と進捗の報告のたびに、タスク・役ごとの端末へ飛ぶ `orca terminal switch` コマンドを表で示す（`--auto` は `status` に出す）。
 
-手動 dispatch では、実装を部分に分けるかをタスクごとに選べる。まとめ役が孫 worker を起動し、部分ごとの成果を 1 本のブランチにまとめる。親は 1 つのタスクとして受け取る。
+手動 dispatch では、タスクごとに「軽い」「設定どおり」「相談してから」「設計だけ」を選べる。設計だけで終えたタスクは、同じ端末からあとで実装を起こせる。計画が独立した複数の部分に分かれた場合は、設計役が並行して作るか尋ねる。並行を選ぶと、まとめ役が孫 worker の成果を 1 本のブランチにまとめる。
 
 `--auto` は複数リポジトリのReadyを1本のキューにまとめ、判定・dispatch・PRのmergeまたは確認依頼まで進める。
 `make auto-setup` が登録する Orca の automation が定期的に回し、report.jsonをSlack側へ渡す。このMacとペアリング済みサーバーへ空き・確認結果で振り分け、メールとoriginへのpushで成果を受け渡す。対象は1件2リポジトリまで（3つ以上はReady_Eng）。
@@ -24,7 +24,7 @@ merge したら（AI でも人でも）Issue は Done ではなく Testing に�
 このモードだけは停止・解放とpushを確認してから資源を片付ける。automation が起動のたびに開く判定役のタブも、終わった回の分は tick が閉じる。使い方はskillのAuto modeを参照。
 設定は `make auto-setup <name>` で行い、終えたあとにマシンだけ・`review_mode` と `phase_b` と `closeOnMerge` だけを変えるときは `make hosts <name>` / `make roles <name>` を使う。Issue を実装するリポジトリだけを追加・変更・削除するときは `make repos <name>` を使う（一覧から 1 件ずつ選ぶ。判定の権限の承認もやり直す）。
 
-worker の役ごとのモデル・取りかかり方などの既定・判定役のモデル・worktree を作る場所は、`make setup <name>` で設定し直せる（`--auto` を使わない手動の dispatch の設定もここ）。
+worker の役ごとのモデル、進め方の推奨に使う設定、判定役のモデル、worktree を作る場所は `make setup <name>` で変更できる。軽い用の組は最初に「軽い」を選んだときに決め、`config-edit.ts` で変更できる。
 
 ## 範囲と制限
 
@@ -61,9 +61,7 @@ Claude Code で「orca でこのタスクを実行して」のように話しか
 | `/orca-team-dispatch-task --issue` | 条件（label / assignee / 同時数 / バッチ数）を 1 度尋ね、GitHub issue をバッチで claim して回す |
 | `/orca-team-dispatch-task --issue <N>` | 指定した issue 1 件だけを回す（何も尋ねない） |
 
-**親は設計しない。**親がするのはタスク分割と、dispatch 前の 1 回の質問（各タスクの取りかかり方・部分に分けるか・
-取り込み方・brainstorm の質問先）だけで、brainstorming・計画・コード調査は各 worker が自分の
-worktree で並列に行う。
+**親は設計しない。**親はタスク分割と、各タスクの進め方、取り込み方、worker の質問先を尋ねてから dispatch する。相談、計画、コード調査は各 worker が自分の worktree で行う。
 
 ## 設定
 
@@ -81,9 +79,10 @@ worktree で並列に行う。
 | `integration` | `merge` | `pr` で merge の代わりに pull request を作る |
 | `setup` | `skip` | `run` で worktree の setup hook を走らせる |
 | `design_mode` | `direct` | `plan` は着手前に方針を記録、`brainstorm` は人と対話して `spec.md` → `plan.md` を書いてから作る |
-| `ask_via` | `terminal` | `brainstorm` の質問先。`terminal` は worker 自身の端末で尋ね、`parent` は親セッションに取り次がせる |
+| `roles.light` | なし | 「軽い」で使う agent / model / effort の組 |
+| `ask_via` | `terminal` | worker の質問先。`terminal` は worker 自身の端末で尋ね、`parent` は親セッションに取り次がせる |
 
-`design_mode` と取り込み方は設定値を黙って使わず、dispatch ごとに推奨値として示して尋ねる
+`design_mode` と取り込み方の設定値は、手動 dispatch で進め方と取り込み方を尋ねるときの推奨に使う
 （`--issue` は無人なので設定値を使い、`brainstorm` は `plan` に落とす）。
 役ごとの既定 tuple と各設定の詳細は SKILL.md の "Configuration" が正本。
 

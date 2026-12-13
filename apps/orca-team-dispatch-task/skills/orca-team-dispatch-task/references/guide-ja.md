@@ -9,7 +9,7 @@
 各タスクを専用の Orca worktree と専用の worker で、1 つの共有 Run 上で実行し、
 成果を親へ持ち帰る。
 
-**親は設計しない。**親は依頼をタスクに分け、Step 1b の質問をまとめて尋ね、すぐ dispatch する。
+**親は設計しない。**親は依頼をタスクに分け、Step 1b で進め方などを尋ね、すぐ dispatch する。
 brainstorming、計画、要件についての確認の質問、取りかかり方を決めるためのコード調査は、すべて
 各 worker が自分の worktree で並列に行う。親は dispatch 前にそのどれも行わない。
 
@@ -87,7 +87,9 @@ merge も pull request も記録されたその 1 つの値を読むので、ど
 役が off の間もその tuple は設定できるので、`review_mode` を on にする前に reviewer を
 用意できる。off の役の tuple は dispatch に見せない。
 
-どの層にも無いフィールドは、そのロールの組み込み既定を使う:
+`roles.light` は Step 1b で「軽い」を選んだタスクの組である。この組には既定が無く、agent が決まっていれば `config-resolve.ts` が `light` として表示する。
+
+どの層にも無い役のフィールドは、そのロールの組み込み既定を使う:
 
 | ロール | `agent` | `model` | `effort` |
 |---|---|---|---|
@@ -201,10 +203,7 @@ node "$PLUGIN/skills/orca-team-dispatch-task/scripts/config-edit.ts" --layer glo
 `design_mode` が変えるのは **`design` の指示だけ**である。`exec` は計画に従う役であり、
 reviewer は何も作らない。両方に取りかかり方を言うと、誰が決めるのかが曖昧になる。
 
-**設定値は既定であって決定ではない。**dispatch がそれを尋ねずに worker へ適用することは
-無い。Step 1b が全タスクについて尋ね、Step 2 がその答えを運ぶ。したがって `direct` へ到達できるのは
-設定と `--issue` の経路だけであり、**人が見ている dispatch には必ず `brainstorm` か `plan` の
-どちらかが渡る**。
+人が見ている dispatch は Step 1b の `WEIGHT` が取りかかり方を決める。`direct` は設定を使う経路と `--issue` で選べる。
 
 **`brainstorm` は人を要する。**worker の端末は実際に話しかけられる端末であり、それが
 この mode を成立させている。同じ理由で、**`--issue` の実行は黙って `plan` へ落とし、
@@ -226,6 +225,7 @@ reviewer は何も作らない。両方に取りかかり方を言うと、誰�
 Step 2 は `--agent` / `--model` / `--effort` / `--design-mode` / `--cleanup` を受け取る。これらはその 1 コールに
 限り両方の層より強く、**何も書かない**ので、保存する前に model を試せる。
 `--cleanup` は dispatch の開始時に決まり、`--resume` と `--phase exec` は受け取らない。
+軽いタスクでは `--agent`・`--model`・`--effort` が軽い用の組に効く。
 
 **角括弧を含む model id は引用符で囲む。**ここでも S4 でも、裸の id ではなく `--model 'claude-opus-5-5[1m]'`
 と書く。zsh は引用符なしの `[1m]` をファイル名のパターンとして読み、スクリプトが動く前に
@@ -245,6 +245,8 @@ Step 2 は `--agent` / `--model` / `--effort` / `--design-mode` / `--cleanup` �
 3. Orca に登録したこのマシンの git リポジトリごとに、Orca が新しい worktree を作るディレクトリ
    （`orca project setup-update --worktree-base-path`）。空き容量と checkout と同じディスクかを示し、Orca から
    読み直して確かめる。今ある worktree は動かない。Orca の既定に戻すことと遠くのマシンは Orca の設定画面で行う。
+
+`make setup` は軽い用の組を保持する。保存した組を変えるには、Step 1b の `config-edit.ts --set roles.light.…` の block を使う。
 
 `--auto` の設定そのものは `make auto-setup <name>`。
 
@@ -626,9 +628,7 @@ node "$PLUGIN/bin/orca-cleanup.ts" sweep
 
 ## Step 1b: 各タスクの取りかかり方を尋ねる
 
-**Step 2 より前に、毎回、4 タスクまでを 1 回の `AskUserQuestion` 呼び出しで尋ねる。**すべてのタスクについて尋ねる。設定済みの `design_mode` は
-この質問が推奨として示す値であって、質問を省く理由ではない — 取りかかり方の適切さはタスクごとに
-異なる。
+**Step 2 より前に、毎回、すべてのタスクについて尋ねる。**設定値は推奨として使う。
 
 何かを尋ねる前に、終わった作業がどのブランチへ戻るかを調べる。それはこの checkout が今いるブランチで、
 **親は checkout を切り替えない**:
@@ -642,37 +642,44 @@ node "$PLUGIN/bin/orca-state.ts" current-branch
 checkout を切り替えてからやり直すよう案内する。exit 1 は checkout がどのブランチにもいない（detached HEAD）
 ということである。そう伝え、作業を戻したいブランチを checkout するよう頼んで、止まる。
 
-まず設定値を読む。これが表示するものの `design_mode`・`integration`・`ask_via` がそれである:
+まず設定値を読む。これが表示するものの `design_mode`・`review_mode`・`phase_b`・`roles`・`light`・`integration`・`ask_via` がそれである:
 
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
 node "$PLUGIN/skills/orca-team-dispatch-task/scripts/config-resolve.ts"
 ```
 
-brainstorming から始めるタスクを尋ねる。質問は `multiSelect` で、1 問に 4 タスクまでの slug を順に並べる。
-1 回の呼び出しには 4 問入る。下にある、部分に分けるか、取り込み方、`ask_via` の 3 問が入るため、最初は 4 タスクを扱う。
-以降は 4 タスクごとに、brainstorming と部分に分けるかを 1 問ずつ別の呼び出しで尋ねる。選んだタスクは `brainstorm`、残りは `plan` になる。
+続いて、タスク名を質問文に入れ、どう進めるかをタスクごとに 1 問の単一選択で尋ねる。下の取り込み方と
+`ask_via` も同じ `AskUserQuestion` 呼び出しで尋ねる。1 回につき 4 問までなので、最初の呼び出しでは 2 タスクを扱う。
+残りは別の呼び出しで、1 回に最大 4 タスクずつ尋ねる。
 
-| 答え | `design` の worker に渡る指示 |
-|---|---|
-| `brainstorm`（選ばれた） | `superpowers:brainstorming` skill から始め、計画や実装の前に、`ask_via` が示す場所でユーザーと未解決の論点を詰め、合意した設計を `spec.md` に書き、`superpowers:writing-plans` で `plan.md` に計画する。`phase_b=off` ならそのあと `superpowers:subagent-driven-development` で実装し、`superpowers:finishing-a-development-branch` は走らせず commit で止まる（取り込むのは親である）。`phase_b=on` なら計画で終える |
-| `plan`（選ばれなかった） | 最初の編集より前に取りかかり方を決め、`result.md` に記録する |
+| 答え | `WEIGHT` | 起動する worker | 進み方 |
+|---|---|---|---|
+| 軽い | `light` | 軽い用の組で 1 人 | 方針を記録してすぐ作る。レビューは付かない |
+| 設定どおり | `configured` | 設定で起動する役 | 計画、レビュー、実装、レビューの順に進む |
+| 相談してから | `discuss` | 同じ役 | worker が先にユーザーと論点を詰め（`superpowers:brainstorming`）、設定どおりに進める |
+| 設計だけ | `design-only` | `design` と、`review_mode=on` ならそのレビュー役 | 計画を書いて止まる。実装はあとで起こせる（Step 3.5） |
 
-設定値を推奨として質問文に書く。`brainstorm` なら全タスク、`plan` か `direct` なら無し。
-**ここでは `direct` は答えにならない** — 人が見ている dispatch は尋ねられる dispatch なので、
-選択は「話して詰める」か「書いて決める」かの間にある。UI が空の選択を拒むことがあるので、
-自由記述の選択肢で「なし」と答えれば全タスクが `plan` で始まることを質問文に書いておく。
+上のコマンドの出力から、**設定どおり**で起きる役と人数を伝える。ユーザー自身の言葉に合う選択肢を勧める。
+判断できる言葉が無ければ、設定の `design_mode` が `brainstorm` のときは **相談してから**、それ以外は **設定どおり** を勧める。
 
-**同じ呼び出しで、どのタスクを部分に分けるかも尋ねる。**4 タスクまでの slug を選択肢にした
-`multiSelect` を使う。質問には選択肢が 2 つ以上必要なので、1 タスクだけなら「分ける」「分けない」の単一選択にする。
-既定では「分けない」を勧める。ユーザーが希望した場合や、並行して作れる複数の部分が明らかな場合は、分けることを勧める。
-分けるとどう進むかも質問文で伝える。計画は 1 本のまま、実装を部分に分けて同時に最大 4 つ進める。
-各部分は別の worker が専用の worktree で作り、`review_mode=on` なら専用の reviewer が確認する。
-まとめ役は部分の質問に答え、成果を自分の 1 本のブランチに merge し、merge 済みの部分の端末と
-worktree は確認を求めずに片付ける。親に持ち帰る成果は 1 本のブランチか 1 件の PR になる。
-セッション数と費用が増えるため、大きなタスク向けである。
+自由記述の答えでは組み合わせも受け付ける。いちばん近い `WEIGHT` を選び、そのタスクの Step 2 に違う旗だけを加える。
+`design-only` に `--design-mode brainstorm` を添えると相談してから計画で止まり、`light` に `--review-mode on` を添えるとレビュー役が増える。明示した旗が重さの既定に優先する。
 
-答えはタスクごとに `SPLIT`（`on` または `off`）として持ち、Step 2 に渡す。
+**部分に分けるかはここでは尋ねない。**計画が分かれたとき、計画を書いた worker が `ask_via` の場所で尋ねる。
+`light` は分けない。ユーザーがすでに複数の worker で作るか 1 人で作るかを指定しているなら、その言葉を依頼に残し、worker がそれに従う。
+
+**軽いタスクがあり、上のコマンドに `light` が出なければ、軽い作業で使う agent・model・effort を一度だけ尋ねる。**
+Step 2 の前に答えを保存する。次回以降の dispatch でも使う。いま実装を担う役の組（`phase_b=on` なら `roles.exec`、それ以外は `roles.design`）を推奨として示し、`claude` / `sonnet` / `high` と `codex` / `gpt-6.2-sol` / `medium` も候補にする。推奨と同じ組は省く。
+
+```bash
+: "${PLUGIN:?run the block at the top of this file first}"
+: "${LIGHT_AGENT:?set LIGHT_AGENT to the agent for light work}"
+: "${LIGHT_MODEL:?set LIGHT_MODEL to the model for light work}"
+: "${LIGHT_EFFORT:?set LIGHT_EFFORT to the effort for light work}"
+node "$PLUGIN/skills/orca-team-dispatch-task/scripts/config-edit.ts" --layer global \
+  --set "roles.light.agent=$LIGHT_AGENT" --set "roles.light.model=$LIGHT_MODEL" --set "roles.light.effort=$LIGHT_EFFORT"
+```
 
 **同じ呼び出しで、完了した成果の取り込み方も尋ねる。**`cmux-team-dispatch-task` の Step 1e
 と同じ尋ね方である。単一選択の質問を 1 つ足し、答えは 2 つ: **Wait and merge** — 全タスクの
@@ -687,11 +694,9 @@ Step 2 で全タスクに渡す。
 1 つ足す: **各 worker の端末** — worker は質問と、書いた spec のレビュー依頼を自分の端末に書いてそこで待つので、
 各タスクにはその端末で答える — と **親経由** — worker は `orchestration ask` で尋ね、待機が終了コード 6 で
 抜けて、ここで取り次ぐ。設定の `ask_via` を推奨として示す。答えは `ASK_VIA`（`terminal` か `parent`）として
-持ち、Step 2 で全タスクに渡す。`plan` で始めるタスクでは、レビューの上限の質問と、部分に分けた場合にまとめ役から判断を尋ねる先を決める。
+持ち、Step 2 で全タスクに渡す。この答えはレビューの上限の質問と、部分に分けるかの質問の場所も決める。
 
-部分に分けるか、取り込み方、`ask_via` の質問が 4 枠のうち 3 枠を使うため、最初の呼び出しは 4 タスクまで扱う。
-
-各タスクの答えを `DESIGN_MODE` と `SPLIT` として保持し、Step 2 に渡す。Step 2 はどちらかが無ければ起動を拒むため、ユーザーに尋ねていないタスクは起動できない。
+各タスクの答えは `WEIGHT` として Step 2 に渡す。
 
 **`--issue` は Step 1b を持たない。**無人実行には尋ねる相手が居ないので、`design_mode` は
 設定から取り、`brainstorm` は `plan` へ落とす。`integration` は設定の値をそのまま使う。Issue は部分に分けずに実行する。
@@ -706,22 +711,20 @@ mailbox を共有する。**並列にではなく、順番に呼ぶ。この端�
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
 : "${REQ:?set REQ to the exact request_file path printed in Step 1}"
-: "${DESIGN_MODE:?set DESIGN_MODE to the Step 1b answer for this task: brainstorm or plan}"
-: "${SPLIT:?set SPLIT to the Step 1b answer for this task: on or off}"
+: "${WEIGHT:?set WEIGHT to the Step 1b answer for this task: light, configured, discuss or design-only}"
 : "${INTEGRATION:?set INTEGRATION to the Step 1b answer: merge or pr}"
 : "${ASK_VIA:?set ASK_VIA to the Step 1b answer: terminal or parent}"
 # RUN is empty for the first task and the run_id it printed for every task after it.
 node "$PLUGIN/bin/orca-start.ts" --request-file "$REQ" --slug "$SLUG" \
-  --design-mode "$DESIGN_MODE" --split "$SPLIT" --ask-via "$ASK_VIA" --integration "$INTEGRATION" \
+  --weight "$WEIGHT" --ask-via "$ASK_VIA" --integration "$INTEGRATION" \
   --objective "<one line naming the outcome>" --run "$RUN"
 ```
 
 `--objective` は依頼そのものの言葉から取る。成果を名指すだけで、先に詰めるべき設計ではない。
 
-ここでも shell 変数は tool call を跨がず、`DESIGN_MODE`・`SPLIT`・`ASK_VIA`・`INTEGRATION`・`RUN` もそうである。
-この call の中で、Step 1b の答えと、2 タスク目からは最初のタスクが印字した `run_id` から設定する。
-`INTEGRATION` と `SPLIT` はタスクの起動時に `workers.json` へ記録する。`--resume` と `--phase exec` は起動時の値を引き継ぎ、新しい値は拒む。`ASK_VIA` も同じファイルに記録されるので、`--phase exec` は 1 段目で指示された場所で尋ねる。`status_dir=` と `run_id=` を印字するので、全タスクの `status_dir` と
-1 つの `run_id` を印字された値のまま控える。Step 3、Step 4、Step 5 はいずれもその正確な値を必要とする。
+shell 変数の `WEIGHT`・`ASK_VIA`・`INTEGRATION`・`RUN` は tool call を跨がない。この call の中で Step 1b の答えを設定し、2 タスク目からは最初に表示された `run_id` を使う。
+起動時の進め方、取り込み方、質問先は `workers.json` に記録される。`--resume` と `--phase exec` はその記録を引き継ぐ。
+表示された全タスクの `status_dir` と、1 つの `run_id` を控える。Step 3、Step 4、Step 5 はその値を使う。
 
 exit 1 はそのタスクの worker が起動しなかったことを意味する。メッセージに resources are KEPT と
 あれば Task はすでに実在する。何も削除せず、表示された inspection コマンドを実行する。すでに
@@ -729,9 +732,8 @@ exit 1 はそのタスクの worker が起動しなかったことを意味す�
 
 起動が、そのタスクの reviewer を起こしたあと `design` を起こす前に失敗したときは、status dir が
 既にあるので Step 2 は同じ slug を拒否する。代わりに
-`node "$PLUGIN/bin/orca-start.ts" --slug "$SLUG" --resume --design-mode "$DESIGN_MODE" --ask-via "$ASK_VIA"` で続きから
-起動する。記録済みの依頼と Run を使い、まだ dispatch の無い役だけを起こす。`design` に dispatch が
-既にあれば拒否する。
+`node "$PLUGIN/bin/orca-start.ts" --slug "$SLUG" --resume` で続きから起動する。進め方を記録していない 3.32.0 以前のタスクでは、従来どおり `--design-mode` に最初の値を渡す。
+記録済みの依頼と Run を使い、まだ dispatch の無い役だけを起こす。`design` に dispatch があれば拒否する。
 
 起動に失敗しても worker が生きていることがある。exit 1 のメッセージが `dispatch=<id>` を
 名指ししているとき、または `worker-start did not report ready` と言っているとき（受け取った
@@ -777,7 +779,7 @@ Step 4 の `auto` か後の dispatch の `sweep` が尋ねずに片付ける（C
 後段の stage が同じセッションへ review の指摘を送り返すためである。
 
 1 回の呼び出しで全タスクを待つ。タスクは 1 つの Run と 1 つの親 mailbox を共有するので、
-1 度の drain ですべてが settle する。`--status-dir` をタスクごとに 1 つ渡す。
+1 度の drain ですべてが settle する。`--status-dir` をタスクごとに 1 つ渡す。設計だけのタスクも待機の対象に含め、あとで起こした実装役の通知を拾えるようにする。
 
 ```bash
 # One --status-dir per task, in Step 2's order. Repeat the flag for every further task.
@@ -837,16 +839,16 @@ dispatch を永久に止める**。同じ理由で、完了の返事を待った
 
 | Exit | 意味 | すること |
 |---|---|---|
-| 0 | すべての worker が成功を報告して完了 | 各タスクの `$SD/roles/design/result.md` を読み、ユーザーへ伝えて全タスクを Step 4 へ進める |
+| 0 | すべての worker が成功を報告して完了 | 各タスクの `$SD/roles/design/result.md` を読み、ユーザーへ伝えて全タスクを Step 4 へ進める。`planned_task` の行に載ったタスクは Step 4 の設計だけの段落へ進む |
 | 5 | 1 件以上の worker が失敗を報告 | 各 `result.md` を読み、どのタスクがなぜ失敗したかを伝える。Step 4 へ進めるのは成功したタスクだけで、Step 5 は全タスクに行う。**失敗したタスクを merge しない** |
 | 3 | まだ実行中 | 進捗を報告してから、同じ `--status-dir` の組でもう一度呼ぶ |
 | 6 | worker が `orchestration ask` で人へ質問し、回答待ちでブロックしている — `ask_via=parent` のとき、または指示されていないのにその方法で尋ねた worker | 質問を、待機が出力した `open <role>'s terminal with:` のコマンドと一緒にそのままユーザーへ取り次ぎ、待機が出力した `reply` コマンドに回答を入れて実行し、同じ待機をもう一度走らせる。失敗ではない。worker は reply で再開する |
 | 8 | あるタスクが 2 時間進んでおらず、そのどの役も人を待っていない（Orca 自身の観測でも `awaiting-user.json` でも） | 何も止めていない。下の停滞時の手順に従う: 各役の端末に何が出ているかをユーザーに見せ、1 回尋ね、選ばれたことを実行し、同じ待機をもう一度走らせる |
-| 9 | 段の終わり: 起動した worker が全員決着し、`unstarted_role` の行のタスクにはまだ `exec` が無い（`phase_b=on`） | 失敗ではなく、まだ何も merge していない。`unstarted_role` の行が名指しするタスクごとに Step 3.5 へ行き、そのあと同じ `--status-dir` の組で同じ待機をもう一度走らせる。`exec` が決着すれば 0 か 5 で返る。`exec` に既に dispatch が在るとして Step 3.5 が拒否したら、その間に起動されている: 待機をもう一度走らせる |
+| 9 | 段の終わり: 起動した worker が全員決着し、`unstarted_role` の行のタスクにはまだ `exec` が無い（`phase_b=on`） | 失敗ではなく、まだ何も merge していない。`unstarted_role` の行が名指しするタスクごとに Step 3.5 へ行き、そのあと設計だけのタスクを含む同じ `--status-dir` の組で待機をもう一度走らせる。`planned_task` は Step 4 の設計だけの段落に従って扱う。`exec` が決着すれば 0 か 5 で返る。`exec` に既に dispatch が在るとして Step 3.5 が拒否したら、その間に起動されている: 待機をもう一度走らせる |
 | 4 | worker が停止・失敗した、または待機が依存する Orca 呼び出しを検証できない | 調べてユーザーへ伝える。何も削除しない。retention または acknowledgement が完了していないので canonical wait を再実行し、batch を手で復旧しない。完了を負ったまま worker が失われた場合は、下の回復の節を見る |
 | 1 | batch がこの版で扱えないメッセージを含む、または outcome が記録と矛盾する | acknowledge していない。手動 acknowledge はせず、下のとおり確認する |
 
-`ask_via=terminal` の worker（`brainstorm` の design と、レビューが上限に達した役）は自分の端末で尋ねるので、その質問がこの待機に届くことは無い。
+`ask_via=terminal` の worker（`brainstorm` の design、計画が分かれたときの設計役、レビューが上限に達した役）は自分の端末で尋ねるので、その質問がこの待機に届くことは無い。
 待機は質問ごとに 1 回、`<role> of <slug> is waiting for an answer in its terminal <handle>` を log に出し、
 その端末が記録されていれば続けて `open <role>'s terminal with: <command>` を出す。
 終了コード 3 で進捗を報告するときは、どの端末がユーザーの答えを待っているかを伝え、そのコマンドを渡す。答えを待っている
@@ -994,7 +996,7 @@ outcome か — をユーザーへ見せる。transport/health の失敗は exit
 
 ### 部分に分けて作るタスク
 
-`SPLIT=on` でも、親が扱うのは 1 本のブランチ、1 つの `status_dir`、1 つの結末である。
+設計役が質問し、答えを `record-split.ts` で `on` と記録した場合も、親が扱うのは 1 本のブランチ、1 つの `status_dir`、1 つの結末である。
 まとめ役は `exec`（`phase_b=off` なら `design`）で、部分を起動し、質問に答えて merge する。
 **親のセッションでは、部分の起動、待機、質問への回答、merge を行わない。**進み具合は次のコマンドで表示する。
 
@@ -1003,6 +1005,8 @@ outcome か — をユーザーへ見せる。transport/health の失敗は exit
 : "${SD:?set SD to the exact status_dir printed in Step 2}"
 node "$PLUGIN/bin/orca-state.ts" parts --status-dir "$SD"
 ```
+
+部分に分けていないタスクでは `is not being built in parts` と表示して exit 1 になる。
 
 - 端末の表では部分の worker に `<slug>/<part>` と表示する。
 - レビューの無い部分の取り込み、生死が確かめられない worker の引き受けや再起動、繰り返し失敗する起動や処理できないメッセージへの対応は、まとめ役が `ask_via` に沿ってユーザーの判断を仰ぐ。
@@ -1079,13 +1083,12 @@ Step 3 が exit 4 を返したとき、worker が居ないままタスクが終�
 
 ## Step 3.5: `phase_b` が on のときに exec 段を起こす
 
-`phase_b` が `off` のときはこの節をまるごと飛ばす — `design` が自分で成果を運ぶので、
-2 段目は存在しない。
+この段を行うかは起動時の構成で決まる。軽いタスクと `phase_b` が off で始まったタスクは `design` が作るので飛ばす。待機が `unstarted_role` を出したら、そのタスクを起こす。設計だけのタスクはユーザーから実装を頼まれたときに起こす。
 
 `orca-start.ts` は 1 回の呼び出しで 1 段だけを起こす。Step 2 が `--phase design` を走らせた。
 実装役が別の段なのは、まだ存在しない計画を実装できる者が居ないからである。**ほかに起こす
 主体は居ない** — Step 2 でもなく、待機でもなく、worker でもない。Step 3 の待機は、`exec` が
-走るまでそのタスクを終えられない。見えている worker が全員決着したら 9 で返り、そのタスクを
+走るまでそのタスクを終えられない。設計だけのタスクは計画が決着すると `planned_task` で終える。見えている worker が全員決着したら 9 で返り、そのタスクを
 `unstarted_role` の行で名指しする。ほかのタスクがまだ働いている間は、それを 1 回だけ log に出して
 待ち続ける。
 
@@ -1112,11 +1115,16 @@ node "$PLUGIN/bin/orca-state.ts" design-status --status-dir "$SD"
 - `stopped` → ユーザーが `design` を止めた（`$SD/roles/design/stopped.json` が在る）。status ファイルが
   何であれ **起こしてはならない。**Step 5 へ進む。待機はこのタスクを失敗として決着させる。
 - `done` → 下の手順で段を起こす。
+- `design-only` → ユーザーが実装を頼んだら下の手順で段を起こす。それまでは Step 4 で計画を見せる。
 - `error` → **起こしてはならない。**建てる価値のある計画が無い。Step 5 へ進み、
   `$SD/roles/design/result.md` が何と言っているかをユーザーへ伝える。
 - それ以外 → `design` はまだ working である。あとでもう一度見る。
 
-そのうえで、`design` が `done` を報告したタスクごとに 1 回:
+対象のタスクごとに、取り込み先のブランチに checkout していることを確かめてから実行する。実装は今の HEAD から始まる。計画を書いたあとにブランチが進んでいればユーザーへ伝える。
+
+分けるかの答えを変えるなら、起動前に `record-split.ts` で記録し直す。答えが無くて断られたら、親が尋ねて記録し、同じコマンドを実行する。
+
+対象のタスクごとに 1 回、次を実行する。
 
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
@@ -1146,14 +1154,18 @@ coordinate するほかの Run の結びつきをすべて外し、それらの�
 そのあとは Step 3 の exit 表へ戻る。既に在る待機がまだ走っていれば、駆動しているのはその待機の
 ままである。いまは `exec` にも答え、`exec` が決着するまで戻らない。新しい段を拾った瞬間、その log に
 `a dispatch was added after this wait started` と出る。待機が 9 で返っていたら、いま同じ待機を
-もう一度走らせる。
+もう一度走らせる。待機が走っていなければ、起動したタスクと同じ Run で働いているタスクを指定して Step 3 へ戻る。
+
+起動途中に別のタスクが終わると、待機は 9 でまだ起動中の役を名指しすることがある。その途中で待機を起動し直すと、記録がそろうまで 2 で返る場合がある。どちらも起動完了後に待機をもう一度走らせる。起動が途中で止まったら原因を直し、上の block をもう一度実行する。
 
 ## Step 4: 成果を持ち帰る
 
 成功したタスクごとに 1 回、`SD` へそのタスクの `status_dir` を設定して実行する。exit 0 なら
-全タスクが対象である。exit 5 なら、**成果を載せる役**の行が `outcome=succeeded` で終わって
+`planned_task` の行に載ったタスク以外が対象である。exit 5 なら、**成果を載せる役**の行が `outcome=succeeded` で終わって
 いたタスクだけが対象である。その役は `integration_role` に記録されている。reviewer の
 worktree には持ち帰る成果が無い。
+
+`planned_task` に載った設計だけのタスクには merge も PR も行わない。計画のパス、要約、未解決の指摘をユーザーに見せる。この端末から Step 3.5 で実装を起こせる。計画を直すなら、設計役の端末が開いている間にそこで頼める。分け方が変わったら設計役が答えを記録し直す。作らないと決めたら Step 5 に進む。
 
 まず、この dispatch がどう持ち帰るよう頼まれたか — 起動時に記録した Step 1b の答え — を読む:
 
@@ -1183,7 +1195,7 @@ checkout が clean であることのすべてを満たさなければ拒否す�
 **レビューを求めておいて verdict を得られなかった成果も拒否する。**取り込む役に reviewer が
 起動されていたなら、`review/<plan|code>-round-*-findings.md` の少なくとも 1 つが `VERDICT:`
 行を持ち、**その verdict が宛先の worker に届いていなければならない**（`sent.json` が記録
-する）。`SPLIT=on` では、今の worker が最後に依頼したレビューへの verdict を求める。置き換える前の worker に届いた判定は数えない。findings ファイルだけでは「誰かが書いた」ことしか証明しない。2026-09-12 に観測: reviewer の verdict が 3 Run 中 2 Run で
+する）。部分に分けて作ったタスクでは、今の worker が最後に依頼したレビューへの verdict を求める。置き換える前の worker に届いた判定は数えない。findings ファイルだけでは「誰かが書いた」ことしか証明しない。2026-09-12 に観測: reviewer の verdict が 3 Run 中 2 Run で
 配送を拒まれて捨てられ、無レビューの成果がそれでも `succeeded` を報告した。**この件で
 worker を差し戻すことはしない** — レビューの上限で止めるのはこの skill が意図して許している道で
 ある。だから検査は、人が判断するここに置く。拒否されたら、`result.md` がレビューについて
@@ -1235,6 +1247,8 @@ placeholder を見せない。実行してよいかは Step 6 がユーザーへ
 いる間、worker のセッションはそのまま残る。
 
 Run 全体について 1 回だけ、status dir が残っているタスクだけの正確な `status_dir` を、すべて渡して実行する。`auto`（Step 4 と I3）は片付けたタスクの status dir を消し、消えたものを渡すと計画全体が止まる。この Run のどのタスクにも status dir が残っていなければ、Step 5 と Step 6 を飛ばし、`auto` が全部片付けたと伝える。Orca は Run 全体を報告するため、渡し漏れたタスクは誰も記録していない保持中の worker に見え、全タスクの片付けを止めてしまう。作り物の handle、dispatch、worktree id を代入してはならない。計画はそれらを dispatch 記録から読む。
+
+設計だけのタスクは、作るか決めるまで端末だけを提示する。作らないと決めたら、表示された `--not-used` コマンドで理由を記録し、Step 5 をやり直す。
 
 **部分の後片付けが済むまで、まとめ役の worktree とタスクの記録を保持する。**各部分は merge 済みか使わないと記録済みで、すべての役が決着し、worktree がなくなっている必要がある。まとめ役の worktree は部分を merge する場所でもある。計画が残っている部分と専用の計画コマンドを表示するので、別の Run として Step 6 まで実行し、Step 5 をやり直す。使わないと記録された部分は理由とともに候補に出し、commit はそのブランチに残る。merge 済みでも、使わないと記録済みでもない部分は片付けの候補に出さない。ユーザーに内容を示す。使わない判断を受けたら、表示された `--not-used` コマンドで記録する。起動の失敗で残った worktree はパスを示すので、削除するか残すかをユーザーに尋ね、表示どおりに処置する。作られたか不明な場合は数分おいて計画を作り直し、変化がなければ待つのをやめるかユーザーに尋ねる。
 
@@ -1393,7 +1407,7 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 | 片付けが勝手に走るのは `cleanup=pr_created` か `cleanup=pr_merged` のときの、pull request が記録され origin のブランチが一致するタスク（`pr_merged` では、merge された pull request の head のコミットが手元のブランチのコミットと同じタスクも）だけ | それ以外は Step 6 の質問に答える。承認したものだけが削除され、断ったものは残る。`end` では成果が merge されていないので、Step 5 は pull request のタスクの worktree と記録を提示しない |
 | 回復は自動では走らない。いつ走らせるかは人が決める | `orca-recover.ts`（Step 3）が役ごとに判断し、`--dry-run` を外して実行したときだけ動く。`$ORCA_BIN orchestration task-list --run <run_id> --json` と `$ORCA_BIN orchestration worker-show --dispatch <id> --json` で調べ、Step 5 と Step 6 と同様に片付ける |
 | worker が報告せずに停止すると、組全体の待機が timeout する | 同じ inspection を行う。状態は `.dispatch/<slug>/` に、タスクごとに 1 ディレクトリある |
-| worker が人へ尋ねるのは `design_mode` がそう指示したときと、レビューが上限に達したときだけで、誰かが答えるまで待つ | `direct` と `plan` では代わりに `result.md` へ理由を書いて失敗として終了するよう指示してある。読んで再度 dispatch する。`brainstorm` で `ask_via=terminal` なら自分の端末で尋ねてそこで待つので、その端末で答える。`ask_via=parent` なら `orchestration ask` を使い、待機が終了コード 6 で質問と `reply` コマンドを出す。worker が再開するのはそのコマンドを実行したときだけである |
+| worker が人へ尋ねるのは `design_mode` がそう指示したとき、レビューが上限に達したとき、計画が分かれて作り方を選ぶときで、誰かが答えるまで待つ | `direct` と `plan` では代わりに `result.md` へ理由を書いて失敗として終了するよう指示してある。読んで再度 dispatch する。`brainstorm` で `ask_via=terminal` なら自分の端末で尋ねてそこで待つので、その端末で答える。`ask_via=parent` なら `orchestration ask` を使い、待機が終了コード 6 で質問と `reply` コマンドを出す。worker が再開するのはそのコマンドを実行したときだけである |
 | 差し戻された worker は同じセッションで作り直す。この skill はそのラウンド数を制限しない | 待機の出力を見る。差し戻しは理由付きで 1 行ずつ出る。検査を満たせない worker は、失敗するか待機が時間切れになるまで差し戻され続ける |
 | レビューは 5 ラウンドごとに止まる | ラウンド 5（以降 10、15、…）が needs_work なら、レビューされる側が `ask_via` の示す場所で、あと最大 5 ラウンド追加するかを人に尋ねる。`--issue` の実行には尋ねる相手が居ないのでラウンド 5 で止まる。答えが「追加しない」のとき、または `--issue` の実行が止まるとき、その役は未解決の findings を `result.md` に記録し、手元の最良版を保つ。統合する前にその節を読む |
 | agent がどのアカウントでサインインするかは選べない | Orca の CLI には `account add` と `account list` しか無く、アクティブなアカウントを選ぶ口が無い。切り替えは Orca アプリで行い、現状は `$ORCA_BIN account list --json` で読む |
@@ -1404,11 +1418,11 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 | 新しい worktree が親 checkout の「いまの」HEAD から切られない | Step 2 では Orca が起点を選ぶ。2026-09-12 に観測: 先のタスクを取り込んだあとに切った worktree が取り込み前の base のままで、そこで実装すると既に入っている変更を知らないまま働くことになる。Step 2 は**自分が作った** worktree を親の HEAD まで早送りしてそう言い、両者に祖先関係が無ければ起動そのものを拒む。再利用した worktree には触らない — 動かすと進行中の作業を巻き戻しかねないからである。部分はまとめ役のブランチを名前で指定して切る |
 | 待機が新しい段に気づくのは、そこからの message が届いたときである | 知らない dispatch を名指しする最初の message で `workers.json` を読み直すので、Step 3.5 に再起動は要らない。その最初の message が来るまで新しい役は進捗行に出ないが、それは段の起動に失敗した印ではない |
 | worker が自分のレビュー待ちを取れないことがある | 2026-09-11 に観測: `exec` は、Orca がその Run で既にアクティブな actionable waiter を持っていたためレビュー待ちを開始できないと報告し、verdict の無いまま成果を差し出した。worker には「この拒否はメールボックスが塞がっているという意味であって、レビューが使えないという意味ではない。待ちをもう一度走らせよ」と指示してある。それでも無レビューで終わったときは待機がそう名指しする — log に `accepted UNREVIEWED`、その役の最終行に `review=unreviewed` が出る |
-| `phase_b=on` は 2 段目を人が起こす必要がある | Step 3.5 が起こす。起動した worker が全員決着すると、待機は 9 で返り、`exec` が起動されていないタスクを `unstarted_role` の行で名指しする。ほかのタスクがまだ働いている間は、それを 1 回だけ log に出して待ち続ける |
+| `phase_b=on` は 2 段目を人が起こす必要がある | Step 3.5 が起こす。設計だけのタスクはユーザーが頼んだときに起こす。その他は起動した worker が全員決着すると、待機は 9 で返り、`exec` が起動されていないタスクを `unstarted_role` の行で名指しする。ほかのタスクがまだ働いている間は、それを 1 回だけ log に出して待ち続ける |
 | `phase_b=on` はタスクごとに worker と worktree を 1 つずつ増やす | 計画と実装を分ける価値があるとき以外は off のままにする。計画は書かれたなら `.dispatch/<slug>/plan.md` に残る |
 | `--issue` の実行は crash から自力で再開しない | 次の実行の `reconcile` が claim を見つけ、何も走っていなければ release し、走っているかもしれなければ実行を止める |
 | 遅い 1 件がそのバッチの残りを待たせる | 待ちはバッチ単位である。長くなると分かっている issue があるならバッチを小さくする |
-| ユーザーが操作した端末は解放されず、端末が無くなったあとも Orca はその worker を `retained` として一覧に残すので、同じ Run の後の dispatch で [C7] が止まる | Orca はそうした端末を `ownershipState: user_owned` にし、`worker-release` は `retainedReason` が何であっても `ok` を返して何も閉じない: `user_takeover` で観測し、Step 3 の retain が付ける通常の `user_requested` でも 2026-09-23 と 2026-09-24 に 4 Run の `design` の端末で観測した。その出力も archive されない。Step 5 はその release を提示せず、理由を示す。worktree を消すと端末も一緒に閉じる — release が通らなかった場面で `$ORCA_BIN worktree rm --worktree "id:<worktree id>"` は成功した（2026-09-11 と 2026-09-24 に観測）ので、そのタスクについては Step 6 でそちらを承認する。その後も Orca はその worker を `retained` として一覧に残すので、dispatch が消えた Run を使い回さず新しい Run を起こす。[C7] の範囲は Run 単位なので、新しい Run は影響を受けない |
+| ユーザーが操作した端末は解放されず、端末が無くなったあとも Orca はその worker を `retained` として一覧に残すので、同じ Run の後の dispatch で [C7] が止まる | Orca はそうした端末を `ownershipState: user_owned` にし、`worker-release` は `retainedReason` が何であっても `ok` を返して何も閉じない: `user_takeover` で観測し、Step 3 の retain が付ける通常の `user_requested` でも 2026-09-23 と 2026-09-24 に 4 Run の `design` の端末で観測した。その出力も archive されない。Step 5 はその release を提示せず、理由を示す。worktree を消すと端末も一緒に閉じる — release が通らなかった場面で `$ORCA_BIN worktree rm --worktree "id:<worktree id>"` は成功した（2026-09-11 と 2026-09-24 に観測）ので、そのタスクについては Step 6 でそちらを承認する。その後も Orca はその worker を `retained` として一覧に残すので、dispatch が消えた Run を使い回さず新しい Run を起こす。[C7] の範囲は Run 単位なので、新しい Run は影響を受けない。設計だけのタスクがある Run では、`cleared-<run_id>.txt` が先に片付けたタスクを記憶し、残りの片付けに進める |
 | この版が扱えない batch は acknowledge されないまま親 terminal の queue を block する | acknowledge しない。`received.json` と `result.md` を確認する。guarded manual integration でも queue は解消されない。後続の dispatch は別の Orca terminal から開始し、launch 時にはその `ORCA_TERMINAL_HANDLE` が使われる |
 | Orca が `release_pending` / `release_unknown` と報告する dispatch は片付けられない | [C1] がそのタスクを止める。端末・worktree・記録をそのまま残し、`$ORCA_BIN orchestration worker-show --dispatch <id> --json` で調べる。`release_pending` は自然に確定しうるが、`release_unknown` は判断が要る |
 | failure / edge receipt fixture の一部は simulated のままである | 実機 E2E は worker 1 本の成功経路に加え、**レビュー 2 役の成功経路**、`check` の wait/ack、`worker-release` の別 state、terminal/worktree cleanup の実機 receipt まで証明した。**failure と rejection の receipt は依然 simulated** であり、それを消費する経路に依存する前に capture する |
@@ -1428,7 +1442,9 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 | 部分に分けるとセッションが増える | タスク自身の worker に加え、同時に最大 4 部分が動き、`review_mode=on` ならそれぞれに reviewer が付く。大きなタスクに使う。`phase_b=off` では計画と各部分にレビューがあっても、まとめた成果をレビューする役は居ない。まとめた成果にもレビューが必要なら `phase_b=on` を使う |
 | Orca が孫 worker の起動を許可している必要がある | Settings > Orchestration の Nested worker depth を 2 以上にする。深さが足りないと Orca が最初の部分の起動を拒み、その部分の資源は残らない。まとめ役が全体を作り `result.md` に書く |
 | Orca がまとめ役の端末に受信を知らせる | `You have 2 orchestration messages. Run …` などの行がまとめ役の端末に入る。まとめ役にはその行が届くことを知らせてある。そこで質問に答えるときは、その行が回答に混ざっていないかを確認する |
-| 部分はさらに分けられず、`--issue`・`--auto` も部分に分けない | 大きなタスクを `SPLIT=on` で手動 dispatch する |
+| 部分はさらに分けられず、軽いタスク・`--issue`・`--auto` は分けない | 手動 dispatch で計画が独立した部分に分かれるときに設計役が尋ねる |
+| 分けるかの答えは実装開始前に変えられる | Step 3.5 より前に `record-split.ts` で記録し直す |
+| 設計だけのタスクを実装に進めるには元の端末が必要 | 別の端末からは計画のパスを依頼に書いて新しく dispatch し、元のタスクを `--not-used` で記録する |
 
 ## ディスク上の状態
 
@@ -1443,7 +1459,9 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 持つ。`workers.json` の `roles` map は役ごとに 1 entry を持つので、後段の stage が何も動かさずに
 役を増やせる。`workers.json` には、dispatch を始めたときの `cleanup` のモードも記録する。
 
-`SPLIT=on` では `workers.json` に `split: "on"` を記録する。隣には `split-guide.md`（まとめ役の手順）、
+進め方を選んだタスクでは、`workers.json` に `weight`・`design_mode`・`review_mode`・`phase_b` を記録する。`split.json` は分けるかの答え、`building.json` は後から実装を起こし始めた印である。進め方を選ばない分割タスクは `workers.json` に `split: "on"` を記録する。
+
+部分に分けるタスクの隣には `split-guide.md`（まとめ役の手順）、
 `parts/<part>.md`（部分の依頼）、`parts.json`（部分の Run とまとめ役の端末）、`parts-seen.json`（処理済みメールの ID）、
 部分ごとの `.dispatch/<part>/` がある。部分もタスクと同じ形の記録を持ち、`workers.json` に `part_of` を持つ。
 `roles.<role>.creates` には worktree の作成を頼むたびに印の comment と Orca の答えを記録する。作成結果が不明な間、答えは空である。
@@ -1451,6 +1469,8 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 
 `orca-recover.ts` が置き換えた役は、置き換えた dispatch を `superseded` に並べる。最新の起動が
 ready にならなかった役には `start_incomplete` の印が付く。終わった役に Orca が起こした followUp の dispatch は、その役の `follow_ups` に並ぶ。
+
+設計だけのタスクがある Run で先に消した記録の dispatch は、その隣の `cleared-<run_id>.txt` に控える。
 
 Step 5 はその隣に `.dispatch/cleanup-<run_id>.json` を書き、`auto` と `sweep` も判定するときに同じファイルを書く。Step 6 の `run` が実行するのは、この計画にある提示だけである。手で再開・片付けするために必要なものはすべてここにある。`.dispatch/` は
 repository の `info/exclude` に加えるため、ユーザーの `git status` には現れない。
