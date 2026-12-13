@@ -276,7 +276,7 @@ grep -q '^## Step 1b: 各タスクの取りかかり方を尋ねる' "$G" || bad
 step1b_s=$(sed -n '/^## Step 1b: /,/^## Step 2: /p' "$S")
 step1b_g=$(sed -n '/^## Step 1b: /,/^## Step 2: /p' "$G")
 for section in "$step1b_s" "$step1b_g"; do
-  for term in '`light`' '`configured`' '`discuss`' '`design-only`' 'superpowers:brainstorming' '--issue' 'roles.light.agent'; do
+  for term in '`light`' '`configured`' '`discuss`' '`design-only`' '`divide`' 'superpowers:brainstorming' '--issue' 'roles.light.agent'; do
     grep -Fq -- "$term" <<<"$section" || bad="$bad [$term]"
   done
   grep -Fq 'multiSelect' <<<"$section" && bad="$bad [multiSelect]"
@@ -852,26 +852,34 @@ grep -Fq '新機能でもエンジニア行きに固定しない' "$G" && bad="$
 APP_FILTER="${P#"$ROOT"/}"
 (cd "$ROOT" && node "$ROOT/scripts/check-doc-lang.mjs" "$APP_FILTER") >/dev/null 2>&1 \
   && ok "SK10 doc-lang" || fail "SK10 doc-lang"
-# SK51: 分けるかは計画を書いた子が尋ね、親は部分に手を出さない。
+# SK51: 分け方は子が決め、承認を得てから孫タスクを回す。
 bad=""
-grep -q 'Do not ask whether to split a task' <<<"$step1b_s" || bad="$bad [question]"
+grep -q 'Do not ask whether to split a task' "$S" && bad="$bad [old-question]"
 grep -q 'It never splits an issue' <<<"$step1b_s" || bad="$bad [issue]"
 for f in "$S" "$G"; do n=$(basename "$f")
   grep -Fq 'SPLIT' "$f" && bad="$bad [old-var:$n]"
-  grep -Fq 'record-split.ts' "$f" || bad="$bad [record:$n]"
   grep -Fq 'orca-state.ts" parts --status-dir "$SD"' "$f" || bad="$bad [parts:$n]"
   grep -Fq 'Nested worker depth' "$f" || bad="$bad [depth:$n]"
 done
 grep -qF 'Do not start, wait' "$S" || bad="$bad [hands-off]"
-[[ -z "$bad" ]] && ok "SK51 計画を書いた子が分けるか尋ねる" || fail "SK51:$bad"
+[[ -z "$bad" ]] && ok "SK51 子が分けて回す手順を案内する" || fail "SK51:$bad"
 
 # SK52: 設計だけのタスクは計画を見せ、あとから実装か片付けへ進む。
 bad=""
 for f in "$S" "$G"; do
-  for term in planned_task design-only --not-used split.json building.json 'cleared-<run_id>.txt'; do
+  for term in planned_task design-only --not-used division.json building.json 'cleared-<run_id>.txt'; do
     grep -Fq -- "$term" "$f" || bad="$bad [$(basename "$f"):$term]"
   done
 done
 [[ -z "$bad" ]] && ok "SK52 設計だけの流れを案内する" || fail "SK52:$bad"
+
+# SK53: 計画のあとの分割の入口や指示が残っていない。
+bad=""
+for word in 'record-split' '--split' '## Parts' 'split.json'; do
+  found=$(grep -rlF -- "$word" "$P/bin" "$P/lib" "$P/skills" "$P/README.md" "$P/CLAUDE.md")
+  [[ "$word" != split.json ]] || found=$(grep -v '/lib/parts\.ts$' <<< "$found")
+  [[ -z "$found" ]] || bad="$bad [$word: $found]"
+done
+[[ -z "$bad" ]] && ok "SK53 古い分割の名前が残っていない" || fail "SK53:$bad"
 
 echo "---"; echo "failures: $fails"; exit "$fails"

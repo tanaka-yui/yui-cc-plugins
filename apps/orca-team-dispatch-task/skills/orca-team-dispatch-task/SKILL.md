@@ -87,7 +87,7 @@ they existed**.
 | `integration` | `merge` — the work is merged into the branch you dispatched from | `pr` — the branch is pushed and a pull request is opened instead |
 | `setup` | `skip` — the worktree is created without running the repository's setup hooks | `run` — they run, and **a worker is never started on a worktree whose setup failed** |
 | `design_mode` | `direct` — `design` is given the request and gets on with it | `plan` — it must decide and record an approach before the first edit. `brainstorm` — it starts with the `superpowers:brainstorming` skill and works the request through with a person (in its own terminal or through you, as `ask_via` says), writes the agreed design to `spec.md`, then plans with `superpowers:writing-plans` into `plan.md`; with `phase_b=off` it then builds with `superpowers:subagent-driven-development` |
-| `ask_via` | `terminal` — a `brainstorm` design asks its questions, and its request to review the written spec, in its own terminal and waits there for the answer. The design worker asks about building in parts the same way, as does a role whose review reaches the round limit | `parent` — it asks through `orchestration ask`, and the wait exits 6 so that you relay the question. **The one default that is not the old behaviour**: `terminal` is what these documents always described |
+| `ask_via` | `terminal` — a `brainstorm` design asks its questions, and its request to review the written spec, in its own terminal and waits there for the answer. The coordinator uses the same path to ask for agreement on the division. A reviewed role uses it to ask for more review rounds. | `parent` — it asks through `orchestration ask`, and the wait exits 6 so that you relay the question. **The one default that is not the old behaviour**: `terminal` is what these documents always described |
 | `cleanup` | `end` — a task's terminal, worktree and record stay until Step 5 offers them and Step 6 asks; Step 5 never offers the worktree or record of a task whose work came home as a pull request, because that work is not merged | `pr_created` — right after Step 4 opens a task's pull request, that task is cleaned up without asking. `pr_merged` — at the start of a later dispatch or `--issue` run, every task whose pull request has merged is cleaned up without asking |
 | `close_on_merge` | `off` — an `--issue` run that merged an issue's work labels it `Testing` and leaves it open; a person tests the change and then moves it to `Done` and closes it. **Not the old behaviour either**: a merge used to close the issue as `Done` before anyone had tested it | `on` — the issue is labeled `Testing` and closed. `--auto` does not read this setting; it has its own `closeOnMerge` |
 
@@ -244,6 +244,7 @@ Step 2 accepts `--agent`, `--model`, `--effort`, `--design-mode` and `--cleanup`
 for that one call and write nothing, so a model can be tried before it is saved.
 `--cleanup` is fixed when the dispatch starts: `--resume` and `--phase exec` refuse it.
 In a Light task, `--agent`, `--model` and `--effort` apply to the light tuple.
+For `divide`, those flags apply to the coordinator alone. `--review-mode` applies to the coordinator and its parts, and `--phase-b` applies to its parts.
 
 **Quote a model id that contains brackets**, here and in S4: write `--model 'claude-opus-5-5[1m]'`,
 not the bare id. zsh reads an unquoted `[1m]` as a filename pattern and stops the whole call with
@@ -653,7 +654,7 @@ It reads each such pull request's state and head commit with `gh` and cleans up 
 
 ## Step 1b: Ask how each task starts
 
-**Ask about every task before Step 2, every time.** Use configuration values as recommendations.
+**Ask how each task starts before Step 2.** When the request already asks to divide a task, use `divide` for it. Use configuration values as recommendations.
 
 Before asking anything, find out which branch the finished work comes home to. It is the branch
 this checkout is on, and **the parent never switches its checkout**:
@@ -684,12 +685,13 @@ Then ask how each task should go: one single-select question per task, naming th
 | As configured | `configured` | The roles the configuration starts | Plan, review, build, review |
 | Talk it through first | `discuss` | The same roles | The worker settles the open questions with the user first (`superpowers:brainstorming`), then goes on as configured |
 | Plan only | `design-only` | `design`, and its reviewer when `review_mode=on` | It writes the plan and stops. The build can be started later (Step 3.5) |
+| Divide and coordinate | `divide` | `design` as coordinator, plus `design_review` when `review_mode=on` | The coordinator proposes parts, gets the user's agreement, runs each part with the configured roles and merges their work into one branch |
 
 Say which roles **As configured** starts and how many they are, from what the command above printed. Recommend what the user's own words point to. Without such words, recommend **Talk it through first** when the configured `design_mode` is `brainstorm`, and **As configured** otherwise.
 
 A free-text answer can combine them. Keep the closest `WEIGHT` and add only the flag that differs to that task's Step 2 command: `--design-mode brainstorm` with `design-only` talks it through and stops at the plan; `--review-mode on` with `light` adds a reviewer. A flag given there wins over what the weight stands for.
 
-**Do not ask whether to split a task.** Nobody can tell before it is planned. When a plan divides, its worker asks the user then, where `ask_via` says. A `light` task never splits. If the user already said that a task should, or should not, be built by several workers, leave those words in its request: the worker goes by them.
+Use the request's words to judge its size. A task with several pieces of work that can be verified independently is large enough to offer **Divide and coordinate** in place of **Light**. A question has at most four choices. Accept either choice through free text when it is absent from the list. If the request already asks to divide the task, use `divide` without asking that task's weight. Combine it with `--design-mode brainstorm` when the user wants to talk through the task first. The coordinator investigates the code and proposes the division for the user's agreement.
 
 **When a task is Light and the command above printed no `light`, ask once which agent, model and effort light work uses**, and save the answer before Step 2. Every later dispatch uses it. Offer the tuple of the role that builds today (`roles.exec` when `phase_b=on`, `roles.design` otherwise) as the recommendation, then `claude` / `sonnet` / `high` and `codex` / `gpt-6.2-sol` / `medium`, leaving out one that equals the first.
 
@@ -718,7 +720,7 @@ and its request to review the written spec, into its own terminal and waits ther
 answer each task in its terminal — and **Through the parent** — the worker asks through
 `orchestration ask`, the wait exits 6, and the question is relayed here. Mark the configured
 `ask_via` as the recommendation. Keep the answer as `ASK_VIA`, `terminal` or `parent`, and pass
-it in Step 2 for every task. This also sets where workers ask about the review round limit and whether to build in parts.
+it in Step 2 for every task. This also sets where workers ask about the review round limit and where the coordinator asks the user to agree to the division.
 
 Pass each task's answer as its `WEIGHT` in Step 2.
 
@@ -736,7 +738,7 @@ this terminal does not coordinate the Run it was given.
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
 : "${REQ:?set REQ to the exact request_file path printed in Step 1}"
-: "${WEIGHT:?set WEIGHT to the Step 1b answer for this task: light, configured, discuss or design-only}"
+: "${WEIGHT:?set WEIGHT to the Step 1b answer for this task: light, configured, discuss, design-only or divide}"
 : "${INTEGRATION:?set INTEGRATION to the Step 1b answer: merge or pr}"
 : "${ASK_VIA:?set ASK_VIA to the Step 1b answer: terminal or parent}"
 # RUN is empty for the first task and the run_id it printed for every task after it.
@@ -876,7 +878,7 @@ unanswered completion. Workers that are still working are never typed into.
 | 4 | A worker stopped or failed, or an Orca call the wait depends on could not be verified | Inspect and tell the user; do not delete anything. The retention or the acknowledgement did not complete, so rerun the canonical wait; do not recover a batch by hand. If a worker was lost while its completion was still owed, see the recovery block below |
 | 1 | A batch carries a message this version cannot handle, or its outcome contradicts what is recorded | It was not acknowledged. Do not acknowledge it by hand; inspect it as described below |
 
-A worker under `ask_via=terminal` (a `brainstorm` design, a design whose plan divides, or a role whose review reached the round limit) asks in its own terminal, so its questions never
+A worker under `ask_via=terminal` (a `brainstorm` design, a coordinator asking for agreement on the division, or a role whose review reached the round limit) asks in its own terminal, so its questions never
 reach this wait. The wait logs `<role> of <slug> is waiting for an answer in its terminal
 <handle>` once per question, followed by `open <role>'s terminal with: <command>` when that
 terminal is recorded; when you report progress on exit 3, tell the user which terminals are
@@ -1029,9 +1031,7 @@ exit 4, not an invitation to recover a batch manually.
 
 ### A task that is built in parts
 
-The design worker asks the user and records the answer with `record-split.ts`. A task whose worker recorded `on` is one task here, with one branch, one `status_dir` and one outcome. The role that builds it
-(`exec`, or `design` with `phase_b=off`) starts the parts, answers their questions and merges them. **Do not start, wait
-for, answer or merge a part from here.** To show how far the parts are:
+A task started with `divide` is one task here, with one branch, one `status_dir` and one outcome. The coordinator proposes the division and gets the user's agreement. It starts the configured roles for each part, answers questions and merges the finished branches. **Do not start, wait for, answer or merge a part from here.** Use this command to show progress.
 
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
@@ -1039,7 +1039,7 @@ for, answer or merge a part from here.** To show how far the parts are:
 node "$PLUGIN/bin/orca-state.ts" parts --status-dir "$SD"
 ```
 
-A task that is built in one piece returns 1 with `is not being built in parts`.
+`state=planned` means the part has a finished plan and its implementation stage is ready to start. A task built in one piece returns 1 with `is not being built in parts`.
 
 What else differs:
 
@@ -1179,7 +1179,7 @@ carries on. A worker that was lost while nobody waited makes the wait exit 4: re
 
 ## Step 3.5: Start the exec phase when `phase_b` is on
 
-Use the roles chosen at dispatch. Skip this step for a Light task or one started with `phase_b=off`, where `design` builds the work. Follow any `unstarted_role` lines in the wait. Start a Plan only task only when the user asks to build it.
+Use the roles chosen at dispatch. Skip this step for Light, Divide and coordinate, and tasks started with `phase_b=off`. Follow any `unstarted_role` lines in the wait. Start a Plan only task only when the user asks to build it.
 
 `orca-start.ts` starts one stage per call. Step 2 ran `--phase design`; the builder is a
 separate stage, because nobody can implement a plan that does not exist yet. **Nothing else
@@ -1217,8 +1217,6 @@ It prints one word:
 - anything else → `design` is still working. Look again later.
 
 For each task, verify that this checkout is on the branch where its work will come home. The parent never switches its checkout. If it is on a different branch, ask the user to switch before starting the build. The build starts from the current HEAD. Tell the user if the branch has moved since the plan.
-
-To record the answer about building in parts, run `node "$PLUGIN/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" --split on` for parallel work or pass `--split off` for one worker. Record changes before starting the build. If the exec start refuses for lack of an answer, ask the user, record it and retry the start.
 
 Run the following once per task whose design status is `done`, or whose status is `design-only` and the user has asked to build it.
 
@@ -1263,7 +1261,7 @@ reviewer's worktree carries no work to bring home.
 For Plan only tasks on a `planned_task` line, show the user the plan path, a summary and any unresolved findings. Leave merging and pull requests for work that has been built. Tell the user what they can do next:
 
 1. Ask to have the build started from this terminal whenever they are ready. Use Step 3.5 when they ask.
-2. Ask the design worker to revise the plan while its terminal is open. If the division changes, the design worker records the answer again.
+2. Ask the design worker to revise the plan while its terminal is open.
 3. Decide to leave the plan unused and clean it up in Step 5.
 
 First read how this dispatch was asked to come home — Step 1b's answer, recorded when it
@@ -1297,7 +1295,7 @@ after another and report each result; a refusal for one task says nothing about 
 **It also refuses work that asked for a review and never got a verdict.** When a reviewer was
 started for the integrating role, at least one `review/<plan|code>-round-*-findings.md` must
 carry a `VERDICT:` line **and that verdict must have reached the worker it was written for**,
-which `sent.json` records. For a task that was built in parts, the verdict has to answer the last review that the role's current worker asked for: one that was given to a worker you replaced since does not count. A findings file on its own proves only that someone wrote it. Measured 2026-09-12: a reviewer's verdict was refused delivery and
+which `sent.json` records. For `divide`, the last request from the current coordinator must be the review of the merged whole at the exact commit being handed off. A findings file on its own proves only that someone wrote it. Measured 2026-09-12: a reviewer's verdict was refused delivery and
 dropped in two runs out of three, and the unreviewed work still reported `succeeded`. The
 worker is never sent back for this — stopping at the review round limit is a path this skill allows on
 purpose — so the check lives here, where a person decides. Report the refusal to the user
@@ -1322,6 +1320,8 @@ Then open the pull request with the `owner/repo` it printed:
 : "${REPO:?set REPO to the owner/repo printed by gh repo view}"
 node "$PLUGIN/bin/orca-pr.ts" --status-dir "$SD" --repo "$REPO"
 ```
+
+When a `divide` task requested review, merge and PR require a verdict for the merged whole at the branch's current commit. If it is missing, show the user `result.md` and the review findings. Add `--allow-unreviewed` to the selected integration command only when the user agrees.
 
 **Resolve the repository once, here, and pass it in.** Measured on 2026-09-02: a worker left
 to resolve its own remote in a three-remote repository pushed to a personal fork and opened
@@ -1532,7 +1532,7 @@ State these when they apply. Do not work around them silently.
 | Cleanup runs on its own only under `cleanup=pr_created` or `cleanup=pr_merged`, for a task whose pull request is recorded and whose branch on origin matches, or, under `pr_merged`, whose merged pull request's head commit is the local branch's commit | Otherwise answer the Step 6 question; only what you approve is removed, and anything you decline stays. Under `end`, Step 5 never offers the worktree or record of a pull request task, because its work is not merged |
 | Recovery is never automatic; you decide when to run it | `orca-recover.ts` (Step 3) decides per role and acts only when you run it without `--dry-run`. Inspect with `$ORCA_BIN orchestration task-list --run <run_id> --json` and `$ORCA_BIN orchestration worker-show --dispatch <id> --json`, then clean up as in Step 5 and Step 6 |
 | If a worker stops without reporting, waiting times out for the whole set | Same inspection; the state is on disk under `.dispatch/<slug>/`, one directory per task |
-| A worker asks a person when its `design_mode` calls for it, its review reaches the round limit, or its plan divides and needs a choice. It waits until someone answers | Under `direct` and `plan` it is told to fail with a reason in `result.md` instead; read it and dispatch again. Under `brainstorm` with `ask_via=terminal` it asks in its own terminal and waits there: answer it in that terminal. With `ask_via=parent` it uses `orchestration ask`, the wait exits 6 with the question and the `reply` command, and the worker resumes only once you run that command |
+| Workers wait for a person during brainstorming, at review limits, and when the coordinator asks for agreement on the division | Under `ask_via=terminal`, answer in the worker's terminal. Under `ask_via=parent`, the wait exits 6 with the question and the `reply` command. Run the command with the answer to resume the worker. An ordinary `direct` or `plan` task with missing requirements records why it stopped in `result.md` |
 | A worker that is sent back for remediation retries in the same session, and this skill does not cap those rounds | Watch the wait's output: each remediation is logged with its reason. A worker that cannot satisfy the check will keep being sent back until it fails or the wait times out |
 | Review pauses every five rounds | When round 5 (then 10, 15, ...) comes back needs_work, the role being reviewed asks a person, where `ask_via` says, whether to add up to five more rounds. An `--issue` run has nobody to ask and stops at round 5. When the answer is no, or an `--issue` run stops, the role records the unresolved findings in `result.md` and keeps the best version it has. Read that section before integrating |
 | The account each agent signs in as cannot be chosen | Orca's CLI has only `account add` and `account list`; nothing selects the active account. Switch it in the Orca app, and read the current one with `$ORCA_BIN account list --json` |
@@ -1564,11 +1564,10 @@ State these when they apply. Do not work around them silently.
 | --auto mail roles can log `review=unreviewed` after a review, and remote roles are not replaced by `orca-recover.ts` | Mail has no `sent.json`; finalization reads returned verdicts and planning results instead. Inspect remote roles in Orca |
 | --auto cannot reliably detect remote user takeover or uncommitted remote edits | Forced removal can discard those edits; do not rely on the local user-ownership guard for remote worktrees |
 | --auto large envelopes on Linux servers are not yet verified | If the OS refuses an oversized argument, the worker is told to summarize below 120000 bytes and retry |
-| Splitting a task starts more sessions | Up to four parts at once, each with its own reviewer when `review_mode=on`, on top of the task's own workers. The design worker asks when the plan divides into independent parts. With `phase_b=off` nobody reviews the merged whole: the plan and each part are reviewed, the result is not. Set `phase_b=on` for that |
-| Orca must allow workers to start workers | Parts need "Nested worker depth" (Orca, Settings > Orchestration) to be at least 2. When it is lower, Orca refuses the first part, nothing of it is left behind, and the task's worker builds everything itself and says so in `result.md` |
+| Dividing a task starts more sessions | A coordinator and its optional reviewer use up to two sessions. Each part uses up to four configured roles, with up to four parts running at once. The coordinator shows the count when asking the user to agree to the division |
+| Orca must allow workers to start workers | Parts need Nested worker depth (Orca, Settings > Orchestration) of at least 2. If the setting prevents a start, the coordinator asks the user to change it and waits |
 | Orca types into the terminal of a split task | While a task has parts, Orca types a line such as `You have 2 orchestration messages. Run …` into the terminal of the role that coordinates them. That worker knows the line. If you answer a question there, check that the line did not end up in your text |
-| Parts, Light tasks, `--issue` and `--auto` stay in one piece | In a manual dispatch, the design worker asks when its plan has independent parts |
-| The answer about building in parts is fixed once the exec phase or parts start | Record the new choice with `record-split.ts` before starting the build |
+| Only `divide` starts a task in parts | Other weights, `--issue` and `--auto` run in one piece. Parts cannot divide further |
 | Starting the build of a Plan only task requires the original terminal | From a different terminal, dispatch a new task with the plan path in its request and mark the original with `--not-used` |
 
 ## State on disk
@@ -1583,9 +1582,9 @@ stopped, `roles/<role>/awaiting-user.json` when that role last asked in its term
 the same `run_id` in `run.json` and their own worktree in `workers.json`, whose `roles` map
 holds one entry per role so a later stage can add more without moving anything. `workers.json` also records the `cleanup` mode the dispatch started with.
 
-A task started with a weight records `weight`, `design_mode`, `review_mode` and `phase_b` in `workers.json`. `split.json` records the answer about building in parts. `building.json` appears when a later build starts. Split tasks started without a weight record `split: "on"` in `workers.json`.
+A task started with a weight records `weight`, `design_mode`, `review_mode` and `phase_b` in `workers.json`. `building.json` appears when a later build starts. `divide` records `split: "on"` and freezes the configured part roles and settings under `part_config`.
 
-A task built in parts also has `split-guide.md` (what its worker was told), `parts/<part>.md` (the request of each part), `parts.json` (the Run of its parts and the terminal that coordinates it), `parts-seen.json` (the messages its wait has processed) and one `.dispatch/<part>/` per part, with the same files as a task and `part_of` in its `workers.json`. In a part, `roles.<role>.creates` lists each worktree that was asked for: the comment that marks it, and Orca's answer (empty while it is not known whether Orca made it). Also in a part, `integration-result.json` may say `not_used` with the reason, and `stopped.json` has `confirmed_at` once Orca reported that the worker ended.
+A task built in parts also has `division.md` (the proposed parts and shared interfaces), `division.json` (the approved slugs and concurrency limit), `parts.lock` (held while a start command runs), `split-guide.md` (the coordinator's instructions), `parts/<part>.md` (the request of each part), `parts.json` (the Run of its parts and the terminal that coordinates it), `parts-seen.json` (the messages its wait has processed) and one `.dispatch/<part>/` per part, with the same files as a task and `part_of` in its `workers.json`. In a part, `roles.<role>.creates` lists each worktree that was asked for: the comment that marks it, and Orca's answer (empty while it is not known whether Orca made it). Also in a part, `integration-result.json` may say `not_used` with the reason, and `stopped.json` has `confirmed_at` once Orca reported that the worker ended.
 
 A role that `orca-recover.ts` replaced lists the dispatches it replaced under `superseded`, and a
 role whose latest start did not become ready is marked `start_incomplete`. A follow-up dispatch Orca started for a finished role is listed under that role's `follow_ups`.
