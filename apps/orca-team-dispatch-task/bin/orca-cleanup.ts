@@ -28,6 +28,7 @@ import {
   runOrca,
   userOwned,
 } from '../lib/orca.ts'
+import { isSplit, listWorktrees, onBranch, partDirs, partOf, partState, partWorktrees } from '../lib/parts.ts'
 
 import { spawnSync } from 'node:child_process'
 import { readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
@@ -52,7 +53,7 @@ const OUTSIDE_DISPATCH = 'the status directory is not inside .dispatch; do not r
 
 type Kind = 'terminal' | 'worktree' | 'record'
 type TerminalOffer = { role: string; dispatch: string; argv: string[] }
-type WorktreeOffer = { role: string; worktree_id: string; argv: string[] }
+type WorktreeOffer = { role: string; worktree_id: string; argv: string[]; identity?: string }
 type RecordOffer = { path: string }
 type Offers = { terminal: TerminalOffer[]; worktree: WorktreeOffer[]; record: RecordOffer[] }
 type Kept = { kind: Kind; role: string | null; reasons: string[] }
@@ -65,6 +66,8 @@ type TaskPlan = {
   kept: Kept[]
   pr_saved?: boolean
   pr_head?: string
+  unattended?: true
+  not_used?: string
 }
 type CleanupPlan = { run_id: string; tasks: TaskPlan[] }
 type Built = { ok: true; plan: CleanupPlan; file: string } | { ok: false; lines: string[] }
@@ -79,7 +82,13 @@ const terminalArgv = (dispatch: string): string[] => [
   dispatch,
   '--json',
 ]
-const worktreeArgv = (worktreeId: string): string[] => ['worktree', 'rm', '--worktree', `id:${worktreeId}`, '--json']
+const worktreeArgv = (worktreeId: string, identity?: string): string[] => [
+  'worktree',
+  'rm',
+  '--worktree',
+  identity ? `identity:${identity}` : `id:${worktreeId}`,
+  '--json',
+]
 const show = (argv: string[]): string => [orcaBin(), ...argv].join(' ')
 const emptyOffers = (): Offers => ({ terminal: [], worktree: [], record: [] })
 
@@ -203,7 +212,7 @@ const planRole = (
   record: Json,
   listed: Json[],
   sink: Sink,
-  rules: { merged: boolean; notSaved: string[]; unattended: boolean },
+  rules: { merged: boolean; notSaved: string[]; unattended: boolean; blockers: string[]; identity?: string },
 ): void => {
   const dispatch = asString(get(record, 'dispatch')) ?? ''
   const terminal = asString(get(record, 'terminal')) ?? ''
@@ -273,7 +282,10 @@ const planRole = (
   } else {
     sink.offers.terminal.push({ role, dispatch, argv: terminalArgv(dispatch) })
   }
-  const reasons = worktreeReasons(record, worktreeId, worktreePath, rules.merged, identity, rules.notSaved)
+  const reasons =
+    rules.blockers.length > 0
+      ? [...rules.blockers]
+      : worktreeReasons(record, worktreeId, worktreePath, rules.merged, identity, rules.notSaved)
   if (
     rules.unattended &&
     !gone &&
@@ -282,7 +294,12 @@ const planRole = (
     reasons.push(`the user operated the ${role} terminal, so removing this worktree would close it without asking`)
   }
   if (reasons.length === 0) {
-    sink.offers.worktree.push({ role, worktree_id: worktreeId, argv: worktreeArgv(worktreeId) })
+    sink.offers.worktree.push({
+      role,
+      worktree_id: worktreeId,
+      ...(rules.identity ? { identity: rules.identity } : {}),
+      argv: worktreeArgv(worktreeId, rules.identity),
+    })
   } else {
     sink.kept.push({ kind: 'worktree', role, reasons })
   }
@@ -342,33 +359,154 @@ const mergedByHand = (dir: string, workers: JsonObject): string => {
   return `${branch} is already in ${base}; if it was merged by hand, record it with: node ${merge} --status-dir ${dir}`
 }
 
+const HERE = dirname(fileURLToPath(import.meta.url))
+const partGate = (dir: string): string => {
+  const part = partState(dir)
+  if (part.state === 'unreadable') return 'its record cannot be read'
+  if (part.open.length > 0) return `still open: ${part.open.join(', ')}; wait for it or stop it first`
+  if (!part.merged && !part.notUsed)
+    return `if its work is not wanted, record that first: node ${join(HERE, 'orca-merge.ts')} --status-dir ${dir} --not-used '<why>'`
+  return ''
+}
+const partsBlocking = (taskDir: string): string[] => {
+  if (!isSplit(taskDir)) return []
+  const dirs = partDirs(taskDir)
+  if (dirs.length === 0) return []
+  const rows = listWorktrees(taskDir)
+  const reasons: string[] = []
+  for (const dir of dirs) {
+    const part = partState(dir)
+    const workers = asObject(get(readJson(join(dir, 'workers.json')), 'roles')) ?? {}
+    const started = Object.values(workers).some((role) => asString(get(role, 'dispatch')))
+    const worktrees = rows && partWorktrees(dir, rows)
+    const reason =
+      part.state === 'unreadable'
+        ? 'its record cannot be read'
+        : part.open.length > 0
+          ? `still open: ${part.open.join(', ')}`
+          : started && !part.merged && !part.notUsed
+            ? 'neither merged nor recorded as not used'
+            : !worktrees
+              ? 'its worktrees cannot be listed'
+              : worktrees.listed.length > 0
+                ? 'its worktree is still there'
+                : worktrees.unknown.length > 0
+                  ? `it is not known whether Orca made a worktree for ${[...new Set(worktrees.unknown.map((item) => item.role))].join(', ')}`
+                  : ''
+    if (reason) reasons.push(`${part.slug} (${reason})`)
+  }
+  if (reasons.length === 0) return []
+  const args = dirs
+    .filter((dir) => partState(dir).state !== 'unreadable')
+    .map((dir) => `--status-dir ${dir}`)
+    .join(' ')
+  const next = args ? `; plan them first with: node ${join(HERE, 'orca-cleanup.ts')} plan ${args}` : ''
+  return [`parts of this task are in the way: ${reasons.join(', ')}${next}`]
+}
+
+const partResources = (dir: string, taskDir: string, sink: Sink): ReturnType<typeof partWorktrees> | null => {
+  const rows = listWorktrees(taskDir)
+  if (!rows) {
+    sink.kept.push({ kind: 'worktree', role: 'exec', reasons: ['its worktrees cannot be listed'] })
+    return null
+  }
+  const resources = partWorktrees(dir, rows)
+  for (const row of resources.listed) {
+    if (row.worker) continue
+    sink.kept.push({
+      kind: 'worktree',
+      role: row.role,
+      reasons: [
+        `a start that failed made a worktree at ${row.path}, and no worker of this part is recorded for it. Look at what is there now; if the user agrees, remove it with: ${show(worktreeArgv(row.id, row.identity))}. If the user wants to keep it, delete the entry '${row.stamp}' from roles.${row.role}.creates in ${join(dir, 'workers.json')}`,
+      ],
+    })
+  }
+  for (const row of resources.unknown) {
+    sink.kept.push({
+      kind: 'worktree',
+      role: row.role,
+      reasons: [
+        `it is not known whether Orca made one, and none with the comment '${row.stamp}' is listed now. Run this plan again in a few minutes. If it says the same and the user does not want to wait for it, delete the entry '${row.stamp}' from roles.${row.role}.creates in ${join(dir, 'workers.json')}`,
+      ],
+    })
+  }
+  return resources
+}
+
 const planTask = (
   dir: string,
   workers: JsonObject,
   listed: Json[],
   prSaved: boolean,
   prHead: string | null,
+  unattended: boolean,
 ): TaskPlan => {
   const integrated = get(readJson(join(dir, 'integration-result.json')), 'merged') === true
   const notSaved = prSaved && !integrated ? prSavedReasons(dir, workers, prHead) : []
   const saved = prSaved && !integrated && notSaved.length === 0
   const savedProof = saved ? { pr_saved: true, ...(prHead === null ? {} : { pr_head: prHead }) } : {}
-  const merged = integrated || saved
+  const taskDir = partOf(dir)
+  const part = taskDir ? partState(dir) : null
+  const notUsed = part?.notUsed ?? ''
+  const merged = integrated || saved || Boolean(notUsed)
   // ★ 役を全部走査する。レビューモードでは 1 タスクに複数の役（端末と worktree）が居る
   const roles = Object.entries(asObject(workers.roles) ?? {}).filter(
     ([, record]) => (asString(get(record, 'dispatch')) ?? '') !== '',
   )
   const sink: Sink = { offers: emptyOffers(), kept: [], stopped: { reasons: [], reported: [], inspect: [] } }
-  if (roles.length === 0) sink.stopped.reasons.push(MISSING)
+  const partProof = { ...(unattended ? { unattended: true as const } : {}), ...(notUsed ? { not_used: notUsed } : {}) }
+  const parentBlockers = partsBlocking(dir)
+  const resources = taskDir ? partResources(dir, taskDir, sink) : null
+  if (taskDir) {
+    const gate = partGate(dir)
+    if (gate || roles.length === 0) {
+      const reason =
+        roles.length === 0 && part?.state === 'not_started' && part.open.length === 0
+          ? 'nothing of this part was started'
+          : gate
+      if (reason && (sink.kept.length === 0 || roles.length > 0))
+        sink.kept.push({ kind: 'worktree', role: 'exec', reasons: [reason] })
+      sink.kept.push({ kind: 'record', role: null, reasons: ['it is removed with the record of its task'] })
+      return {
+        slug: basename(dir),
+        status_dir: dir,
+        stopped: null,
+        offers: emptyOffers(),
+        kept: sink.kept,
+        ...partProof,
+      }
+    }
+  } else if (roles.length === 0) sink.stopped.reasons.push(MISSING)
   let held = false
   for (const [role, record] of roles) {
-    planRole(role, record, listed, sink, { merged, notSaved, unattended: saved })
+    const blockers = get(workers, 'integration_role') === role ? [...parentBlockers] : []
+    let identity: string | undefined
+    if (taskDir) {
+      const row = resources?.listed.find((entry) => entry.role === role && entry.worker)
+      const path = asString(get(record, 'worktree_path')) ?? ''
+      const branch = asString(get(record, 'branch')) ?? ''
+      if (!resources) blockers.push('its worktrees cannot be listed')
+      else if (!row) blockers.push(`the worktree at ${path} is not the one this part made`)
+      else if (!onBranch(row.path, branch))
+        blockers.push(
+          `the worktree at ${path} is not on ${branch}. Look at what is there now. Have it put back on ${branch} and run this plan again, or, if the user agrees, remove it with: ${show(worktreeArgv(row.id, row.identity))}`,
+        )
+      else identity = row.identity
+    }
+    planRole(role, record, listed, sink, {
+      merged,
+      notSaved,
+      unattended: saved || unattended,
+      blockers,
+      ...(identity ? { identity } : {}),
+    })
     held = planSuperseded(role, record, listed, sink) || held
   }
   const refusal = recordRefusal(dir)
-  const reasons: string[] = []
+  const reasons: string[] = [...parentBlockers]
+  if (taskDir) reasons.push('it is removed with the record of its task')
   if (refusal !== null) reasons.push(refusal)
-  if (refusal === null && !merged) {
+  if (!taskDir && refusal === null && !merged) {
     reasons.push('the work is not merged yet, so this is the only copy of the request and result')
     const hint = prSaved ? '' : mergedByHand(dir, workers)
     if (hint !== '') reasons.push(hint)
@@ -404,6 +542,7 @@ const planTask = (
       offers: emptyOffers(),
       kept: [],
       ...savedProof,
+      ...partProof,
     }
   }
   return {
@@ -413,6 +552,7 @@ const planTask = (
     offers: sink.offers,
     kept: sink.kept,
     ...savedProof,
+    ...partProof,
   }
 }
 
@@ -429,6 +569,7 @@ const printPlan = (plan: CleanupPlan, file: string): void => {
   const lines = [`Run ${plan.run_id}: every retained worker in this Run is one we recorded`]
   for (const task of plan.tasks) {
     lines.push(`${task.slug} (${task.status_dir})`)
+    if (task.not_used) lines.push(`  not used: ${task.not_used}`)
     if (task.stopped !== null) {
       lines.push('  stopped: nothing may be closed or removed for this task')
       for (const reason of task.stopped.reasons) lines.push(`    - ${reason}`)
@@ -437,7 +578,10 @@ const printPlan = (plan: CleanupPlan, file: string): void => {
       continue
     }
     for (const offer of task.offers.terminal) lines.push(`  offer terminal (${offer.role}): ${show(offer.argv)}`)
-    for (const offer of task.offers.worktree) lines.push(`  offer worktree (${offer.role}): ${show(offer.argv)}`)
+    for (const offer of task.offers.worktree)
+      lines.push(
+        `  offer worktree (${offer.role}): ${show(offer.argv)}${offer.identity ? ` (${offer.worktree_id})` : ''}`,
+      )
     for (const offer of task.offers.record) lines.push(`  offer record: remove ${offer.path}`)
     for (const item of task.kept) lines.push(...keptLines(item))
   }
@@ -445,7 +589,12 @@ const printPlan = (plan: CleanupPlan, file: string): void => {
   process.stdout.write(`${lines.join('\n')}\n`)
 }
 
-const buildPlan = (dirs: string[], prSaved: Set<string>, heads: Map<string, string> = new Map()): Built => {
+const buildPlan = (
+  dirs: string[],
+  prSaved: Set<string>,
+  heads: Map<string, string> = new Map(),
+  unattendedDir?: string,
+): Built => {
   // [C7] 前半。別の Run の dir が混じると既知の集合が広がり、本物の ghost を隠す。Orca を呼ぶ前に確かめる
   const first = dirs[0] ?? ''
   const run = runOf(first)
@@ -502,7 +651,9 @@ const buildPlan = (dirs: string[], prSaved: Set<string>, heads: Map<string, stri
   if (listed === null) return { ok: false, lines: [UNREADABLE] }
   const plan: CleanupPlan = {
     run_id: run,
-    tasks: inputs.map(({ dir, workers }) => planTask(dir, workers, listed, prSaved.has(dir), heads.get(dir) ?? null)),
+    tasks: inputs.map(({ dir, workers }) =>
+      planTask(dir, workers, listed, prSaved.has(dir), heads.get(dir) ?? null, dir === unattendedDir),
+    ),
   }
   // status dir は `<repo>/.dispatch/<slug>` なので、計画はその隣の `<repo>/.dispatch/cleanup-<run_id>.json` に置く
   const file = join(dirname(first), `cleanup-${run}.json`)
@@ -553,7 +704,7 @@ const sameArgv = (left: string[], right: string[]): boolean =>
   left.length === right.length && left.every((item, index) => item === right[index])
 
 // ★ 計画に書いた形の操作しか実行しない。書き換えられた argv（`--force` の追加など）は計画ごと拒む
-const readOffers = (value: Json | undefined): Offers | null => {
+const readOffers = (value: Json | undefined, part: boolean): Offers | null => {
   const terminal = asArray(get(value, 'terminal'))
   const worktree = asArray(get(value, 'worktree'))
   const record = asArray(get(value, 'record'))
@@ -570,8 +721,16 @@ const readOffers = (value: Json | undefined): Offers | null => {
     const role = asString(get(item, 'role'))
     const worktreeId = asString(get(item, 'worktree_id'))
     const argv = stringArray(get(item, 'argv'))
-    if (role === null || worktreeId === null || argv === null || !sameArgv(argv, worktreeArgv(worktreeId))) return null
-    offers.worktree.push({ role, worktree_id: worktreeId, argv })
+    const identity = asString(get(item, 'identity')) || undefined
+    if (
+      part !== Boolean(identity) ||
+      role === null ||
+      worktreeId === null ||
+      argv === null ||
+      !sameArgv(argv, worktreeArgv(worktreeId, identity))
+    )
+      return null
+    offers.worktree.push({ role, worktree_id: worktreeId, argv, ...(identity ? { identity } : {}) })
   }
   for (const item of record) {
     const path = asString(get(item, 'path'))
@@ -603,14 +762,15 @@ const readPlan = (file: string): CleanupPlan | null => {
   for (const item of tasks) {
     const slug = asString(get(item, 'slug'))
     const statusDir = asString(get(item, 'status_dir'))
-    const offers = readOffers(get(item, 'offers'))
+    const part = Boolean(statusDir && partOf(statusDir))
+    const offers = readOffers(get(item, 'offers'), part)
     const kept = readKept(get(item, 'kept'))
     if (slug === null || statusDir === null || offers === null || kept === null) return null
     // run が使うのは止めた理由だけ。reported / inspect は Step 5 の要約で既に示している
     const reasons = stringArray(get(item, 'stopped', 'reasons'))
     const stopped = reasons === null ? null : { reasons, reported: [], inspect: [] }
     if (basename(statusDir) !== slug || runOf(statusDir) !== run) return null
-    if (offers.record.some((offer) => offer.path !== statusDir)) return null
+    if ((part && offers.record.length > 0) || offers.record.some((offer) => offer.path !== statusDir)) return null
     if (stopped !== null && (offers.terminal.length > 0 || offers.worktree.length > 0 || offers.record.length > 0)) {
       return null
     }
@@ -635,7 +795,18 @@ const readPlan = (file: string): CleanupPlan | null => {
     ) {
       return null
     }
-    plan.tasks.push({ slug, status_dir: statusDir, stopped, offers, kept, ...(prSaved ? { pr_saved: true } : {}) })
+    const unattended = part && get(item, 'unattended') === true
+    const notUsed = part && asString(get(item, 'not_used'))
+    plan.tasks.push({
+      slug,
+      status_dir: statusDir,
+      stopped,
+      offers,
+      kept,
+      ...(prSaved ? { pr_saved: true } : {}),
+      ...(unattended ? { unattended: true } : {}),
+      ...(notUsed ? { not_used: notUsed } : {}),
+    })
   }
   return plan
 }
@@ -680,7 +851,36 @@ const release = (run: string, offer: TerminalOffer): { ok: boolean; line: string
   }
 }
 
-const removeWorktree = (label: string, offer: WorktreeOffer): { ok: boolean; line: string } => {
+const blockedPart = (dir: string, label: string): { ok: false; line: string } | null => {
+  if (!partOf(dir)) return null
+  const gate = partGate(dir)
+  return gate ? { ok: false, line: `  failed: ${label}: ${gate}` } : null
+}
+const removeWorktree = (label: string, offer: WorktreeOffer, task: TaskPlan): { ok: boolean; line: string } => {
+  const dir = task.status_dir
+  const failed = (reason: string) => ({ ok: false, line: `  failed: ${label}: ${reason}` })
+  const taskDir = partOf(dir)
+  const workers = readJson(join(dir, 'workers.json'))
+  if (taskDir) {
+    const blocked = blockedPart(dir, label)
+    if (blocked) return blocked
+    const rows = listWorktrees(taskDir)
+    const row =
+      rows &&
+      partWorktrees(dir, rows).listed.find(
+        (candidate) => candidate.role === offer.role && candidate.worker && candidate.identity === offer.identity,
+      )
+    if (!row)
+      return failed(
+        'the worktree that was offered is not listed any more, or the list cannot be read; nothing was removed',
+      )
+    const branch = asString(get(workers, 'roles', offer.role, 'branch')) ?? ''
+    if (!onBranch(row.path, branch))
+      return failed(`the worktree that was offered is not on ${branch} any more; nothing was removed`)
+  } else if (get(workers, 'integration_role') === offer.role) {
+    const blockers = partsBlocking(dir)
+    if (blockers.length > 0) return failed(blockers.join('; '))
+  }
   const result = runOrca(offer.argv)
   if (!receiptOk(result)) return { ok: false, line: `  failed: ${label}: ${failureDetail(result)}` }
   return { ok: true, line: `  removed: ${label}` }
@@ -690,6 +890,8 @@ const removeWorktree = (label: string, offer: WorktreeOffer): { ok: boolean; lin
 const removeRecord = (label: string, offer: RecordOffer, prSaved: boolean): { ok: boolean; line: string } => {
   const refusal = recordRefusal(offer.path)
   if (refusal !== null) return { ok: false, line: `  failed: ${label}: ${refusal}` }
+  const blockers = partsBlocking(offer.path)
+  if (blockers.length > 0) return { ok: false, line: `  failed: ${label}: ${blockers.join('; ')}` }
   if (prSaved && prUrlOf(offer.path) === '') {
     return { ok: false, line: `  failed: ${label}: the pull request is not recorded` }
   }
@@ -711,12 +913,12 @@ const stepsOf = (run: string, task: TaskPlan): Step[] => [
       kind: 'terminal',
       role: offer.role,
       label: `${offer.role} terminal`,
-      act: () => release(run, offer),
+      act: () => blockedPart(task.status_dir, `${offer.role} terminal`) ?? release(run, offer),
     }),
   ),
   ...task.offers.worktree.map((offer): Step => {
     const label = `${offer.role} worktree id:${offer.worktree_id}`
-    return { kind: 'worktree', role: offer.role, label, act: () => removeWorktree(label, offer) }
+    return { kind: 'worktree', role: offer.role, label, act: () => removeWorktree(label, offer, task) }
   }),
   ...task.offers.record.map((offer): Step => {
     const label = `dispatch record ${offer.path}`
@@ -738,7 +940,7 @@ const blockedBy = (step: Step, failed: boolean, failedRoles: Set<string>): strin
 
 // ★ 無人の片付けでは、plan のあとにユーザーへ渡った端末の worktree と記録も残す
 const heldBy = (step: Step, task: TaskPlan, heldRoles: Set<string>): string | null => {
-  if (task.pr_saved !== true) return null
+  if (task.pr_saved !== true && task.unattended !== true) return null
   if (step.kind === 'worktree' && step.role !== null && heldRoles.has(step.role)) {
     return `the user took over the ${step.role} terminal after the plan, so its worktree stays`
   }
@@ -762,7 +964,8 @@ const runTask = (run: string, task: TaskPlan, approved: Set<Kind>): { lines: str
       lines.push(`  not run: ${step.label} (${blocker})`)
     } else {
       const outcome = step.act()
-      if (task.pr_saved === true && outcome.held === true && step.role !== null) heldRoles.add(step.role)
+      if ((task.pr_saved === true || task.unattended === true) && outcome.held === true && step.role !== null)
+        heldRoles.add(step.role)
       if (!outcome.ok) {
         failed = true
         if (step.role !== null) failedRoles.add(step.role)
@@ -871,6 +1074,35 @@ const cleanSaved = (
   return { lines: [...lines, ...outcome.lines], failed: outcome.failed }
 }
 
+const autoPart = (dir: string, taskDir: string): number => {
+  const slug = basename(dir)
+  const name = `${basename(taskDir)}/${slug}`
+  const part = partState(dir)
+  const reason =
+    part.state === 'unreadable'
+      ? 'its record cannot be read'
+      : !part.merged
+        ? 'is not merged'
+        : part.open.length > 0
+          ? `still has open roles (${part.open.join(', ')})`
+          : ''
+  if (reason) {
+    process.stdout.write(`${name} ${reason}; nothing was cleaned up\n`)
+    return 0
+  }
+  const built = buildPlan(sameRunDirs(dirname(dir), runOf(dir)), new Set(), new Map(), dir)
+  if (!built.ok) {
+    process.stdout.write(`${[...built.lines, `nothing was cleaned up for ${name}`].join('\n')}\n`)
+    return 0
+  }
+  const plan = readPlan(built.file)
+  const task = plan?.tasks.find((candidate) => candidate.status_dir === dir)
+  if (!plan || !task?.unattended)
+    return stopRun([`could not read the cleanup plan ${built.file}; nothing was run`])
+  const outcome = runTask(plan.run_id, task, new Set(['terminal', 'worktree']))
+  process.stdout.write(`${outcome.lines.join('\n')}\n`)
+  return outcome.failed ? 1 : 0
+}
 const autoCommand = (args: string[]): number => {
   const { values } = parseFlags(NAME, {
     args,
@@ -887,6 +1119,8 @@ const autoCommand = (args: string[]): number => {
     process.stdout.write(`${slug} was started by --auto (transport: mail); nothing to do\n`)
     return 0
   }
+  const taskDir = partOf(dir)
+  if (taskDir) return autoPart(dir, taskDir)
   const mode = asString(get(workers, 'cleanup')) ?? 'end'
   if (mode !== 'pr_created') {
     process.stdout.write(`cleanup mode is ${mode}; nothing to do\n`)

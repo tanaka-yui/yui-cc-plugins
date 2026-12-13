@@ -1191,4 +1191,76 @@ auto --status-dir "$(sd a)"
 teardown
 [[ -z "$bad" ]] && ok "CL57 plan --pr-saved と auto は head を読まない" || fail "CL57:$bad"
 
+
+source "$P/test/lib/parts-fixture.sh"
+part_world() {
+  world; task s; gitrepo
+  SD=$(sd s); split_task "$SD" design "$REPO"; nested_orca
+  rm "$ORCA_STUB_DIR/terminals/term_s-design"
+  edit s '.roles.design.worktree_terminals=["term_w"]'
+  echo wt_s-design > "$ORCA_STUB_DIR/terminals/term_w"
+}
+part_checkout() {
+  AP="$SD/.dispatch/api"; AW="$T/wt/api"
+  git -C "$REPO" worktree add -qb orca/api "$AW"
+  part "$SD" api "$1" "$AW"
+  echo retained > "$ORCA_STUB_DIR/workers/ctx_api"
+  printf 'r1::%s\n' "$AW" > "$ORCA_STUB_DIR/terminals/term_api"
+}
+part_world; part_checkout not_used
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && "$OUT" == *'nothing was cleaned up'* && -z "$(mutations)" ]] \
+  && ok "CL58 merge していない部分は自動で片付けない" || fail "CL58 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; part "$SD" ui running
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_ui"
+# この Run の worker-list には親の役が含まれない。
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && ! -d "$AW" && -d "$AP" && -d "$SD/.dispatch/ui" ]] \
+  && grep -c 'worktree rm --worktree identity:wt2:local:inst_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c 'worker-release.*ctx_ui' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL59 merge 済みの部分の端末と worktree だけ消す" || fail "CL59 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+echo user_owned > "$ORCA_STUB_DIR/workers/ctx_api.owner"
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && -d "$AW" && "$OUT" == *'the user operated'* && -z "$(mutations)" ]] \
+  && ok "CL60 人が引き継いだ部分を残す" || fail "CL60 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"
+before="$OUT"
+jq -c '.instanceId="different" | .identity.key="wt2:local:different"' "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/worktrees.tmp"
+mv "$ORCA_STUB_DIR/worktrees.tmp" "$ORCA_STUB_DIR/worktrees.jsonl"
+run --plan "$PLAN_FILE" --approve api:worktree
+[[ "$RC" -eq 1 && "$before" == *'offer worktree (exec)'* && "$OUT" == *'is not listed any more'* && -d "$AW" ]] \
+  && ! grep -c 'worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL61 承認前に入れ替わった worktree を消さない" || fail "CL61 ($before / $OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api stopping
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer record:'* && "$OUT" != *'offer worktree (design)'* ]] \
+  && ok "CL62 部分が開いている間はまとめ役の worktree と記録を残す" || fail "CL62 ($OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api merged
+plan --status-dir "$SD"
+before="$OUT"; rm "$SD/.dispatch/api/received.json"
+run --plan "$PLAN_FILE" --approve s:worktree --approve s:record
+[[ "$RC" -eq 1 && "$before" == *'offer worktree (design)'* && "$OUT" == *'api (still open: exec)'* && -d "$SD" ]] \
+  && ok "CL63 計画のあとにも部分の状態を調べる" || fail "CL63 ($before / $OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api merged
+printf broken > "$SD/.dispatch/api/workers.json"
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (its record cannot be read)'* && "$OUT" != *'offer record:'* ]] \
+  && ok "CL64 部分の記録が壊れていれば親の記録を残す" || fail "CL64 ($OUT / $ERR)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"
