@@ -1774,4 +1774,63 @@ setup; out=$(ORCA_FAIL_WRITE_AT=split-guide start --split on 2>&1); rc=$?
   && ok "ST151 手順書の書き込みに失敗したら起こさない" || fail "ST151 ($out)"
 teardown
 
+
+source "$P/test/lib/parts-fixture.sh"
+part_setup() {
+  setup
+  SD="$R/.dispatch/s"
+  split_task "$SD" design "$R"
+  jq --arg wt "$WT" '.roles.design += {branch:"orca/s",worktree_path:$wt}' "$SD/workers.json" > "$SD/workers.tmp"
+  mv "$SD/workers.tmp" "$SD/workers.json"
+  rm "$SD/parts.json"
+  printf '.dispatch/\n' >> "$R/.git/info/exclude"
+  nested_orca
+  export ORCA_CREATE_SETTLE_SECS=0 ORCA_TERMINAL_HANDLE=term_w
+}
+part_start() { node "$P/bin/orca-start.ts" --part-of "$SD" --slug api "$@"; }
+
+part_setup; out=$(part_start --request-file "$REQ" 2>&1); rc=$?; AP="$SD/.dispatch/api"
+[[ "$rc" -eq 0 && "$out" == *"status_dir=$AP"* && "$out" == *'run_id=run_n'* ]] \
+  && every_has_run worker-start run_n && every_has_run task-create run_n \
+  && grep -c -- '--base-branch refs/heads/orca/s' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c -- 'worker-start.*--worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && jq -e --arg sd "$SD" '.part_of==$sd and .review_mode=="off" and (.roles.exec.creates[0].answer|length>0)' "$AP/workers.json" >/dev/null \
+  && ok "ST152 部分の基点・Run・worktree identity を指定" || fail "ST152 ($out)"
+args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
+[[ "$args" == *'only this branch is merged'* && "$args" == *'**Change only the files your brief gives you.**'* \
+  && "$args" == *'unanswered'* && "$args" == *'--resume <message id>'* ]] \
+  && ok "ST161 部分の役に担当と質問の待ち直しを伝える" || fail "ST161"
+teardown
+
+part_setup; out=$(ORCA_TERMINAL_HANDLE=term_p part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'nothing was created' && ! -e "$SD/.dispatch/api" ]] \
+  && ! grep -c -E 'worktree create|orchestration run-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST154 別の端末からの起動を拒否" || fail "ST154 ($out)"
+teardown
+
+part_setup
+for id in a b c d; do part "$SD" "$id" running; done
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'4 parts are already running'* ]] \
+  && ok "ST155 4 部分を待つ" || fail "ST155 ($out)"
+teardown
+
+part_setup; git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm advance
+echo git > "$ORCA_STUB_DIR/create.swap"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'it is left as it is'* && -d "$SD/.dispatch/api" ]] \
+  && ! grep -c -E 'worktree rm|orchestration (task-create|worker-start)' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST157 入れ替わった checkout に触らない" || fail "ST157 ($out)"
+teardown
+
+part_setup; echo '{"ok":false,"error":{"code":"nested_worker_depth_exceeded"}}' > "$ORCA_STUB_DIR/orchestration_worker-start"
+echo 1 > "$ORCA_STUB_DIR/orchestration_worker-start.rc"
+echo '{"ok":true,"result":{"dispatch":null}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'Nested worker depth'* && "$out" == *'nothing was created' \
+  && ! -e "$SD/.dispatch/api" && -f "$SD/parts.json" ]] \
+  && grep -c -- 'worktree rm --worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST163 深さの拒否で作った worktree を戻す" || fail "ST163 ($out)"
+teardown; unset ORCA_CREATE_SETTLE_SECS
+
 echo "---"; echo "failures: $fails"; exit "$fails"
