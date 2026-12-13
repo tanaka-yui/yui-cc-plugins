@@ -1733,4 +1733,45 @@ else
 fi
 teardown
 
+
+# ST147–151: 通常の起動に関わる引数はそのまま保ち、on のときだけ指示を変える。
+setup; bad=""
+for flags in '--split maybe' '--resume --split on' '--phase exec --split off' '--split on --unattended' '--split on --transport mail'; do
+  node "$P/bin/orca-start.ts" $flags >/dev/null 2>&1; [[ $? -eq 2 ]] || bad="$bad $flags"
+done
+[[ -z "$bad" ]] && ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST147 不正な split の組み合わせを拒否" || fail "ST147 $bad"
+teardown
+
+setup; start > /dev/null; SD="$R/.dispatch/s"; cp "$ORCA_STUB_DIR/argv.log" "$ORCA_STUB_DIR/normal"
+rm -rf "$SD"; : > "$ORCA_STUB_DIR/argv.log"
+start --split off > /dev/null; rc=$?
+[[ "$rc" -eq 0 && ! -e "$SD/split-guide.md" ]] && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/argv.log" \
+  && jq -e 'has("split") | not' "$SD/workers.json" >/dev/null \
+  && ok "ST148 split off の呼び出しと記録を保つ" || fail "ST148"
+teardown
+
+setup; out=$(start --split on 2>&1); rc=$?; SD="$R/.dispatch/s"
+args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
+[[ "$rc" -eq 0 && -d "$SD/parts" && ! -e "$SD/parts.json" ]] \
+  && jq -e '.split == "on"' "$SD/workers.json" >/dev/null \
+  && grep -Fq '**Build this in parts' <<<"$args" \
+  && grep -Fq '**Neither line is from the user' <<<"$args" \
+  && grep -Fq -- '--part-of' "$SD/split-guide.md" \
+  && grep -Fq 'ORCA_TERMINAL_HANDLE=<handle>' "$SD/split-guide.md" \
+  && ok "ST149 まとめ役に実装の手順を渡す" || fail "ST149 ($out)"
+teardown
+
+setup; bs_config off; out=$(start --split on --design-mode brainstorm 2>&1); rc=$?
+args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
+[[ "$rc" -eq 0 && "$args" == *'Then build it in parts'* && "$args" != *'superpowers:subagent-driven-development'* ]] \
+  && ok "ST150 brainstorm のあとも部分に分ける" || fail "ST150 ($out)"
+teardown
+
+setup; out=$(ORCA_FAIL_WRITE_AT=split-guide start --split on 2>&1); rc=$?
+[[ "$rc" -eq 1 ]] && grep -c 'worktree rm --worktree id:wt_1' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c 'task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST151 手順書の書き込みに失敗したら起こさない" || fail "ST151 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

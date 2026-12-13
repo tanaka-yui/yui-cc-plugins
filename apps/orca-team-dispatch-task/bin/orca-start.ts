@@ -13,6 +13,15 @@ import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson
 import { renderMailSpec } from '../lib/mail-spec.ts'
 import { readReposFile, repoTargets } from '../lib/multi-repo.ts'
 import { failureDetail, orcaBin, receiptOk, runOrca, terminalHandles, workerTerminal } from '../lib/orca.ts'
+import { isSplit } from '../lib/parts.ts'
+import {
+  coordinateParts,
+  nextReviewRequest,
+  partsSection,
+  renderSplitGuide,
+  reviewParts,
+  reviewRequest,
+} from '../lib/split-guide.ts'
 import { envCount, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
 
@@ -116,6 +125,7 @@ type Context = {
   setup: string
   designMode: string
   askVia: string
+  split: boolean
 }
 // 移植元の理由（bin/orca-start.sh）:
 // ★ 依頼元とラベルは役で決まる。design は計画を、exec は実装をレビューさせる
@@ -139,6 +149,10 @@ type Context = {
 const renderSpec = (context: Context, role: string): string => {
   const qRoleDir = shellQuote(join(context.statusDir, 'roles', role))
   const qPlan = shellQuote(join(context.statusDir, 'plan.md'))
+  const qGuide = shellQuote(join(context.statusDir, 'split-guide.md'))
+  const coordinatesParts = context.split && role === context.config.integration_role
+  const qPartsOf = coordinatesParts ? ` --parts-of ${shellQuote(context.statusDir)}` : ''
+  const coordination = coordinatesParts ? coordinateParts(qGuide, qPlan) : ''
   const qSpec = shellQuote(join(context.statusDir, 'spec.md'))
   const qRequestFile = shellQuote(join(context.statusDir, 'request.md'))
   const qWorkersFile = shellQuote(join(context.statusDir, 'workers.json'))
@@ -249,14 +263,18 @@ J. End your turn and stay idle.`
 You review. **You do not implement anything and you change no file** except the findings
 files described below. The work itself belongs to another worker.
 
-The request that worker was given is in ${qRequestFile}. Read it for context.
+${context.split && role === 'design_review' ? reviewParts() : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
-1. Wait for the next request. <n> is 1 for the first request; after that it is one more
-   than the round you last answered:
+${
+  context.split
+    ? nextReviewRequest
+    : `1. Wait for the next request. <n> is 1 for the first request; after that it is one more
+   than the round you last answered:`
+}
 
-     ${qNode} ${qAwaitMail} --terminal <handle> \\
+     ${qNode} ${qAwaitMail} --terminal <handle>${context.split ? ' --or-later' : ''} \\
        --subject '${label} round <n>' --subject 'abort-reviewer:'
 
    It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
@@ -343,8 +361,12 @@ ${askHow}
 
 A reviewer is already running and waiting for you. Have your ${noun} reviewed before you finish.
 
-1. Write your ${noun} to ${qReviewDir}/${prefix}-round-<n>-request.md, starting at n=1. Be concrete enough
-   that someone can disagree with it.
+${
+  context.split
+    ? reviewRequest(qReviewDir, prefix, noun)
+    : `1. Write your ${noun} to ${qReviewDir}/${prefix}-round-<n>-request.md, starting at n=1. Be concrete enough
+   that someone can disagree with it.`
+}
 
 2. Send the request:
 
@@ -359,7 +381,7 @@ A reviewer is already running and waiting for you. Have your ${noun} reviewed be
 
 3. Wait for the verdict of round <n>, the round you just requested:
 
-     ${qNode} ${qAwaitMail} --terminal <handle> \\
+     ${qNode} ${qAwaitMail} --terminal <handle>${qPartsOf} \\
        --subject 'review-verdict: round <n>' --subject 'review-skipped:'
 
    It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
@@ -406,7 +428,7 @@ ${qPlan}. Read it first. If ${qSpec} exists, it is the
 design the plan was written from: read it too. The original request is at
 ${qRequestFile} for context.
 
-${block}1. Build what the plan describes, in this worktree, and commit it on this branch.
+${block}${coordination}1. Build what the plan describes, in this worktree, and commit it on this branch.
 2. **Follow the plan.** If a step turns out to be wrong or impossible, do the rest, and say
    in result.md exactly which step you departed from and why. Do not silently redesign it.
 3. Do not edit ${qPlan} or ${qSpec}. They are the record
@@ -427,7 +449,9 @@ makes that approach wrong, say so there rather than quietly doing something else
       context.phaseB === 'on'
         ? `Stop once the plan is written and self-reviewed: another worker builds it. Do not
    ask how to execute it, and do not start implementing.`
-        : `Then build it in this worktree with \`superpowers:subagent-driven-development\`,
+        : coordinatesParts
+          ? `Then build it in parts, as ${qGuide} describes, and commit the work on this branch. Do not ask how to execute the plan. Do not run \`superpowers:finishing-a-development-branch\`: stop after committing; the parent brings the branch home.`
+          : `Then build it in this worktree with \`superpowers:subagent-driven-development\`,
    following the plan, and commit the work on this branch. Do not ask how to execute the plan.
    Do not run \`superpowers:finishing-a-development-branch\`: stop after committing; the parent brings the branch home.`
     // ★ 2026-09-24: 質問の出し方は ask_via で決める。terminal（既定）は worker 自身の端末で尋ね、印を書いてから
@@ -497,7 +521,7 @@ asked, say so in the plan rather than inventing a different task.`
 
 ${request}
 
-${block}${approach}${task}`
+${block}${approach}${coordination || (context.split ? partsSection(qPlan) : '')}${task}`
   return `${design}\n\n${closing}`
 }
 
@@ -998,6 +1022,27 @@ const launchRole = (context: Context, role: string): boolean => {
     cleanupBeforeTask()
     return false
   }
+  if (context.split && role === context.config.integration_role) {
+    try {
+      mkdirSync(join(context.statusDir, 'parts'), { recursive: true })
+      const guide = renderSplitGuide({
+        slug: context.slug,
+        branch,
+        dir: shellQuote(context.statusDir),
+        roleDir: shellQuote(roleDir),
+        plan: shellQuote(join(context.statusDir, 'plan.md')),
+        orcaBin: shellQuote(orcaBin()),
+        script: (name) => shellQuote(join(name === 'awaiting-user.ts' ? SCRIPTS : HERE, name)),
+        askVia: context.askVia,
+        askWaitMs: ASK_WAIT_MS,
+      })
+      if (!write('split-guide', join(context.statusDir, 'split-guide.md'), guide)) throw new Error('write failed')
+    } catch {
+      kept('cannot write split-guide.md')
+      cleanupBeforeTask()
+      return false
+    }
+  }
   const spec = renderSpec(context, role)
   // ★ **Run を必ず名指しする**（task-create も worker-start も）。--run の無い呼び出しは、Orca が親端末の current の
   //   Run（その端末が最後に作った Run）に載せる。2026-11-10（3.10.16）、developer-auth の --phase exec が、あとから
@@ -1269,6 +1314,7 @@ const main = (argv: string[]): number => {
   let phase = 'design'
   let resume = false
   let unattended = false
+  let split = ''
   const mailFlags: Record<string, string> = {}
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]
@@ -1303,6 +1349,7 @@ const main = (argv: string[]): number => {
         '--integration',
         '--cleanup',
         '--phase',
+        '--split',
       ].includes(flag ?? '')
     ) {
       if (i + 1 >= argv.length) die(NAME, `${flag} requires a value`)
@@ -1324,6 +1371,7 @@ const main = (argv: string[]): number => {
       if (flag === '--integration') integration = value
       if (flag === '--cleanup') cleanup = value
       if (flag === '--phase') phase = value
+      if (flag === '--split') split = value
     } else die(NAME, `unknown option: ${flag}`)
   }
   if (reviewOverride !== null && !validToggle('review_mode', reviewOverride)) die(NAME, 'invalid --review-mode')
@@ -1335,6 +1383,10 @@ const main = (argv: string[]): number => {
       die(NAME, '--resume uses the recorded request and Run; do not pass --request-file or --run')
   }
   const continuing = phase === 'exec' || resume
+  if (split && split !== 'on' && split !== 'off') die(NAME, `--split must be on or off: ${split}`)
+  if (continuing && split) die(NAME, '--split is fixed when the dispatch starts; the recorded value is kept')
+  if (split === 'on' && (mailFlags['--transport'] === 'mail' || unattended))
+    die(NAME, '--split on cannot be combined with --transport mail or --unattended')
   if (continuing && Object.keys(mailFlags).length)
     die(NAME, '--transport and its flags are fixed when the dispatch starts; the recorded values are kept')
   if (
@@ -1624,6 +1676,7 @@ const main = (argv: string[]): number => {
           ? 'end'
           : string(config.cleanup) || 'end',
       ask_via: ask,
+      ...(split === 'on' ? { split } : {}),
       ...(mailFlags['--transport'] === 'mail'
         ? {
             transport: 'mail',
@@ -1673,6 +1726,7 @@ const main = (argv: string[]): number => {
     setup,
     designMode: mode,
     askVia: ask,
+    split: continuing ? isSplit(statusDir) : split === 'on',
   }
   for (const role of launchOrder) if (!launchRole(context, role)) return 1
   process.stdout.write(`status_dir=${statusDir}\nrun_id=${runId}\n`)
