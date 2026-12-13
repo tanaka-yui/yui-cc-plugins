@@ -23,8 +23,9 @@ Orca の worktree で N タスクを worker に並列実行させるプラグイ
 `skills/.../scripts/report-status.ts`（worker が status を書く口）/
 `skills/.../scripts/config-resolve.ts` と `config-edit.ts`（設定の入口）。設定の定義は `lib/config.ts`。
 SKILL.md の block が読む状態は `bin/orca-state.ts`（wait-stamp / design-status / integration / mailbox /
-accounts / terminals。読むだけ）、issue モードの実行の前後は `bin/orca-issue-loop.ts`（start / claim / reconcile /
+accounts / terminals / parts。読むだけ）、issue モードの実行の前後は `bin/orca-issue-loop.ts`（start / claim / reconcile /
 release）が受け持つ。issue の state file の場所と除外は `lib/issue.ts`（`orca-issue.ts` と共有）。
+部分の記録と Run は `lib/parts.ts`、既読を含む受信箱は `lib/inbox.ts`、まとめ役の手順書は `lib/split-guide.ts` が扱う。
 
 ## TypeScript（node）で書く部分
 
@@ -455,6 +456,8 @@ repository で子が remote を自分で解決し、**personal fork へ push し
 
 Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足した段階。PR 無し・ループ無し。
 
+- 手動 dispatch の `--split on` では、まとめ役が同時に最大 4 部分を起こして、その成果を 1 本のブランチにまとめる。
+
 - **役ごとの agent / model / effort は設定できる**（global と project の 2 層 + 1 回きりの
   コマンドライン上書き）。アカウントは選べない（上記の理由）
 - **`review_mode=on` で `design_review` が起きる**（既定は `off`）。reviewer は
@@ -781,3 +784,25 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - **親に何も届けなかった役のある失敗は `failed-env`**（上の「判定の学び」の節の項）。
 - 運用（コードではない）: piamy の規則 r1（環境の失敗から学んだ eng 向き）は取り下げる。design_review（codex）が piamy の EC2 で起動しなかった原因は別の作業。
 - 回帰: AC13、IR13、AU200〜AU207・AU207b、SS4b、CF9、RQ16、SU55、ES13〜ES17（ES13b を含む）、SK50。AU29b は新機能を eng に強制する期待を外した。
+
+## 部分に分けるタスク（split。3.32.0）
+
+まとめ役は自分の端末から部分の Run を作る。起動した孫に Orca の入れ子の上限と、子を停止したときの連鎖停止が効く。まとめ役が置き換わったときは `run-use`、各部分の `run.json`、`parts.json` の順に引き継ぐ。まとめ役の端末を照合してから実行する。親の端末で `run-use` すると、親が待っている Run の束縛が外れるためである。
+
+部分の Run を作ったあとの親とレビュー役のメールは `run:<部分の Run>` に届く。Orca は受信の案内をまとめ役の端末にも入力する。その行のコマンドや部分の待機が先に既読にしても、`coordinatorMail` が元の dispatch と部分の Run の受信箱を読み直す。部分の待機は `allMail` で上限に届かない応答を得るまで読み、処理した ID を `parts-seen.json` に残す。部分の `check`、`task-create`、`worker-start` は Run を指定する。まとめ役自身の返事を待つ `lib/mail-wait.ts` の `check --peek` は端末を指定し、Run を省く。質問に対する Orca の自動の未回答通知は回答として数えず、部分も `--resume` で質問を待ち直す。
+
+部分の worktree は `<タスク>_<部分>-<役>` と名付け、`--base-branch refs/heads/…` でまとめ役のブランチを起点にする。通常の作成で省略されると Orca は origin の既定ブランチを選ぶことがある。起点の commit とブランチは読むだけで照合する。作成前の `--comment` の印から応答を復元し、記録できたら `instanceId` で同じ worktree を追う。起動し損ねた worktree は再利用せず、片付けで場所を示す。起動と削除は `identity:` で指定する。path や `id:` は同じ場所に作り直したものも指すためである。Orca を通さず git だけで置き換えた checkout は古い `instanceId` で見えることがあるので、実行前にブランチも確かめる。
+
+部分の記録はタスクの status dir 内に置く。まとめ役の worktree から独立して保持でき、片付けの記録条件 [C5] を満たし、通常の `sweep` から独立したタスクとしては見えない。停止を依頼した役は `confirmed_at` が入るまで `stopping` として `open` に残す。ユーザーが操作した端末は `stop_unknown` になることがあり、端末を閉じたあとに Orca の決着を確かめる。決着を確認した部分への返事は省く。部分は merge するか、理由を付けて `not_used` を記録する。一部の成果を落とした手動 merge は今の HEAD まで比較し、落としたファイルを示す。すべて落ちていれば記録を拒む。
+
+レビューの番号は新しい worker も続ける。前の依頼の判定が遅れて届いても、番号で自分の依頼を識別できる。取り込み時は `sent.json` の `from` から、今の端末が最後に頼んだレビューの判定が届いたかを確かめる。完了時の差し戻しは `completion.ts await` が `given` に記録し、再度差し出した `sent` が `handled` へ移す。両方の返事が受信箱にあれば受理を優先する。
+
+| 判断 | 担当 |
+|---|---|
+| 分け方、部分の質問、衝突の解消、成果を使わない理由 | まとめ役 |
+| 待機を再開する、失敗または停止を確認した worker を置き換える | まとめ役 |
+| 生死未確認の worker を引き受ける・再起動する、未レビューの部分を取る、動いている部分を止める | ユーザー。まとめ役が `ask_via` に従って尋ねる |
+| 起動の失敗で残った worktree を消す、作成されたか分からない worktree を待つのをやめる、別のブランチに居る checkout を戻す・消す | ユーザー |
+
+- 実機の Task 0 では Orca 1.4.306 の深さ 2 の起動、受信箱と質問、連鎖停止、Run の引き継ぎ、worktree の `identity:` を確認した。設定の深さを 1 にした場合と、人が操作した端末が閉じるまで `stop_unknown` になる場合は未確認。実装後の Task 11 は親が行う。
+- 回帰は `parts.test.ts` の PT1〜15、CM32〜37、AM9〜13、ST147〜163、WT178〜193、OS13・14、SN18、MG26〜32、SP21〜26、RC53〜55、CL58〜65、SK51 の各領域で確認する。

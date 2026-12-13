@@ -470,7 +470,7 @@ if command -v zsh >/dev/null 2>&1; then
     chmod +x "$x"
   done
   envs=(PLUGIN="$stub" ORCA_BIN="$stub/orca" PATH="$stub/path:$PATH" SD=/sd SLUG=s REQ=/req NUM=7
-        DESIGN_MODE=plan ASK_VIA=terminal INTEGRATION=merge ROLE=design TERM_HANDLE=term_x AGENT=claude
+        DESIGN_MODE=plan SPLIT=off ASK_VIA=terminal INTEGRATION=merge ROLE=design TERM_HANDLE=term_x AGENT=claude
         MODEL='claude-opus-5-5[1m]' EFFORT=max)
   total=$(grep -c '^```bash$' "$S")
   for ((n = 1; n <= total; n++)); do
@@ -856,4 +856,18 @@ grep -Fq '新機能でもエンジニア行きに固定しない' "$G" && bad="$
 APP_FILTER="${P#"$ROOT"/}"
 (cd "$ROOT" && node "$ROOT/scripts/check-doc-lang.mjs" "$APP_FILTER") >/dev/null 2>&1 \
   && ok "SK10 doc-lang" || fail "SK10 doc-lang"
+# SK51: 分けるかは Step 1b の同じ呼び出しで尋ね、Step 2 のガードが省略を実行不能にする。親は部分に手を出さない
+bad=""
+grep -q 'which tasks to split' <<<"$step1b_s" || bad="$bad [question]"
+grep -q 'It never splits an issue' <<<"$step1b_s" || bad="$bad [issue]"
+for section in "$step1b_s" "$step1b_g"; do grep -q '`SPLIT`' <<<"$section" || bad="$bad [var]"; done
+for f in "$S" "$G"; do n=$(basename "$f")
+  grep -q 'SPLIT:?' "$f" || bad="$bad [guard:$n]"
+  grep -q -- '--split "\$SPLIT"' "$f" || bad="$bad [flag:$n]"
+  grep -qF 'orca-state.ts" parts --status-dir "$SD"' "$f" || bad="$bad [parts:$n]"
+  grep -qF 'Nested worker depth' "$f" || bad="$bad [depth:$n]"
+done
+grep -qF 'Do not start, wait' "$S" || bad="$bad [hands-off]"
+[[ -z "$bad" ]] && ok "SK51 分けるかを毎回尋ね、親は部分に手を出さない" || fail "SK51:$bad"
+
 echo "---"; echo "failures: $fails"; exit "$fails"

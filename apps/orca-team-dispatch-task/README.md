@@ -9,6 +9,8 @@ merge を行う。worker のセッションは完了後もその場で保持さ�
 承認されたものだけを行う（設定 `cleanup` で、PR を作ったタスクを PR の作成直後か merge のあとに尋ねずに片付けることもできる）。
 起動後と進捗の報告のたびに、タスク・役ごとの端末へ飛ぶ `orca terminal switch` コマンドを表で示す（`--auto` は `status` に出す）。
 
+手動 dispatch では、実装を部分に分けるかをタスクごとに選べる。まとめ役が孫 worker を起動し、部分ごとの成果を 1 本のブランチにまとめる。親は 1 つのタスクとして受け取る。
+
 `--auto` は複数リポジトリのReadyを1本のキューにまとめ、判定・dispatch・PRのmergeまたは確認依頼まで進める。
 `make auto-setup` が登録する Orca の automation が定期的に回し、report.jsonをSlack側へ渡す。このMacとペアリング済みサーバーへ空き・確認結果で振り分け、メールとoriginへのpushで成果を受け渡す。対象は1件2リポジトリまで（3つ以上はReady_Eng）。
 リポジトリごとに `baseBranch`（普段の向き先）と `branches`（候補）を持てる。候補が 2 つ以上あると、`base:<branch>` ラベル→判定→（不明なら）`needs-base` で Backlog に戻して尋ねる、の順で Issue ごとの向き先を決め、普段の向き先以外への merge は必ず人に回し、merge 後は `<向き先> → <baseBranch>` の戻しの PR を作る（merge はしない）。
@@ -59,7 +61,7 @@ Claude Code で「orca でこのタスクを実行して」のように話しか
 | `/orca-team-dispatch-task --issue` | 条件（label / assignee / 同時数 / バッチ数）を 1 度尋ね、GitHub issue をバッチで claim して回す |
 | `/orca-team-dispatch-task --issue <N>` | 指定した issue 1 件だけを回す（何も尋ねない） |
 
-**親は設計しない。**親がするのはタスク分割と、dispatch 前の 1 回の質問（各タスクの取りかかり方・
+**親は設計しない。**親がするのはタスク分割と、dispatch 前の 1 回の質問（各タスクの取りかかり方・部分に分けるか・
 取り込み方・brainstorm の質問先）だけで、brainstorming・計画・コード調査は各 worker が自分の
 worktree で並列に行う。
 
