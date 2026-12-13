@@ -2,12 +2,12 @@ import { log } from './cli.ts'
 import { readJson, writeAtomic } from './fs.ts'
 import { asArray, asObject, asString, get } from './json.ts'
 import {
-  dispatchSettled,
   failureDetail,
   orcaBin,
   receiptArray,
   receiptOk,
   runOrca,
+  workerEnded,
   workerState,
   workerStateClass,
   workerTerminal,
@@ -217,7 +217,8 @@ export const adoptStart = (
   const dispatch = string(get(record, 'id'))
   if (!dispatch) return 'unreadable'
   const runId = string(get(read(partDir, 'run.json'), 'run_id'))
-  if (!runId || string(get(record, 'runId')) !== runId) {
+  const dispatchRun = string(get(record, 'run_id')) || string(get(record, 'runId'))
+  if (!runId || dispatchRun !== runId) {
     log(
       NAME,
       `dispatch ${dispatch} is not in Run ${runId}; stop it with: ${orcaBin()} orchestration worker-stop --dispatch ${dispatch} --json`,
@@ -248,9 +249,7 @@ export const confirmStop = (
   if (!dispatch) return 'unreadable'
   const shown = orca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
   if (!receiptOk(shown)) return 'unreadable'
-  const state = workerState(shown.json)
-  const status = string(get(shown.json, 'result', 'dispatch', 'status'))
-  if (!dispatchSettled(status) && !['succeeded', 'failed', 'stopped'].includes(state)) return 'open'
+  if (!workerEnded(shown.json)) return 'open'
   const file = stopFile(partDir, role)
   const record = asObject(readJson(file))
   return record && writeAtomic(file, JSON.stringify({ ...record, confirmed_at: nowSeconds() }))

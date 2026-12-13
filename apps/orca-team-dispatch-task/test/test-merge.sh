@@ -241,4 +241,11 @@ out2=$(m 2>&1); rc2=$?
 [[ "$rc" -eq 1 && "$out" == *'for the last review its current worker asked for'* && "$rc2" -eq 0 ]] \
   && ok "MG32 今の worker の最後の依頼の判定を確かめる" || fail "MG32 ($out / $out2)"
 teardown
+
+psetup; git -C "$R" merge -q --ff-only orca/s
+git -C "$R" -c user.email=t@e -c user.name=t commit --allow-empty -qm after
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'left out'* ]] && ok "MG29 fast-forward 済みの部分の成果を確認" || fail "MG29 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

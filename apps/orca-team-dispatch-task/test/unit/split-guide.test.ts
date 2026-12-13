@@ -22,5 +22,6 @@ test('手順書の分割条件は設計役への条件と同じで、尋ね方�
     assert.ok(guide.includes(section.slice(section.indexOf('For each part give:')).trim()))
     assert.equal(guide.includes('orchestration ask --question'), askVia === 'parent')
     assert.equal(guide.includes('awaiting-user.ts'), askVia === 'terminal')
+    assert.equal(guide.includes('answered yet: run step 4 once'), askVia === 'terminal')
   }
 })

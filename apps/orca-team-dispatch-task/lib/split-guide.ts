@@ -56,7 +56,8 @@ with \`--resume <message id>\` in place of \`--question\`, in this same turn.`
 
 then put the question at the end of your reply and end your turn. Your other instructions may name the only places where
 you end a turn to wait; this is one more. The answer is the next message typed into this terminal. When that message is
-only a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\`, nobody has`
+only a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\`, nobody has
+answered yet: run step 4 once, then ask again in the same way.`
   return `# Building ${slug} in parts
 
 You coordinate the parts of this task. Each part is built by another worker in its own worktree, and you merge its

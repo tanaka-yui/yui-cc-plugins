@@ -365,8 +365,19 @@ ${
 
    then put the question at the end of your reply and end your turn. The answer arrives as the
    next message typed into this terminal. This is the only question in this protocol that you end your turn for.`
-    const onNeedsWork =
-      context.askVia === 'none'
+    const onNeedsWork = continueReviewRounds
+      ? context.askVia === 'none'
+        ? `5. On needs_work: revise and repeat from step 1 with the next round number.
+   **Stop after ${REVIEW_ROUND_STEP} rounds of your own.** Nobody is watching this part. Record the unresolved findings
+   in result.md, keep the best version you have, and go to step 7.`
+        : `5. On needs_work: revise and repeat from step 1 with the next round number.
+   **After ${REVIEW_ROUND_STEP} rounds of your own, ask before revising again.** Give the round number and the open findings.
+
+${askHow}
+
+   If the person agrees, revise and repeat for up to ${REVIEW_ROUND_STEP} more rounds before asking again. If they
+   decline, record the unresolved findings in result.md, keep the best version you have, and go to step 7.`
+      : context.askVia === 'none'
         ? `5. On needs_work: revise and repeat from step 1 with the next round number.
    **Stop at round ${REVIEW_ROUND_STEP}.** Nobody is watching this dispatch, so there is no one to ask. Record the
    unresolved findings in result.md, keep the best version you have, and go to step 7.`

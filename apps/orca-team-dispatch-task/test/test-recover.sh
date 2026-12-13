@@ -727,4 +727,17 @@ out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
   && ok "RC55 元の worktree とブランチでだけ置き換える" || fail "RC55 ($out / $out2)"
 teardown
 
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api running
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+jq '.roles.design.terminal="term_new"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+out=$(ORCA_TERMINAL_HANDLE=term_new node "$R" --status-dir "$ap" --dry-run 2>&1); rc=$?
+before=$(grep -c 'run-use' "$ORCA_STUB_DIR/calls.log" || true)
+out2=$(ORCA_TERMINAL_HANDLE=term_new node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 0 && "$rc2" -eq 0 && "$before" -eq 0 ]] \
+  && grep -c 'run-use --id run_n --from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c 'orchestration send.*--from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC54 dry-run は引き継がず、実行時だけ新しい端末から回復する" || fail "RC54 ($out / $out2)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

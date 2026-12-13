@@ -10,7 +10,7 @@
 import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get, type Json } from '../lib/json.ts'
-import { receiptOk, runOrca } from '../lib/orca.ts'
+import { receiptOk, runOrca, workerEnded } from '../lib/orca.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
 
 import { accessSync, constants } from 'node:fs'
@@ -58,6 +58,17 @@ const main = (argv: string[]): number => {
   if (dispatch === '') {
     log(NAME, `role '${role}' has no dispatch recorded in ${workersFile}; nothing was sent`)
     return 1
+  }
+  const workers = readJson(workersFile)
+  if (get(workers, 'split') === 'on' || asString(get(workers, 'part_of'))) {
+    const shown = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+    if (!receiptOk(shown) || workerEnded(shown.json)) {
+      log(
+        NAME,
+        `role '${role}' ${receiptOk(shown) ? 'already ended' : 'has an unreadable worker state'}; nothing was sent`,
+      )
+      return 1
+    }
   }
   const sent = runOrca([
     'orchestration',

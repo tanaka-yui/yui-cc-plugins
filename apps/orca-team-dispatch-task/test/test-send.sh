@@ -189,4 +189,12 @@ send --to design_review --subject x --body y >/dev/null 2>&1
 jq -e 'map(.from)==["term_x","term_me"]' "$ORCA_STUB_DIR/sent.json" >/dev/null \
   && ok "SN18 送り手を記録する" || fail "SN18"
 teardown
+
+setup
+jq '.split="on"' "$WF" > "$WF.tmp"; mv "$WF.tmp" "$WF"
+echo '{"ok":true,"result":{"dispatch":{"status":"completed"},"worker":{"state":"succeeded"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+out=$(send --to design_review --subject x --body y 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SN19 決着した分割タスクの役に送らない" || fail "SN19 ($out)"
+teardown
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

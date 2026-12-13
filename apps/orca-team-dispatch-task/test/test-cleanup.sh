@@ -1263,4 +1263,32 @@ plan --status-dir "$SD"
   && ok "CL64 部分の記録が壊れていれば親の記録を残す" || fail "CL64 ($OUT / $ERR)"
 teardown
 
+
+# 起動が残した印を、親の計画が作成不明・発見・削除の順に読み直す。
+part_world
+git -C "$REPO" worktree add -qb orca/s "$T/coord"
+jq --arg path "$T/coord" '.roles.design += {worktree_path:$path,branch:"orca/s"}' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+REQ="$T/brief"; echo 'build api' > "$REQ"
+echo '{"ok":true,"result":{"runtime":{"reachable":true}}}' > "$ORCA_STUB_DIR/status"
+echo runtime_unavailable > "$ORCA_STUB_DIR/create.fail"
+out=$(ORCA_TERMINAL_HANDLE=term_w ORCA_CREATE_SETTLE_SECS=0 ORCA_DISPATCH_CONFIG_HOME="$T/config" \
+  node "$P/bin/orca-start.ts" --part-of "$SD" --slug api --request-file "$REQ" 2>&1); failed=$?
+AP="$SD/.dispatch/api"
+plan --status-dir "$SD"; blocked="$OUT"
+stamp=$(jq -r '.roles.exec.creates[0].stamp' "$AP/workers.json")
+AW="$T/wt/api"; git -C "$REPO" worktree add -qb orca/api "$AW"
+jq -nc --arg path "$AW" --arg stamp "$stamp" '{path:$path,comment:$stamp,id:("r1::"+$path),
+  instanceId:"inst_late",identity:{key:"wt2:local:inst_late"}}' > "$ORCA_STUB_DIR/worktrees.jsonl"
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"; found="$OUT"
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_s-design"
+: > "$ORCA_STUB_DIR/worktrees.jsonl"
+plan --status-dir "$SD"
+[[ "$failed" -eq 1 && "$blocked" == *'it is not known whether Orca made a worktree for exec'* \
+  && "$found" == *"$AW"*'worktree rm --worktree identity:wt2:local:inst_late'* \
+  && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] \
+  && ok "CL65 起動結果が不明の間は記録を保ち、印で遅い worktree を見つける" || fail "CL65 ($out / $blocked / $found / $OUT)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

@@ -67,19 +67,19 @@ const main = (argv: string[]): number => {
   if (isSplit(statusDir) || partOf(statusDir)) {
     const terminal = asString(get(workers, 'roles', role, 'terminal'))
     if (!terminal) return answer('unreviewed')
-    const pattern = new RegExp('^review-' + prefix + ': round (\\d+)')
+    const pattern = new RegExp(`^review-${prefix}: round (\\d+)`)
     let round = 0
     for (const entry of sent) {
-      if (get(entry, 'to') !== role + '_review' || get(entry, 'from') !== terminal) continue
+      if (get(entry, 'to') !== `${role}_review` || get(entry, 'from') !== terminal) continue
       const match = pattern.exec(asString(get(entry, 'subject')) ?? '')
       if (match) round = Math.max(round, Number(match[1]))
     }
-    if (!round || !verdictIn(join(statusDir, 'review', prefix + '-round-' + round + '-findings.md')))
+    if (!round || !verdictIn(join(statusDir, 'review', `${prefix}-round-${round}-findings.md`)))
       return answer('unreviewed')
     const delivered = sent.some(
       (entry) =>
         get(entry, 'to') === role &&
-        subjectMatches(asString(get(entry, 'subject')) ?? '', 'review-verdict: round ' + round),
+        subjectMatches(asString(get(entry, 'subject')) ?? '', `review-verdict: round ${round}`),
     )
     return answer(delivered ? 'reviewed' : 'unreviewed')
   }

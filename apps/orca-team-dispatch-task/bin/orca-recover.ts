@@ -254,7 +254,7 @@ const replace = (statusDir: string, parent: string, run: string, role: Role): bo
       )
       return false
     }
-    if (!onBranch(listed.path, branch)) {
+    if (!onBranch(path, branch)) {
       log(
         NAME,
         `${role.name}: the worktree of this part (${path}) is not on ${branch}; nothing was replaced. Show the user what is there and ask: have it put back on ${branch} and run this again, or stop the part and start its work again under a new slug`,

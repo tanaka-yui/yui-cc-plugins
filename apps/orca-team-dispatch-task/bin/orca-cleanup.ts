@@ -487,7 +487,7 @@ const planTask = (
       const branch = asString(get(record, 'branch')) ?? ''
       if (!resources) blockers.push('its worktrees cannot be listed')
       else if (!row) blockers.push(`the worktree at ${path} is not the one this part made`)
-      else if (!onBranch(row.path, branch))
+      else if (!onBranch(path, branch))
         blockers.push(
           `the worktree at ${path} is not on ${branch}. Look at what is there now. Have it put back on ${branch} and run this plan again, or, if the user agrees, remove it with: ${show(worktreeArgv(row.id, row.identity))}`,
         )
@@ -875,7 +875,8 @@ const removeWorktree = (label: string, offer: WorktreeOffer, task: TaskPlan): { 
         'the worktree that was offered is not listed any more, or the list cannot be read; nothing was removed',
       )
     const branch = asString(get(workers, 'roles', offer.role, 'branch')) ?? ''
-    if (!onBranch(row.path, branch))
+    const path = asString(get(workers, 'roles', offer.role, 'worktree_path')) ?? ''
+    if (!onBranch(path, branch))
       return failed(`the worktree that was offered is not on ${branch} any more; nothing was removed`)
   } else if (get(workers, 'integration_role') === offer.role) {
     const blockers = partsBlocking(dir)
@@ -1097,8 +1098,7 @@ const autoPart = (dir: string, taskDir: string): number => {
   }
   const plan = readPlan(built.file)
   const task = plan?.tasks.find((candidate) => candidate.status_dir === dir)
-  if (!plan || !task?.unattended)
-    return stopRun([`could not read the cleanup plan ${built.file}; nothing was run`])
+  if (!plan || !task?.unattended) return stopRun([`could not read the cleanup plan ${built.file}; nothing was run`])
   const outcome = runTask(plan.run_id, task, new Set(['terminal', 'worktree']))
   process.stdout.write(`${outcome.lines.join('\n')}\n`)
   return outcome.failed ? 1 : 0

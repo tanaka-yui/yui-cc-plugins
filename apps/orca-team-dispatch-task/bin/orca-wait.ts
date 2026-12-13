@@ -22,6 +22,7 @@ import {
   receiptArray,
   receiptOk,
   runOrca,
+  workerEnded,
   workerState,
   workerStateClass,
   workerTerminal,
@@ -120,7 +121,9 @@ const loadRoles = (statusDirs: string[], parts?: { run: string; parent: string }
   const entries: Entry[] = []
   for (const statusDir of statusDirs) {
     if (!readable(join(statusDir, 'run.json')) || !readable(join(statusDir, 'workers.json'))) {
-      die(NAME, `cannot read the dispatch state in ${statusDir}`)
+      if (!parts) die(NAME, `cannot read the dispatch state in ${statusDir}`)
+      log(NAME, `skipping unreadable part record in ${statusDir}`)
+      continue
     }
     const currentParent = string(get(read(statusDir, 'run.json'), 'parent_handle'))
     const currentRun = string(get(read(statusDir, 'run.json'), 'run_id'))
@@ -503,12 +506,14 @@ const reviewState = (statusDir: string, role: string): string => {
 const unfinishedParts = (taskDir: string): string => {
   const reasons: string[] = []
   for (const child of partDirs(taskDir).map(partState)) {
+    const roles = object(get(read(child.dir, 'workers.json'), 'roles'))
+    const started = Object.values(roles).some((role) => string(get(role, 'task')) || string(get(role, 'dispatch')))
     const reason =
       child.state === 'unreadable'
         ? 'its record cannot be read'
         : child.open.length > 0
           ? `still open: ${child.open.join(', ')}`
-          : child.state !== 'not_started' && !child.merged && !child.notUsed
+          : started && !child.merged && !child.notUsed
             ? `${child.state}, neither merged nor recorded as not used`
             : ''
     if (reason) reasons.push(`${child.slug} (${reason})`)
@@ -1345,6 +1350,14 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
         const offered = mailOffer(state, entry, nonce, string(message.body))
         if (offered !== 0) return offered
         continue
+      }
+      if (state.parts || isSplit(entry.statusDir)) {
+        const shown = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+        if (!receiptOk(shown)) {
+          log(NAME, `cannot check whether dispatch '${dispatch}' is still open; the offer will be read again`)
+          return 2
+        }
+        if (workerEnded(shown.json)) continue
       }
       const reason = verifyRole(entry.statusDir, entry.role)
       if (reason === '') {

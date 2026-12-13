@@ -91,6 +91,11 @@ export const workerStateClass = (state: string): WorkerStateClass => {
 const SETTLED_DISPATCH_STATUSES = ['completed', 'failed', 'settled', 'terminated']
 export const dispatchSettled = (status: string): boolean => SETTLED_DISPATCH_STATUSES.includes(status)
 
+// 決着済みの dispatch への status は follow-up を起こす。停止の確認にも同じ終端を使う。
+export const workerEnded = (shown: Json | null): boolean =>
+  dispatchSettled(asString(get(shown, 'result', 'dispatch', 'status')) ?? '') ||
+  ['succeeded', 'failed', 'stopped'].includes(workerState(shown))
+
 // その dispatch の agent 端末。ready にならなかった試行にも Orca は handle を出す（2026-09-24 実測）
 export const workerTerminal = (shown: Json | null): string =>
   asString(get(shown, 'result', 'worker', 'agentTerminalHandle')) ?? ''

@@ -1768,6 +1768,21 @@ args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
   && ok "ST150 brainstorm のあとも部分に分ける" || fail "ST150 ($out)"
 teardown
 
+setup; phase_b_on; out=$(start --split on --review-mode on 2>&1); rc=$?
+sd="$R/.dispatch/s"; first=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log");
+design_done; : > "$ORCA_STUB_DIR/argv.log"
+out2=$(exec_phase 2>&1); rc2=$?
+second=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
+[[ "$rc" -eq 0 && "$rc2" -eq 0 && "$first" == *'**This task will be built in parts.**'* \
+  && "$first" == *'Check its `## Parts` section too'* && "$first" != *'--parts-of'* && "$first" == *'--or-later'* \
+  && "$second" == *'**Build this in parts'* && "$second" == *"--parts-of $sd"* && "$second" == *'--or-later'* \
+  && "$second" == *'one more than the highest round'* && "$second" != *'starting at n=1'* \
+  && -f "$sd/split-guide.md" ]] \
+  && ok "ST150b 計画役と実装役の指示を段に合わせて渡す" || fail "ST150b ($out / $out2)"
+git -C "$R" worktree remove --force "$WTX" >/dev/null 2>&1
+rm -rf "$(dirname "$WTX")"
+teardown
+
 setup; out=$(ORCA_FAIL_WRITE_AT=split-guide start --split on 2>&1); rc=$?
 [[ "$rc" -eq 1 ]] && grep -c 'worktree rm --worktree id:wt_1' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ! grep -c 'task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
@@ -1831,6 +1846,84 @@ out=$(part_start --request-file "$REQ" 2>&1); rc=$?
   && ! -e "$SD/.dispatch/api" && -f "$SD/parts.json" ]] \
   && grep -c -- 'worktree rm --worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ok "ST163 深さの拒否で作った worktree を戻す" || fail "ST163 ($out)"
+teardown; unset ORCA_CREATE_SETTLE_SECS
+
+
+# 役ごとに異なる Task と dispatch を返す。後から来る --resume の照会にも使う。
+part_review_setup() {
+  part_setup
+  jq '.roles.design_review={agent:"claude",dispatch:"ctx_parent_review"}' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+  cat > "$ORCA_STUB_DIR/orchestration_task-create.hook" <<'HOOK'
+#!/usr/bin/env bash
+prev=""; role=""
+for arg in "$@"; do [[ "$prev" != --task-title ]] || role="${arg##*/}"; prev="$arg"; done
+jq -cn --arg role "$role" '{ok:true,result:{task:{id:("task_"+$role),run_id:"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_task-create"
+HOOK
+  cat > "$ORCA_STUB_DIR/orchestration_worker-start.hook" <<'HOOK'
+#!/usr/bin/env bash
+prev=""; role=""
+for arg in "$@"; do [[ "$prev" != --task ]] || role="${arg#task_}"; prev="$arg"; done
+jq -cn --arg role "$role" '{ok:true,result:{state:"ready",runId:"run_n",dispatchId:("ctx_"+$role),
+  effects:[{kind:"terminal",role:"agent",id:("term_"+$role)}]}}' > "$ORCA_STUB_DIR/orchestration_worker-start"
+if [[ "$role" == exec_review && -f "$ORCA_STUB_DIR/fail-next-tree" ]]; then
+  echo worktree_create_failed > "$ORCA_STUB_DIR/create.fail"
+fi
+HOOK
+  chmod +x "$ORCA_STUB_DIR"/orchestration_{task-create,worker-start}.hook
+}
+part_review_setup; out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+starts=$(LC_ALL=C grep 'orchestration worker-start' "$ORCA_STUB_DIR/calls.log")
+args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
+[[ "$rc" -eq 0 && "$starts" == *'--task task_exec_review'*$'\n'*'--task task_exec '* ]] \
+  && ok "ST153 部分の reviewer を先に起こす" || fail "ST153 ($out)"
+[[ "$args" == *'**That worker builds one part of a larger task.**'* \
+  && "$args" == *'Leave your own worktree on its branch'* && "$args" == *'--or-later'* ]] \
+  && ok "ST162 部分レビューの範囲と次の番号を伝える" || fail "ST162"
+teardown
+
+part_setup; echo worktree_create_failed > "$ORCA_STUB_DIR/create.fail"; touch "$ORCA_STUB_DIR/create.made" "$ORCA_STUB_DIR/rm.fail"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+old=$(jq -r '.instanceId' "$ORCA_STUB_DIR/worktrees.jsonl")
+git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm newer
+rm "$ORCA_STUB_DIR/create.fail" "$ORCA_STUB_DIR/create.made"; : > "$ORCA_STUB_DIR/calls.log"
+out2=$(part_start --resume 2>&1); rc2=$?
+new=$(jq -r '.roles.exec.creates[-1].answer' "$SD/.dispatch/api/workers.json")
+path=$(jq -r --arg id "$new" 'select(.instanceId==$id)|.path' "$ORCA_STUB_DIR/worktrees.jsonl")
+[[ "$rc" -eq 1 && "$rc2" -eq 0 && "$new" != "$old" && -n "$path" \
+  && "$(git -C "$path" rev-parse HEAD)" == "$(git -C "$WT" rev-parse HEAD)" ]] \
+  && ! grep -c 'worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST156 失敗した worktree を残して新しい起点から再開" || fail "ST156 ($out / $out2)"
+teardown
+
+part_setup; split_task "$SD" design "$R"; part "$SD" ui merged
+jq '.roles.design.terminal="term_new"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+out=$(ORCA_TERMINAL_HANDLE=term_new part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(jq -r '.parent_handle' "$SD/.dispatch/ui/run.json")" == term_new ]] \
+  && grep -c 'run-use --id run_n --from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST158 新しいまとめ役が同じ Run を引き継ぐ" || fail "ST158 ($out)"
+teardown
+
+part_review_setup; touch "$ORCA_STUB_DIR/fail-next-tree"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+ap="$SD/.dispatch/api"; before=$(jq -c '.roles.exec_review' "$ap/workers.json")
+rm "$ORCA_STUB_DIR/fail-next-tree" "$ORCA_STUB_DIR/create.fail"
+out2=$(part_start --resume 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$rc2" -eq 0 && "$before" == "$(jq -c '.roles.exec_review' "$ap/workers.json")" ]] \
+  && [[ "$(grep -c 'worker-start --task task_exec_review ' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && ok "ST159 起動済み reviewer を再起動せず部分を続ける" || fail "ST159 ($out / $out2)"
+teardown
+
+part_review_setup
+out=$(ORCA_FAIL_WRITE_AT=workers-after-dispatch-exec_review part_start --request-file "$REQ" 2>&1); rc=$?
+# 起動は済んだが、orphan の補助記録も残る前にプロセスが落ちた状態。
+ap="$SD/.dispatch/api"
+jq 'del(.roles.exec_review.dispatch,.roles.exec_review.terminal,.roles.exec_review.start_incomplete)' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
+echo '{"ok":true,"result":{"dispatch":{"id":"ctx_exec_review","run_id":"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out2=$(part_start --resume 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$rc2" -eq 0 && "$(jq -r '.roles.exec_review.dispatch' "$ap/workers.json")" == ctx_exec_review ]] \
+  && [[ "$(grep -c 'worker-start --task task_exec_review ' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && ok "ST160 起動したが記録前に落ちた役を Orca から復元" || fail "ST160 ($out / $out2)"
 teardown; unset ORCA_CREATE_SETTLE_SECS
 
 echo "---"; echo "failures: $fails"; exit "$fails"

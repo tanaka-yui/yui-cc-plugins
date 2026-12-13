@@ -417,7 +417,7 @@ for box in run:run_n dispatch:ctx_x; do
   [[ "$out" == accepted ]] && grep -c 'inbox --terminal dispatch:ctx_x' "$ORCA_STUB_DIR/calls.log" >/dev/null \
     && { [[ "$n" -eq 37 ]] || grep -c 'inbox --terminal run:run_n' "$ORCA_STUB_DIR/calls.log" >/dev/null; } \
     && ok "CM$n 既読の受理を読む" || fail "CM$n ($out)"
-  D=$(dirname "$(dirname "$SD")")/$(basename "$(dirname "$SD")"); ateardown
+  D=$(dirname "$SD"); ateardown
 done
 
 asetup; SD="$D/task"; mkdir -p "$SD/roles/exec"; cp "$D/completion.json" "$SD/roles/exec/completion.json"
