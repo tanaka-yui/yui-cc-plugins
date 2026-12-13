@@ -17,19 +17,20 @@
 import { die, log } from '../../../lib/cli.ts'
 import {
   configHome,
-  DEFAULT_TUPLES,
+  defaultTuple,
   globalConfigFile,
   integrationRole,
-  isRole,
+  isTupleKey,
   knownAgent,
+  LIGHT,
   modelAgent,
   normalizeEffort,
   projectConfigFile,
-  type Role,
   roleNames,
   TOGGLE_KEYS,
   TOGGLES,
   type Toggle,
+  type TupleKey,
   validAgent,
   validEffort,
   validModel,
@@ -78,7 +79,7 @@ const readLayer = (file: string, label: string): JsonObject | null | 'unreadable
 const hasOurs = (layer: JsonObject | null): boolean => {
   if (layer === null) return false
   const roles = asObject(layer.roles)
-  if (roles !== null && Object.keys(roles).length > 0) return true
+  if (roles !== null && Object.keys(roles).some((role) => role !== LIGHT)) return true
   return TOGGLE_KEYS.some((key) => typeof layer[key] === 'string')
 }
 
@@ -122,7 +123,7 @@ const main = (argv: string[]): number => {
       if (dot < 0) return die(NAME, `invalid --set '${value}'`)
       const role = key.slice(0, dot)
       const field = key.slice(dot + 1)
-      if (!isRole(role)) return die(NAME, `unknown role in --set: ${role}`)
+      if (!isTupleKey(role)) return die(NAME, `unknown role in --set: ${role}`)
       if (field !== 'agent' && field !== 'model' && field !== 'effort') {
         return die(NAME, `unknown field in --set: ${field}`)
       }
@@ -162,7 +163,7 @@ const main = (argv: string[]): number => {
   ]
 
   // 型違いは「その層に無い」ではなく「その層が無効」である。警告して次の層へ落とす
-  const candidate = (source: Source, layer: JsonObject | null, role: Role, field: Field): Candidate => {
+  const candidate = (source: Source, layer: JsonObject | null, role: TupleKey, field: Field): Candidate => {
     if (source === 'override') {
       const value = overrides.get(`${role}.${field}`)
       return value === undefined ? ABSENT : { present: true, value }
@@ -178,7 +179,7 @@ const main = (argv: string[]): number => {
   }
   // 候補は override → project → global の順に 1 つずつ見る（警告の順も bash 版と同じ）
   const firstValid = (
-    role: Role,
+    role: TupleKey,
     field: Field,
     accept: (source: Source, value: string) => string | null,
   ): string | null => {
@@ -192,7 +193,7 @@ const main = (argv: string[]): number => {
     return null
   }
 
-  const resolveAgent = (role: Role): string =>
+  const resolveAgent = (role: TupleKey): string =>
     firstValid(role, 'agent', (source, value) => {
       if (!validAgent(value)) {
         warn(`ignoring invalid agent for role '${role}' in ${source} config`)
@@ -202,41 +203,51 @@ const main = (argv: string[]): number => {
         warn(`agent '${value}' for role '${role}' is not one this version knows; passing it to Orca as-is`)
       }
       return value
-    }) ?? DEFAULT_TUPLES[role].agent
+    }) ??
+    defaultTuple(role)?.agent ??
+    ''
 
-  const resolveModel = (role: Role, agent: string): string =>
-    firstValid(role, 'model', (source, value) => {
-      if (!validModel(value)) {
-        warn(`ignoring invalid model for role '${role}' in ${source} config`)
-        return null
-      }
-      // ★ agent と食い違う model は使わない。層をまたぐと codex + sonnet が成立しうる
-      const owner = modelAgent(value)
-      if (owner !== null && knownAgent(agent) && owner !== agent) {
-        warn(`ignoring ${owner} model '${value}' for role '${role}' running agent '${agent}' in ${source} config`)
-        return null
-      }
-      return value
-    }) ?? (agent === DEFAULT_TUPLES[role].agent ? DEFAULT_TUPLES[role].model : '')
+  const resolveModel = (role: TupleKey, agent: string): string => {
+    const fallback = defaultTuple(role)
+    return (
+      firstValid(role, 'model', (source, value) => {
+        if (!validModel(value)) {
+          warn(`ignoring invalid model for role '${role}' in ${source} config`)
+          return null
+        }
+        // ★ agent と食い違う model は使わない。層をまたぐと codex + sonnet が成立しうる
+        const owner = modelAgent(value)
+        if (owner !== null && knownAgent(agent) && owner !== agent) {
+          warn(`ignoring ${owner} model '${value}' for role '${role}' running agent '${agent}' in ${source} config`)
+          return null
+        }
+        return value
+      }) ?? (fallback?.agent === agent ? fallback.model : '')
+    )
+  }
 
-  const resolveEffort = (role: Role, agent: string): string =>
-    firstValid(role, 'effort', (source, value) => {
-      const normalized = normalizeEffort(value)
-      if (knownAgent(agent)) {
-        if (!validEffort(normalized, agent)) {
+  const resolveEffort = (role: TupleKey, agent: string): string => {
+    const fallback = defaultTuple(role)
+    return (
+      firstValid(role, 'effort', (source, value) => {
+        const normalized = normalizeEffort(value)
+        if (knownAgent(agent)) {
+          if (!validEffort(normalized, agent)) {
+            warn(`ignoring invalid effort for role '${role}' in ${source} config`)
+            return null
+          }
+          return normalized
+        }
+        // 未知の agent の許容値は分からない。shell-safe であることだけ確かめて素通しし、判定は Orca に委ねる
+        if (!validModel(normalized)) {
           warn(`ignoring invalid effort for role '${role}' in ${source} config`)
           return null
         }
+        warn(`cannot validate effort for unknown agent '${agent}'; Orca will validate it at worker-start`)
         return normalized
-      }
-      // 未知の agent の許容値は分からない。shell-safe であることだけ確かめて素通しし、判定は Orca に委ねる
-      if (!validModel(normalized)) {
-        warn(`ignoring invalid effort for role '${role}' in ${source} config`)
-        return null
-      }
-      warn(`cannot validate effort for unknown agent '${agent}'; Orca will validate it at worker-start`)
-      return normalized
-    }) ?? (agent === DEFAULT_TUPLES[role].agent ? DEFAULT_TUPLES[role].effort : '')
+      }) ?? (fallback?.agent === agent ? fallback.effort : '')
+    )
+  }
 
   // on/off などのトグル。override → project → global → 既定
   const resolveToggle = (key: Toggle): string => {
@@ -264,9 +275,9 @@ const main = (argv: string[]): number => {
   const cleanup = resolveToggle('cleanup')
   const closeOnMerge = resolveToggle('close_on_merge')
 
-  const roles: JsonObject = {}
-  for (const role of roleNames(reviewMode, phaseB)) {
+  const tupleOf = (role: TupleKey): JsonObject | null => {
     const agent = resolveAgent(role)
+    if (agent === '') return null
     const model = resolveModel(role, agent)
     let effort = resolveEffort(role, agent)
     // ★ Orca の制約: `--effort requires --model`。model 無しの effort は渡せないので落とし、黙らずに言う
@@ -277,7 +288,21 @@ const main = (argv: string[]): number => {
     const tuple: JsonObject = { agent }
     if (model !== '') tuple.model = model
     if (effort !== '') tuple.effort = effort
-    roles[role] = tuple
+    return tuple
+  }
+  const roles: JsonObject = {}
+  for (const role of roleNames(reviewMode, phaseB)) roles[role] = tupleOf(role)
+
+  const light = tupleOf(LIGHT)
+  if (
+    light === null &&
+    ['model', 'effort'].some(
+      (field) =>
+        overrides.has(`light.${field}`) ||
+        [projectLayer, globalLayer].some((layer) => get(layer, 'roles', LIGHT, field) !== undefined),
+    )
+  ) {
+    warn('roles.light has no agent; light work has no tuple')
   }
 
   const resolved: JsonObject = {
@@ -297,6 +322,7 @@ const main = (argv: string[]): number => {
     cleanup,
     close_on_merge: closeOnMerge,
     roles,
+    ...(light ? { light } : {}),
   }
   process.stdout.write(`${JSON.stringify(resolved, null, 2)}\n`)
   return 0

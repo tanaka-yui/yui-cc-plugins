@@ -549,4 +549,44 @@ node "$RESOLVE" --project-root "$PR" --close-on-merge later >/dev/null 2>&1; rrc
   && ok "CF55 close_on_merge を書けて、解決できる" || fail "CF55 (a=$a b=$b c=$c rrc=$rrc)"
 teardown
 
+light_config() { node "$RESOLVE" --project-root "$PR" "$@"; }
+
+setup
+empty=$(light_config)
+node "$EDIT" --layer global --set roles.light.agent=claude --set roles.light.model=sonnet --set roles.light.effort=high
+out=$(light_config)
+jq -e 'has("light") | not' <<<"$empty" >/dev/null &&
+  jq -e '.light == {agent:"claude",model:"sonnet",effort:"high"} and (.roles|keys)==["design"]
+    and (keys_unsorted|last)=="light" and .configured==false' <<<"$out" >/dev/null \
+  && ok "CF56 軽い用の組は設定したときだけ出る" || fail "CF56 ($out)"
+echo '{"roles":{"light":{"effort":"low"}}}' > "$J"
+project=$(light_config)
+override=$(light_config --set light.agent=codex --set light.model=gpt-6.2-sol)
+agent=$(light_config --set light.agent=codex 2>"$H/err")
+jq -e '.light == {agent:"claude",model:"sonnet",effort:"low"}' <<<"$project" >/dev/null &&
+  jq -e '.light == {agent:"codex",model:"gpt-6.2-sol",effort:"low"}' <<<"$override" >/dev/null &&
+  jq -e '.light == {agent:"codex"}' <<<"$agent" >/dev/null &&
+  grep -c 'ignoring claude model' "$H/err" >/dev/null && grep -c 'effort is dropped' "$H/err" >/dev/null \
+  && ok "CF57 軽い用の組は層ごとの値を同じ順序で解決する" || fail "CF57 ($project / $override / $agent)"
+teardown
+
+setup
+echo '{"roles":{"light":{"model":"sonnet"}}}' > "$J"
+out=$(light_config 2>"$H/err")
+err=$(node "$EDIT" --layer global --set roles.light.model=sonnet 2>&1); rc=$?
+jq -e 'has("light") | not' <<<"$out" >/dev/null &&
+  [[ "$(grep -c 'roles.light has no agent' "$H/err")" -eq 1 && "$rc" -eq 2 && "$err" == *roles.light.agent* && ! -e "$G" ]] \
+  && ok "CF58 agent の無い軽い用の組を使わない" || fail "CF58 ($out / $err)"
+teardown
+
+setup
+removed=true
+for key in roles.light roles; do
+  node "$EDIT" --layer global --set roles.light.agent=claude &&
+    node "$EDIT" --layer global --unset "$key" &&
+    light_config | jq -e 'has("light") | not' >/dev/null || removed=false
+done
+[[ "$removed" == true ]] && ok "CF59 軽い用の組を消せる" || fail "CF59"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

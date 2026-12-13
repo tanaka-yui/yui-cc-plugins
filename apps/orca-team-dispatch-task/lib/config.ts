@@ -12,6 +12,9 @@ import { homedir } from 'node:os'
 export const ALL_ROLES = ['design', 'design_review', 'exec', 'exec_review'] as const
 export type Role = (typeof ALL_ROLES)[number]
 export const isRole = (value: string): value is Role => ALL_ROLES.some((role) => role === value)
+export const LIGHT = 'light'
+export type TupleKey = Role | typeof LIGHT
+export const isTupleKey = (value: string): value is TupleKey => value === LIGHT || isRole(value)
 
 export const configHome = (): string =>
   process.env.ORCA_DISPATCH_CONFIG_HOME || `${homedir()}/.claude/config/orca-team-dispatch-task`
@@ -115,6 +118,7 @@ export const DEFAULT_TUPLES: { [role in Role]: Tuple } = {
   exec: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
   exec_review: { agent: 'claude', model: OPUS_MODEL, effort: 'max' },
 }
+export const defaultTuple = (key: TupleKey): Tuple | null => (key === LIGHT ? null : DEFAULT_TUPLES[key])
 
 // ★ **層をまたいだ agent と model の食い違いを塞ぐ。**綴りから所属 agent が分かるものだけを答え、
 //   分からない綴りには null（allowlist ではないので、知らない model 名は通す）
