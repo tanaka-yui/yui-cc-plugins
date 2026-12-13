@@ -1,7 +1,7 @@
 // worktree を用意し、worker を 1 つ起動してタスクを届ける。
 // Usage: node orca-start.ts --request-file <f> --slug <s> --objective <o> [--repo-root <p>]
 //        [--transport mail --repos-file <f>] [--run <id>] [--agent <id>] [--model <id>] [--effort <level>]
-//        [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
+//        [--weight light|configured|discuss|design-only] [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
 //        [--integration merge|pr] [--cleanup end|pr_created|pr_merged] [--unattended] [--review-mode on|off] [--phase-b on|off]
 //        node orca-start.ts --slug <s> --resume [--repo-root <p>] [--design-mode ...] [--ask-via ...]
 // Exit: 0 / 1 起動できなかった / 2 使用法
@@ -36,8 +36,9 @@ import {
   reviewParts,
   reviewRequest,
 } from '../lib/split-guide.ts'
-import { envCount, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
+import { envCount, nowSeconds, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
+import { BUILDING_FILE, isWeight, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
 
 import { randomBytes } from 'node:crypto'
 import {
@@ -1695,6 +1696,7 @@ const main = (argv: string[]): number => {
   let resume = false
   let unattended = false
   let split = ''
+  let weightIn = ''
   let partsOf = ''
   let partFlag = false
   const used: string[] = []
@@ -1734,6 +1736,7 @@ const main = (argv: string[]): number => {
         '--cleanup',
         '--phase',
         '--split',
+        '--weight',
         '--part-of',
       ].includes(flag ?? '')
     ) {
@@ -1757,6 +1760,7 @@ const main = (argv: string[]): number => {
       if (flag === '--cleanup') cleanup = value
       if (flag === '--phase') phase = value
       if (flag === '--split') split = value
+      if (flag === '--weight') weightIn = value
       if (flag === '--part-of') {
         partFlag = true
         partsOf = value
@@ -1778,6 +1782,22 @@ const main = (argv: string[]): number => {
       die(NAME, '--resume uses the recorded request and Run; do not pass --request-file or --run')
   }
   const continuing = phase === 'exec' || resume
+  if (weightIn && !isWeight(weightIn))
+    die(NAME, `--weight must be light, configured, discuss or design-only: ${weightIn}`)
+  if (weightIn) {
+    if (continuing) die(NAME, '--weight is fixed when the dispatch starts; the recorded value is kept')
+    if (mailFlags['--transport'] === 'mail' || unattended)
+      die(NAME, '--weight cannot be combined with --transport mail or --unattended')
+    if (weightIn === 'design-only' && phaseOverride === 'off')
+      die(NAME, '--weight design-only writes a plan for a later exec; it cannot be combined with --phase-b off')
+    if (weightIn === 'light' && phaseOverride === 'on')
+      die(NAME, '--weight light is one worker that builds at once; it cannot be combined with --phase-b on')
+    if (used.includes('--split'))
+      die(
+        NAME,
+        '--split is for a dispatch started without --weight; with --weight the worker asks once its plan divides',
+      )
+  }
   if (split && split !== 'on' && split !== 'off') die(NAME, `--split must be on or off: ${split}`)
   if (continuing && split) die(NAME, '--split is fixed when the dispatch starts; the recorded value is kept')
   if (split === 'on' && (mailFlags['--transport'] === 'mail' || unattended))
@@ -1830,12 +1850,15 @@ const main = (argv: string[]): number => {
   const repo = `path:${hostPath}`
   const statusDir = join(repoRoot, '.dispatch', slug)
   const workersFile = join(statusDir, 'workers.json')
-  const recordedReview = continuing ? asString(get(readJson(workersFile), 'review_mode')) : null
-  const recordedPhase = continuing ? asString(get(readJson(workersFile), 'phase_b')) : null
+  const recorded = continuing ? readJson(workersFile) : null
+  const recordedReview = asString(get(recorded, 'review_mode'))
+  const recordedPhase = asString(get(recorded, 'phase_b'))
   if (reviewOverride !== null && recordedReview !== null && reviewOverride !== recordedReview)
     die(NAME, '--review-mode differs from the recorded value')
   if (phaseOverride !== null && recordedPhase !== null && phaseOverride !== recordedPhase)
     die(NAME, '--phase-b differs from the recorded value')
+  const weight = continuing ? weightOf(statusDir) : isWeight(weightIn) ? weightIn : ''
+  const preset = !continuing && weight !== '' ? WEIGHT_PRESETS[weight] : undefined
   if (phase === 'exec' && !isDir(statusDir)) {
     log(NAME, `${statusDir} does not exist; run the design phase first`)
     return 1
@@ -1879,14 +1902,17 @@ const main = (argv: string[]): number => {
   }
 
   const overrides: string[] = []
-  const chosenReview = reviewOverride ?? recordedReview
-  const chosenPhase = phaseOverride ?? recordedPhase
+  const chosenReview = reviewOverride ?? recordedReview ?? preset?.review_mode ?? null
+  const chosenPhase = phaseOverride ?? recordedPhase ?? preset?.phase_b ?? null
   if (chosenReview !== null) overrides.push('--review-mode', chosenReview)
   if (chosenPhase !== null) overrides.push('--phase-b', chosenPhase)
-  if (agent !== '') overrides.push('--set', `design.agent=${agent}`)
-  if (model !== '') overrides.push('--set', `design.model=${model}`)
-  if (effort !== '') overrides.push('--set', `design.effort=${effort}`)
-  if (designMode !== '') overrides.push('--design-mode', designMode)
+  const lightDesign = weight === 'light' && phase !== 'exec'
+  const tupleKey = lightDesign ? 'light' : 'design'
+  if (agent !== '') overrides.push('--set', `${tupleKey}.agent=${agent}`)
+  if (model !== '') overrides.push('--set', `${tupleKey}.model=${model}`)
+  if (effort !== '') overrides.push('--set', `${tupleKey}.effort=${effort}`)
+  const chosenMode = designMode || (weight ? string(get(recorded, 'design_mode')) || preset?.design_mode : '')
+  if (chosenMode) overrides.push('--design-mode', chosenMode)
   if (askVia !== '') overrides.push('--ask-via', askVia)
   if (integration !== '') overrides.push('--integration', integration)
   if (cleanup !== '') overrides.push('--cleanup', cleanup)
@@ -1901,6 +1927,18 @@ const main = (argv: string[]): number => {
     log(NAME, `cannot resolve the dispatch configuration (rc=${resolved.rc}); nothing was created`)
     return 1
   }
+  if (lightDesign) {
+    const light = asObject(config.light)
+    if (!light) {
+      log(
+        NAME,
+        `no tuple is set for light work; nothing was created. Ask the user which agent, model and effort light work should use and save it once: node ${shellQuote(join(SCRIPTS, 'config-edit.ts'))} --layer global --set roles.light.agent=<agent> --set roles.light.model=<model> --set roles.light.effort=<effort>`,
+      )
+      return 1
+    }
+    const roles = object(config.roles)
+    roles.design = light
+  }
   const reviewMode = string(config.review_mode) || 'off'
   const phaseB = string(config.phase_b) || 'off'
   const setup = string(config.setup) || 'skip'
@@ -1911,6 +1949,14 @@ const main = (argv: string[]): number => {
   const started = (role: string): boolean => string(get(readJson(workersFile), 'roles', role, 'dispatch')) !== ''
   const launchOrder: string[] = []
   if (phase === 'exec') {
+    const recordedBranch = string(get(recorded, 'integration_branch'))
+    if (weight === 'design-only' && integrationBranch !== recordedBranch) {
+      log(
+        NAME,
+        `this checkout is on '${integrationBranch}', but ${slug} comes home to '${recordedBranch}'; switch the checkout before starting its exec`,
+      )
+      return 1
+    }
     if (phaseB !== 'on') {
       log(NAME, 'phase_b is off; there is no exec role to start')
       return 1
@@ -2074,8 +2120,12 @@ const main = (argv: string[]): number => {
               : {}),
           }
         : {}),
-      ...(reviewOverride !== null ? { review_mode: reviewOverride } : {}),
-      ...(phaseOverride !== null ? { phase_b: phaseOverride } : {}),
+      ...(weight
+        ? { weight, design_mode: mode, review_mode: reviewMode, phase_b: phaseB }
+        : {
+            ...(reviewOverride !== null ? { review_mode: reviewOverride } : {}),
+            ...(phaseOverride !== null ? { phase_b: phaseOverride } : {}),
+          }),
       roles,
     }
     if (!write('workers-initial', workersFile, JSON.stringify(initial))) {
@@ -2084,6 +2134,14 @@ const main = (argv: string[]): number => {
       return 1
     }
   } else {
+    if (
+      phase === 'exec' &&
+      weight &&
+      !write('building', join(statusDir, BUILDING_FILE), JSON.stringify({ at: nowSeconds() }))
+    ) {
+      log(NAME, `cannot record that the build of ${slug} is starting; nothing was created`)
+      return 1
+    }
     for (const role of launchOrder) {
       const tuple = { ...object(get(config, 'roles', role)), retained: false }
       if (!roleUpdate(`workers-tuple-${role}`, workersFile, role, tuple)) {

@@ -2148,7 +2148,12 @@ take() {
   if [[ "$(jq -r .integration_role "$SD/workers.json" 2>/dev/null)" == exec ]]; then
     design_done; between; exec_phase >> "$ORCA_STUB_DIR/out" 2>&1; rc=$((rc + $?))
   fi
-  got=$(snapshot "$out" "$SD/workers.json" | tr '\n' ' ')
+  got=''
+  if [[ "$rc" -eq 0 ]]; then
+    got=$(snapshot "$out" "$SD/workers.json" | tr '\n' ' ')
+  else
+    cat "$ORCA_STUB_DIR/out" >&2
+  fi
   for n in 1 2 3 4; do eval "git -C \"$R\" worktree remove --force \"\$W$n\"" >/dev/null 2>&1; done
   teardown; unset W1 W2 W3 W4
 }
@@ -2197,6 +2202,161 @@ part_start --request-file "$REQ" > "$ORCA_STUB_DIR/out" 2>&1; rc=$?
 got=$(snapshot "$T/part" | sed -n '1,2p' | tr '\n' ' ')
 [[ "$rc" -eq 0 && "$got" == '92f284b8216dd5b6 b681e9239348ef09 ' ]] && ok "ST164 part" || fail "ST164 part: $got"
 teardown
+light='{"review_mode":"on","phase_b":"on","roles":{"light":{"agent":"codex","model":"gpt-6.2-sol","effort":"medium"}}}'
+take "$T/light" "$light" --weight light
+take "$T/light-explicit" "$light" --design-mode plan --review-mode off --phase-b off --agent codex --model gpt-6.2-sol --effort medium
+cmp -s "$T/light/spec-1" "$T/light-explicit/spec-1" && cmp -s "$T/light/calls" "$T/light-explicit/calls" &&
+  [[ ! -e "$T/light/spec-2" ]] &&
+  jq -e '.weight=="light" and .design_mode=="plan" and .review_mode=="off" and .phase_b=="off"
+    and .integration_role=="design" and (.roles|keys)==["design"]
+    and (.roles.design | [.agent,.model,.effort])==["codex","gpt-6.2-sol","medium"]' "$T/light/workers.json" >/dev/null \
+  && ok "ST165 軽いタスクは専用の組で一人だけ起こす" || fail "ST165"
+
+setup
+out=$(start --weight light 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *roles.light.agent* && "$out" == *config-edit.ts* && "$out" == *'nothing was created'* &&
+  ! -e "$R/.dispatch/s" ]] && ! grep -cE 'run-create|worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null &&
+  start --weight light --agent claude --model sonnet >/dev/null \
+  && ok "ST166 軽い用の agent が決まるまで何も起こさない" || fail "ST166 ($out)"
+teardown
+
+for phase_b in off on; do
+  cfg=$two; [[ "$phase_b" == off ]] || cfg=$four
+  take "$T/configured-$phase_b" "$cfg" --weight configured
+  take "$T/configured-reference-$phase_b" "$cfg" --design-mode plan
+  record="$T/configured-$phase_b/workers.json"
+  jq -c 'del(.weight,.design_mode,.review_mode,.phase_b)' "$record" > "$T/without-weight"
+  jq -e --arg phase "$phase_b" '.review_mode=="on" and .phase_b==$phase' "$record" >/dev/null &&
+    cmp -s "$T/without-weight" "$T/configured-reference-$phase_b/workers.json" &&
+    cmp -s "$T/configured-$phase_b/calls" "$T/configured-reference-$phase_b/calls" \
+    && ok "ST167 設定どおり phase_b=$phase_b" || fail "ST167 $phase_b"
+done
+
+take "$T/discuss" "$two" --weight discuss
+jq -e '.design_mode=="brainstorm"' "$T/discuss/workers.json" >/dev/null &&
+  grep -c 'superpowers:brainstorming' "$T/discuss/spec-2" >/dev/null \
+  && ok "ST168 相談から始める" || fail "ST168"
+
+setup; SD="$R/.dispatch/s"
+if start --weight design-only >/dev/null && jq -e '.phase_b=="on" and .integration_role=="exec"
+     and (.roles.design.dispatch|length)>0 and (.roles.exec.dispatch|not)' "$SD/workers.json" >/dev/null; then
+  design_done
+  exec_phase >/dev/null && [[ -f "$SD/building.json" ]] && jq -e 'has("building")|not' "$SD/workers.json" >/dev/null \
+    && ok "ST169 実装はあとから起こす" || fail "ST169 exec"
+else
+  fail "ST169 design"
+fi
+teardown
+
+for variant in weighted legacy; do
+  setup; four_roles; SD="$R/.dispatch/s"
+  flags=(--design-mode plan)
+  [[ "$variant" != weighted ]] || flags=(--weight design-only)
+  start "${flags[@]}" >/dev/null 2>&1; first=$?
+  design_done; git -C "$R" checkout -qb other
+  : > "$ORCA_STUB_DIR/calls.log"
+  out=$(exec_phase 2>&1); rc=$?
+  if [[ "$first" -eq 0 && ! -e "$SD/building.json" ]] &&
+    { [[ "$variant" == weighted && "$rc" -eq 1 && "$out" == *other* && "$out" == *main* ]] &&
+      ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null ||
+      [[ "$variant" == legacy && "$rc" -eq 0 ]]; }; then
+    ok "ST169b checkout が変わった場合 $variant"
+  else
+    fail "ST169b $variant ($out)"
+  fi
+  teardown; unset W1 W2 W3 W4
+done
+
+setup; four_roles; SD="$R/.dispatch/s"
+printf '%s\n' '{"phase_b":"on"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+start --weight design-only >/dev/null 2>&1; first=$?
+design_done
+: > "$ORCA_STUB_DIR/calls.log"
+out=$(ORCA_FAIL_WRITE_AT=building exec_phase 2>&1); blocked=$?
+if [[ "$first" -eq 0 && "$blocked" -eq 1 ]] &&
+  ! grep -cE 'worktree create|task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null; then
+  echo '{"ok":true,"result":{"task":{"id":"task_wrong","run_id":"run_wrong"}}}' > "$ORCA_STUB_DIR/orchestration_task-create"
+  exec_phase >/dev/null 2>&1; partial=$?
+  if [[ "$partial" -eq 1 && -e "$SD/building.json" ]] &&
+    jq -e '.roles.exec | .worktree_id and (has("task")|not) and (has("dispatch")|not)' "$SD/workers.json" >/dev/null; then
+    echo '{"ok":true,"result":{"task":{"id":"task_exec","run_id":"run_x"}}}' > "$ORCA_STUB_DIR/orchestration_task-create"
+    exec_phase >/dev/null && ok "ST169c 途中で止まった起動を再開する" || fail "ST169c retry"
+  else fail "ST169c partial"; fi
+else fail "ST169c building ($out)"; fi
+teardown; unset W1 W2 W3 W4
+
+setup; four_roles; SD="$R/.dispatch/s"
+if start --weight design-only >/dev/null 2>&1; then
+  design_done
+  echo '{"merged":false,"not_used":"too big","base":"main","branch":"orca/s-2"}' > "$SD/integration-result.json"
+  git -C "$R" worktree remove --force "$W2" && git -C "$R" branch -D orca/s-2 >/dev/null &&
+    exec_phase >/dev/null && [[ -f "$SD/building.json" ]] &&
+    jq -e '.roles.exec.dispatch|length>0' "$SD/workers.json" >/dev/null \
+    && ok "ST169d 一度使わないと記録しても実装を始められる" || fail "ST169d exec"
+else fail "ST169d design"; fi
+teardown; unset W1 W2 W3 W4
+
+take "$T/light-review" "$light" --weight light --review-mode on
+take "$T/design-discuss" "$four" --weight design-only --design-mode brainstorm
+jq -e '.review_mode=="on" and (.roles|keys)==["design","design_review"]' "$T/light-review/workers.json" >/dev/null &&
+  jq -e '.design_mode=="brainstorm"' "$T/design-discuss/workers.json" >/dev/null \
+  && ok "ST170 明示した旗が重さの既定値に優先する" || fail "ST170"
+
+for args in '--weight heavy' '--weight configured --unattended' \
+  '--weight configured --transport mail --host-repo owner/repo --base-branch main --worker-orca /bin/orca' \
+  '--weight design-only --phase-b off' '--weight light --phase-b on' '--weight configured --split on' \
+  '--weight light --split off' '--resume --weight light' '--phase exec --weight light'; do
+  setup
+  read -r -a flags <<<"$args"
+  case "$args" in
+    --resume*) out=$(resume --weight light 2>&1); rc=$? ;;
+    --phase*) out=$(exec_phase --weight light 2>&1); rc=$? ;;
+    *) out=$(start "${flags[@]}" 2>&1); rc=$? ;;
+  esac
+  [[ "$rc" -eq 2 && "$out" == *--weight* ]] && ! grep -c 'run-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "ST171 $args" || fail "ST171 $args ($out)"
+  teardown
+done
+# An empty weight is equivalent to omitting the flag.
+take "$T/empty-weight" '{}' --weight ''
+[[ "$rc" -eq 0 && "$got" == '89b9e61f1bc8fa6d 218c1647aa2c3979 0ee98c7d9722219b ' ]] \
+  && ok "ST171 空の重さは指定なしと同じ" || fail "ST171 empty-weight: $got"
+
+for mode in with-light without-light; do
+  setup; four_roles; SD="$R/.dispatch/s"; mkdir -p "$SD"
+  printf 'do the thing\n' > "$SD/request.md"
+  jq -cn --arg root "$R" '{run_id:"run_x",parent_handle:"term_p",repo_root:$root}' > "$SD/run.json"
+  echo '{"run_id":"run_x","integration_branch":"main","integration_role":"design","integration":"merge","cleanup":"end","ask_via":"terminal","weight":"light","design_mode":"plan","review_mode":"off","phase_b":"off","roles":{}}' > "$SD/workers.json"
+  cfg=$four; [[ "$mode" != with-light ]] || cfg=$(jq -c '.design_mode="brainstorm"' <<<"$light")
+  printf '%s\n' "$cfg" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  out=$(resume 2>&1); rc=$?
+  if [[ "$mode" == with-light && "$rc" -eq 0 ]]; then
+    snapshot "$T/resumed-light" >/dev/null
+    cmp -s "$T/light/spec-1" "$T/resumed-light/spec-1" && [[ ! -e "$T/resumed-light/spec-2" ]] \
+      && ok "ST172 記録した進め方を再開する" || fail "ST172 light spec"
+  elif [[ "$mode" == without-light && "$rc" -eq 1 && "$out" == *roles.light.agent* ]] &&
+    ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null; then
+    ok "ST172 軽い用の組がなくなったら起こさない"
+  else fail "ST172 $mode ($out)"; fi
+  teardown; unset W1 W2 W3 W4
+done
+
+for review in on off; do
+  if [[ "$review" == on ]]; then
+    cfg=$four
+    between() { echo '{}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"; }
+  else
+    cfg='{"phase_b":"on"}'
+    between() { printf '%s\n' "$four" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"; }
+  fi
+  take "$T/recorded-$review" "$cfg" --weight configured
+  [[ "$rc" -eq 0 ]] &&
+    jq -e --arg review "$review" '.roles | (.exec.dispatch|length)>0
+      and ((.exec_review.dispatch|type) == (if $review=="on" then "string" else "null" end))' "$T/recorded-$review/workers.json" >/dev/null \
+    && ok "ST172 段をまたいでレビュー構成を維持する $review" || fail "ST172 $review"
+done
+between() { :; }
+
 rm -rf "$T"
 
 echo "---"; echo "failures: $fails"; exit "$fails"
