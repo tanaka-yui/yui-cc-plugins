@@ -1,0 +1,329 @@
+import { log } from './cli.ts'
+import { readJson, writeAtomic } from './fs.ts'
+import { asArray, asObject, asString, get } from './json.ts'
+import {
+  dispatchSettled,
+  failureDetail,
+  orcaBin,
+  receiptArray,
+  receiptOk,
+  runOrca,
+  workerState,
+  workerStateClass,
+  workerTerminal,
+} from './orca.ts'
+import { nowSeconds, run } from './sys.ts'
+
+import { existsSync, readdirSync } from 'node:fs'
+import { basename, join } from 'node:path'
+
+import type { OrcaCall } from './inbox.ts'
+import type { Json, JsonObject } from './json.ts'
+
+export const PARTS_FILE = 'parts.json'
+export const SEEN_FILE = 'parts-seen.json'
+export const MAX_RUNNING_PARTS = 4
+
+export type PartsRecord = { run_id: string; parent_handle: string }
+export type PartState = {
+  slug: string
+  dir: string
+  branch: string
+  state: 'not_started' | 'running' | 'succeeded' | 'failed' | 'stopping' | 'stopped' | 'unreadable'
+  merged: boolean
+  notUsed: string
+  open: string[]
+}
+export type Creation = { stamp: string; answer: string }
+type ListedWorktree = { role: string; stamp: string; id: string; identity: string; path: string; worker: boolean }
+type PartWorktrees = { listed: ListedWorktree[]; unknown: { role: string; stamp: string }[] }
+
+const NAME = 'parts'
+const string = (value: Json | undefined): string => asString(value) ?? ''
+const read = (dir: string, file: string): Json | null => readJson(join(dir, file))
+const write = (dir: string, file: string, value: Json): boolean => writeAtomic(join(dir, file), JSON.stringify(value))
+const workersOf = (dir: string): Json | null => read(dir, 'workers.json')
+const integrationRole = (workers: Json | null): string => string(get(workers, 'integration_role'))
+const roleOf = (workers: Json | null, role: string): Json | undefined => get(workers, 'roles', role)
+const stopFile = (dir: string, role: string): string => join(dir, 'roles', role, 'stopped.json')
+
+export const isSplit = (taskDir: string): boolean => get(workersOf(taskDir), 'split') === 'on'
+export const partOf = (statusDir: string): string => string(get(workersOf(statusDir), 'part_of'))
+
+export const readParts = (taskDir: string): PartsRecord | null => {
+  const record = read(taskDir, PARTS_FILE)
+  const run_id = string(get(record, 'run_id'))
+  const parent_handle = string(get(record, 'parent_handle'))
+  return run_id && parent_handle ? { run_id, parent_handle } : null
+}
+
+export const partDirs = (taskDir: string): string[] => {
+  const root = join(taskDir, '.dispatch')
+  if (!existsSync(root)) return []
+  return readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(root, entry.name))
+    .filter((dir) => existsSync(join(dir, 'workers.json')))
+    .sort()
+}
+
+export const stopState = (statusDir: string, role: string): '' | 'stopping' | 'stopped' => {
+  const file = stopFile(statusDir, role)
+  if (!existsSync(file)) return ''
+  return !partOf(statusDir) || typeof get(readJson(file), 'confirmed_at') === 'number' ? 'stopped' : 'stopping'
+}
+
+export const partState = (partDir: string): PartState => {
+  const roles = asObject(get(workersOf(partDir), 'roles'))
+  const integration = read(partDir, 'integration-result.json')
+  const state: PartState = {
+    slug: basename(partDir),
+    dir: partDir,
+    branch: string(get(roles, 'exec', 'branch')),
+    state: 'unreadable',
+    merged: get(integration, 'merged') === true,
+    notUsed: string(get(integration, 'not_used')),
+    open: [],
+  }
+  const file = join(partDir, 'received.json')
+  const receipts = existsSync(file) ? asArray(readJson(file)) : []
+  if (!roles || !asObject(roles.exec) || !string(get(read(partDir, 'run.json'), 'run_id')) || !receipts) return state
+  const outcomes = new Map<string, 'succeeded' | 'failed'>()
+  for (const receipt of receipts) {
+    const fields = string(receipt).split('|')
+    const [kind, task, dispatch, outcome] = fields
+    const key = `${task}|${dispatch}`
+    if (
+      fields.length !== 4 ||
+      kind !== 'worker_done' ||
+      !task ||
+      !dispatch ||
+      (outcome !== 'succeeded' && outcome !== 'failed') ||
+      outcomes.has(key)
+    )
+      return state
+    outcomes.set(key, outcome)
+  }
+  for (const [role, data] of Object.entries(roles)) {
+    const task = string(get(data, 'task'))
+    const dispatch = string(get(data, 'dispatch'))
+    const outcome = outcomes.get(`${task}|${dispatch}`)
+    const stop = stopState(partDir, role)
+    if ((task || dispatch) && !outcome && stop !== 'stopped') state.open.push(role)
+    if (role === 'exec') state.state = outcome || stop || (dispatch ? 'running' : 'not_started')
+  }
+  return state
+}
+
+const agentSettings = (role: Json | undefined): JsonObject => {
+  const settings: JsonObject = {}
+  for (const key of ['agent', 'model', 'effort']) {
+    const value = string(get(role, key))
+    if (value) settings[key] = value
+  }
+  return settings
+}
+
+export const partRoles = (taskWorkers: Json | null): JsonObject | null => {
+  const role = integrationRole(taskWorkers)
+  const exec = agentSettings(roleOf(taskWorkers, role))
+  if (!exec.agent) return null
+  const reviewer = roleOf(taskWorkers, `${role}_review`)
+  return string(get(reviewer, 'dispatch')) ? { exec, exec_review: agentSettings(reviewer) } : { exec }
+}
+
+export const coordinatorTerminal = (taskDir: string): string => {
+  const workers = workersOf(taskDir)
+  return string(get(roleOf(workers, integrationRole(workers)), 'terminal'))
+}
+
+export const coordinatorHandle = (taskDir: string): { handle: string } | { error: string } => {
+  const handle = process.env.ORCA_TERMINAL_HANDLE
+  if (!handle)
+    return {
+      error: 'ORCA_TERMINAL_HANDLE is not set; put your own terminal handle in the command, as split-guide.md says',
+    }
+  const current = coordinatorTerminal(taskDir)
+  if (current && current !== handle)
+    return { error: `this terminal is ${handle}, not ${current}, which coordinates the parts of ${basename(taskDir)}` }
+  return { handle }
+}
+
+export const coordinatorMail = (taskDir: string): string[] => {
+  if (!isSplit(taskDir)) return []
+  const workers = workersOf(taskDir)
+  const dispatch = string(get(roleOf(workers, integrationRole(workers)), 'dispatch'))
+  const parts = readParts(taskDir)
+  return [...(dispatch ? [`dispatch:${dispatch}`] : []), ...(parts ? [`run:${parts.run_id}`] : [])]
+}
+
+export const holdParts = (taskDir: string, handle: string, orca: OrcaCall = runOrca): PartsRecord | null => {
+  const fail = (reason: string): null => {
+    log(NAME, reason)
+    return null
+  }
+  let parts = readParts(taskDir)
+  if (parts?.parent_handle === handle) return parts
+  if (parts) {
+    const adopted = orca(['orchestration', 'run-use', '--id', parts.run_id, '--from', handle, '--json'])
+    if (!receiptOk(adopted)) return fail(`could not take over ${parts.run_id} (${failureDetail(adopted)})`)
+    for (const dir of partDirs(taskDir)) {
+      const record = asObject(read(dir, 'run.json'))
+      if (!record || !string(record.run_id)) continue
+      if (!write(dir, 'run.json', { ...record, parent_handle: handle }))
+        return fail(`could not update ${join(dir, 'run.json')}`)
+    }
+  } else {
+    if (existsSync(join(taskDir, PARTS_FILE))) return fail(`could not read ${join(taskDir, PARTS_FILE)}`)
+    const objective = `parts of ${basename(taskDir)}`
+    const current = orca(['orchestration', 'run-current', '--from', handle, '--json'])
+    if (!receiptOk(current)) return fail(`could not read the current Run (${failureDetail(current)})`)
+    let run_id = ''
+    if (get(current.json, 'result', 'run', 'objective') === objective)
+      run_id = string(get(current.json, 'result', 'run', 'id'))
+    else {
+      const created = orca(['orchestration', 'run-create', `--objective=${objective}`, '--from', handle, '--json'])
+      if (!receiptOk(created)) return fail(`could not create the parts Run (${failureDetail(created)})`)
+      run_id = string(get(created.json, 'result', 'run', 'id'))
+    }
+    if (!run_id) return fail('could not determine the parts Run id')
+    parts = { run_id, parent_handle: handle }
+  }
+  const record = { ...parts, parent_handle: handle }
+  return write(taskDir, PARTS_FILE, record) ? record : fail(`could not write ${join(taskDir, PARTS_FILE)}`)
+}
+
+export const adoptStart = (
+  partDir: string,
+  role: string,
+  orca: OrcaCall = runOrca,
+): 'adopted' | 'none' | 'unreadable' => {
+  const workers = asObject(workersOf(partDir))
+  const roles = asObject(get(workers, 'roles'))
+  const data = asObject(get(roles, role))
+  const task = string(data?.task)
+  if (!workers || !roles || !data || !task) return 'unreadable'
+  if (string(data.dispatch)) return 'adopted'
+
+  const shown = orca(['orchestration', 'dispatch-show', '--task', task, '--json'])
+  if (!receiptOk(shown)) return 'unreadable'
+  const record = get(shown.json, 'result', 'dispatch')
+  const update = (fields: JsonObject): boolean =>
+    write(partDir, 'workers.json', {
+      ...workers,
+      roles: { ...roles, [role]: { ...data, ...fields } },
+    })
+  if (record === null) return update({ task: '' }) ? 'none' : 'unreadable'
+  const dispatch = string(get(record, 'id'))
+  if (!dispatch) return 'unreadable'
+  const runId = string(get(read(partDir, 'run.json'), 'run_id'))
+  if (!runId || string(get(record, 'runId')) !== runId) {
+    log(
+      NAME,
+      `dispatch ${dispatch} is not in Run ${runId}; stop it with: ${orcaBin()} orchestration worker-stop --dispatch ${dispatch} --json`,
+    )
+    return 'unreadable'
+  }
+  const worker = orca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+  if (!receiptOk(worker)) return 'unreadable'
+  const terminal = workerTerminal(worker.json)
+  const state = workerStateClass(workerState(worker.json))
+  return update({
+    dispatch,
+    terminal,
+    worktree_terminals: terminal ? [terminal] : null,
+    ...(state === 'live' || state === 'settled' ? {} : { start_incomplete: true }),
+  })
+    ? 'adopted'
+    : 'unreadable'
+}
+
+export const confirmStop = (
+  partDir: string,
+  role: string,
+  orca: OrcaCall = runOrca,
+): 'confirmed' | 'open' | 'unreadable' => {
+  if (stopState(partDir, role) === 'stopped') return 'confirmed'
+  const dispatch = string(get(roleOf(workersOf(partDir), role), 'dispatch'))
+  if (!dispatch) return 'unreadable'
+  const shown = orca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+  if (!receiptOk(shown)) return 'unreadable'
+  const state = workerState(shown.json)
+  const status = string(get(shown.json, 'result', 'dispatch', 'status'))
+  if (!dispatchSettled(status) && !['succeeded', 'failed', 'stopped'].includes(state)) return 'open'
+  const file = stopFile(partDir, role)
+  const record = asObject(readJson(file))
+  return record && writeAtomic(file, JSON.stringify({ ...record, confirmed_at: nowSeconds() }))
+    ? 'confirmed'
+    : 'unreadable'
+}
+
+export const listWorktrees = (taskDir: string, orca: OrcaCall = runOrca): Json[] | null => {
+  const repo = string(get(read(taskDir, 'run.json'), 'repo_root'))
+  if (!repo) return null
+  const result = orca(['worktree', 'list', '--repo', `path:${repo}`, '--limit', '1000', '--json'])
+  if (get(result.json, 'result', 'truncated') === true) return null
+  return (
+    receiptArray(result, 'worktrees')?.filter(
+      (row) => string(get(row, 'instanceId')) && string(get(row, 'identity', 'key')),
+    ) ?? null
+  )
+}
+
+export const partWorktrees = (partDir: string, rows: Json[]): PartWorktrees => {
+  const workers = asObject(workersOf(partDir))
+  const roles = asObject(get(workers, 'roles'))
+  const result: PartWorktrees = { listed: [], unknown: [] }
+  if (!workers || !roles) return result
+  let changed = false
+  for (const [role, value] of Object.entries(roles)) {
+    const data = asObject(value)
+    const creates = asArray(data?.creates)
+    if (!data || !creates) continue
+    for (const entry of creates) {
+      const creation = asObject(entry)
+      const stamp = string(creation?.stamp)
+      if (!creation || !stamp) continue
+      const answer = string(creation.answer)
+      const row = rows.find((candidate) =>
+        answer && answer !== 'refused' ? get(candidate, 'instanceId') === answer : get(candidate, 'comment') === stamp,
+      )
+      if (!row) {
+        if (!answer) result.unknown.push({ role, stamp })
+        continue
+      }
+      const instance = string(get(row, 'instanceId'))
+      const identity = string(get(row, 'identity', 'key'))
+      const path = string(get(row, 'path'))
+      const id = string(get(row, 'id'))
+      if (!instance || !identity || !path || !id) {
+        if (!answer) result.unknown.push({ role, stamp })
+        continue
+      }
+      if (instance !== answer) {
+        changed = true
+        creation.answer = instance
+      }
+      result.listed.push({
+        role,
+        stamp,
+        id,
+        identity,
+        path,
+        worker: Boolean(string(data.dispatch) && get(data, 'worktree_id') === id),
+      })
+    }
+  }
+  if (changed && !write(partDir, 'workers.json', workers)) {
+    log(NAME, `could not record worktree identities in ${partDir}`)
+    // 印だけで見つけた worktree には、記録できるまで手を付けない。
+    for (const item of result.listed) result.unknown.push({ role: item.role, stamp: item.stamp })
+    result.listed = []
+  }
+  return result
+}
+
+export const onBranch = (worktreePath: string, branch: string): boolean => {
+  const result = run('git', ['-C', worktreePath, 'symbolic-ref', 'HEAD'])
+  return result.rc === 0 && result.stdout.trim() === `refs/heads/${branch}`
+}
