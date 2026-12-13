@@ -6,6 +6,7 @@ import { ALL_ROLES } from './config.ts'
 import { readJson } from './fs.ts'
 import { asObject, asString, get } from './json.ts'
 import { orcaBin } from './orca.ts'
+import { isSplit, partDirs, stopState } from './parts.ts'
 
 import { existsSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -38,17 +39,22 @@ export type TerminalRow = {
 
 const roleState = (statusDir: string, role: string, latest: number): string => {
   const roleDir = join(statusDir, 'roles', role)
-  if (existsSync(join(roleDir, 'stopped.json'))) return 'stopped'
+  const stop = stopState(statusDir, role)
+  if (stop) return stop
   if (awaitingSince(statusDir, role, latest) > 0) return '回答待ち'
   return asString(get(readJson(join(roleDir, 'status.json')), 'status')) || '-'
 }
 
 // workers.json に記録された役だけを ALL_ROLES の順に並べる。端末が記録されていない役は handle を推測しない
-export const terminalRows = (statusDir: string, issue: string): TerminalRow[] => {
+const rowsOf = (statusDir: string, issue: string, task: string, part = false): TerminalRow[] => {
   const latest = workerLastChange(statusDir)
   const roles = asObject(get(readJson(join(statusDir, 'workers.json')), 'roles')) ?? {}
-  return ALL_ROLES.filter((role) => asObject(roles[role]) !== null).map((role) => ({
-    task: basename(statusDir),
+  return ALL_ROLES.filter((role) => {
+    if (!asObject(roles[role])) return false
+    const path = asString(get(roles[role], 'worktree_path'))
+    return !part || Boolean(path && existsSync(path))
+  }).map((role) => ({
+    task,
     issue,
     role,
     agent: asString(get(roles[role], 'agent')) ?? '',
@@ -57,6 +63,13 @@ export const terminalRows = (statusDir: string, issue: string): TerminalRow[] =>
     terminal: asString(get(roles[role], 'terminal')) ?? '',
     environment: asString(get(roles[role], 'environment')) ?? '',
   }))
+}
+
+export const terminalRows = (statusDir: string, issue: string): TerminalRow[] => {
+  const slug = basename(statusDir)
+  const rows = rowsOf(statusDir, issue, slug)
+  if (!isSplit(statusDir)) return rows
+  return [...rows, ...partDirs(statusDir).flatMap((dir) => rowsOf(dir, issue, `${slug}/${basename(dir)}`, true))]
 }
 
 const cell = (text: string): string => text.replaceAll('|', '\\|').replaceAll('\n', ' ')

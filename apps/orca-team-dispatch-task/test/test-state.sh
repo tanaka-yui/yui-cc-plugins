@@ -183,4 +183,16 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP: OS10 zsh が無い"
 fi
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design
+part "$SD" api running; part "$SD" ui merged; part "$SD" db not_used; part "$SD" web stopping
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=running merged=no open=exec'* && "$out" == *'part=ui state=succeeded merged=yes open=-'* \
+  && "$out" == *'part=db state=succeeded merged=not-used open=-'* && "$out" == *'part=web state=stopping merged=no open=exec'* \
+  && ! -s "$ORCA_STUB_DIR/calls.log" ]] && ok 'OS13 部分の状態を表示' || fail "OS13 ($out)"
+teardown
+setup; st parts --status-dir "$SD" >/dev/null 2>&1; rc=$?; st parts >/dev/null 2>&1; missing=$?
+[[ "$rc" -eq 1 && "$missing" -eq 2 ]] && ok 'OS14 分けていないタスクを拒否' || fail "OS14 ($rc/$missing)"
+teardown
 echo "---"; echo "failures: $fails"; exit "$fails"
