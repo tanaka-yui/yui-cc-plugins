@@ -2120,4 +2120,83 @@ out=$(part_start --resume 2>&1); rc=$?
   && ok "ST160 Task だけと確認できた reviewer を起動" || fail "ST160 ($out)"
 teardown; unset ORCA_CREATE_SETTLE_SECS
 
+snapshot() {
+  mkdir -p "$1"
+  node -e '
+    const { readFileSync, writeFileSync } = require("node:fs")
+    const { basename, join } = require("node:path")
+    const { createHash } = require("node:crypto")
+    const [log, out, count, ...rest] = process.argv.slice(1)
+    const hide = (text) => rest.slice(Number(count)).reduce((now, place, i) => (place ? now.replaceAll(place, `@${i}@`) : now), text)
+    const save = (name, text) => {
+      writeFileSync(join(out, name), hide(text))
+      console.log(createHash("sha256").update(hide(text)).digest("hex").slice(0, 16))
+    }
+    const words = readFileSync(log, "utf8").split("\x1f")
+    let n = 0
+    words.forEach((word, i) => { if (words[i - 1] === "--spec") save(`spec-${++n}`, word) })
+    save("calls", words.map((word, i) => (words[i - 1] === "--spec" ? "<spec>" : word)).join(" "))
+    for (const file of rest.slice(0, Number(count))) save(basename(file), readFileSync(file, "utf8"))
+  ' "$ORCA_STUB_DIR/argv.log" "$1" "$(($# - 1))" "${@:2}" "$R" "$P" "$WT" "${W1:-}" "${W2:-}" "${W3:-}" "${W4:-}"
+}
+between() { :; }
+take() {
+  local out=$1 config=$2; shift 2
+  setup; SD="$R/.dispatch/s"; printf 'do the thing\n' > "$REQ"; four_roles
+  printf '%s\n' "$config" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  start "$@" > "$ORCA_STUB_DIR/out" 2>&1; rc=$?
+  if [[ "$(jq -r .integration_role "$SD/workers.json" 2>/dev/null)" == exec ]]; then
+    design_done; between; exec_phase >> "$ORCA_STUB_DIR/out" 2>&1; rc=$((rc + $?))
+  fi
+  got=$(snapshot "$out" "$SD/workers.json" | tr '\n' ' ')
+  for n in 1 2 3 4; do eval "git -C \"$R\" worktree remove --force \"\$W$n\"" >/dev/null 2>&1; done
+  teardown; unset W1 W2 W3 W4
+}
+
+# 重さ無しの指示や呼び出しを意図して変えたら、基準値を取り直す。
+T=$(mktemp -d)
+two='{"review_mode":"on"}'
+four='{"review_mode":"on","phase_b":"on"}'
+fixed_start() {
+  local scene=$1 expected=$2; shift 2
+  take "$T/$scene" "$@"
+  [[ "$rc" -eq 0 && "$got" == "$expected " ]] && ok "ST164 $scene" || fail "ST164 $scene: $got"
+}
+fixed_start direct '89b9e61f1bc8fa6d 218c1647aa2c3979 0ee98c7d9722219b' '{}'
+fixed_start plan '5b352fea6f3fe5ad 028bee2da2f8d7d0 074c7590f0c297d5 f84ce1ca9b78c10a' "$two" --design-mode plan
+fixed_start plan-parent '5b352fea6f3fe5ad eb18fe8b827ce3d4 074c7590f0c297d5 9ae6a75b49984011' "$two" --design-mode plan --ask-via parent
+fixed_start brainstorm '5b352fea6f3fe5ad a5861d8390842071 074c7590f0c297d5 f84ce1ca9b78c10a' "$two" --design-mode brainstorm
+fixed_start brainstorm-parent '5b352fea6f3fe5ad 58a899979410cd0c 074c7590f0c297d5 9ae6a75b49984011' "$two" --design-mode brainstorm --ask-via parent
+fixed_start four-plan '5b352fea6f3fe5ad f8ffa9d6e20c9e38 34b83ef465027787 147f3d1e8be083f3 2ba9ff7a3c318ef5 3681a61f075d1557' "$four" --design-mode plan
+fixed_start four-brainstorm-parent '5b352fea6f3fe5ad 4c4b89ccfbf6514f 34b83ef465027787 22e4e5a53636303e 2ba9ff7a3c318ef5 b8e4c55419aa3868' "$four" --design-mode brainstorm --ask-via parent
+fixed_start four-unattended '5b352fea6f3fe5ad 425a16028469e553 34b83ef465027787 420d6e03d9a83fc4 2ba9ff7a3c318ef5 af6ce48b47de40e1' "$four" --design-mode plan --unattended
+
+for role in design exec; do
+  setup; four_roles; SD="$R/.dispatch/s"; mkdir -p "$SD"
+  printf 'do the thing\n' > "$SD/request.md"
+  jq -cn --arg root "$R" '{run_id:"run_x",parent_handle:"term_p",repo_root:$root}' > "$SD/run.json"
+  jq -cn --arg role "$role"     '{run_id:"run_x",integration_branch:"main",integration_role:$role,integration:"merge",cleanup:"end",ask_via:"terminal",split:"on",roles:{}}' > "$SD/workers.json"
+  if [[ "$role" == design ]]; then
+    printf '%s\n' "$two" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+    expected='7cc887cad36e4bbd f00fb0d4d9f48d39 078f0f4c4973db25 511b485cc2abdad1 889a6f2f18a29e8e'
+  else
+    expected='7cc887cad36e4bbd 5170a8d3978857b4 66ff9c67a728a6b6 5ff99c9aeab20b3c 04b68a81b3b466be 52fdacba7c5cf41b 8e87327103655f15'
+  fi
+  resume --design-mode plan > "$ORCA_STUB_DIR/out" 2>&1; rc=$?
+  if [[ "$role" == exec ]]; then
+    design_done; exec_phase >> "$ORCA_STUB_DIR/out" 2>&1; rc=$((rc + $?))
+  fi
+  got=$(snapshot "$T/old-$role" "$SD/workers.json" "$SD/split-guide.md" | tr '\n' ' ')
+  [[ "$rc" -eq 0 && "$got" == "$expected " ]] && ok "ST164 old-$role" || fail "ST164 old-$role: $got"
+  for n in 1 2 3 4; do eval "git -C \"$R\" worktree remove --force \"\$W$n\"" >/dev/null 2>&1; done
+  teardown; unset W1 W2 W3 W4
+done
+
+part_review_setup
+part_start --request-file "$REQ" > "$ORCA_STUB_DIR/out" 2>&1; rc=$?
+got=$(snapshot "$T/part" | sed -n '1,2p' | tr '\n' ' ')
+[[ "$rc" -eq 0 && "$got" == '92f284b8216dd5b6 b681e9239348ef09 ' ]] && ok "ST164 part" || fail "ST164 part: $got"
+teardown
+rm -rf "$T"
+
 echo "---"; echo "failures: $fails"; exit "$fails"
