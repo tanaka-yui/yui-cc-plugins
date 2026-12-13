@@ -2205,6 +2205,25 @@ else
 fi
 teardown
 
+for variant in weighted legacy; do
+  setup; four_roles; SD="$R/.dispatch/s"
+  flags=(--design-mode plan)
+  [[ "$variant" != weighted ]] || flags=(--weight design-only)
+  start "${flags[@]}" >/dev/null 2>&1; first=$?
+  design_done; git -C "$R" checkout -qb other
+  : > "$ORCA_STUB_DIR/calls.log"
+  out=$(exec_phase 2>&1); rc=$?
+  if [[ "$first" -eq 0 && ! -e "$SD/building.json" ]] &&
+    { [[ "$variant" == weighted && "$rc" -eq 1 && "$out" == *other* && "$out" == *main* ]] &&
+      ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null ||
+      [[ "$variant" == legacy && "$rc" -eq 0 ]]; }; then
+    ok "ST169b checkout が変わった場合 $variant"
+  else
+    fail "ST169b $variant ($out)"
+  fi
+  teardown; unset W1 W2 W3 W4
+done
+
 setup; four_roles; SD="$R/.dispatch/s"
 printf '%s\n' '{"phase_b":"on"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
 start --weight design-only >/dev/null 2>&1; first=$?

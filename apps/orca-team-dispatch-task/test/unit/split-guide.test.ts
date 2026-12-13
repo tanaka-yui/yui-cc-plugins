@@ -47,6 +47,11 @@ test('手順書は尋ね方・レビュー・実装の段の有無に合わせ�
         assert.equal(guide.includes('review-state.ts'), reviewed)
         assert.equal(guide.includes('orchestration ask --question'), askVia === 'parent')
         assert.equal(guide.includes('awaiting-user.ts'), askVia === 'terminal')
+        assert.equal(
+          guide.includes('Your other instructions may name the only places where you end a turn to wait'),
+          askVia === 'terminal',
+        )
+        assert.equal(guide.includes('The answer is the next message typed into this terminal'), askVia === 'terminal')
         for (const words of [
           'No file may belong to two parts',
           'Run one start command at a time',
@@ -54,6 +59,10 @@ test('手順書は尋ね方・レビュー・実装の段の有無に合わせ�
           'Do not build it yourself',
           '--at-once',
           '--add',
+          'record every slug with a section in /tmp/s/division.md',
+          'Never send a message to a part that has finished',
+          'Leave any worktree from a failed start in place',
+          'finish any stop still marked',
         ]) {
           assert.ok(guide.includes(words), words)
         }

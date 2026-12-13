@@ -1513,7 +1513,7 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 
 子が分けて回すタスクには、`division.md`（孫タスクと共有する取り決め）、`division.json`（承認された一覧と同時実行数）、`parts.lock`（起動コマンドの実行中の印）、`split-guide.md`（子（進行役）の手順）、`parts/<part>.md`（孫タスクの依頼）、`parts.json`（孫タスクの Run と子の端末）、`parts-seen.json`（処理済みメールの ID）、孫タスクごとの `.dispatch/<part>/` がある。孫タスクは同じ形の記録を持ち、`workers.json` に `part_of` を記録する。
 `roles.<role>.creates` には worktree の作成を頼むたびに印の comment と Orca の答えを記録する。作成結果が不明な間、答えは空である。
-`integration-result.json` の `not_used` は部分を取り込まない理由で、`stopped.json` の `confirmed_at` は Orca が停止を確認した時刻である。
+`integration-result.json` の `not_used` は孫タスクを取り込まない理由で、`stopped.json` の `confirmed_at` は Orca が停止を確認した時刻である。
 
 `orca-recover.ts` が置き換えた役は、置き換えた dispatch を `superseded` に並べる。最新の起動が
 ready にならなかった役には `start_incomplete` の印が付く。終わった役に Orca が起こした followUp の dispatch は、その役の `follow_ups` に並ぶ。

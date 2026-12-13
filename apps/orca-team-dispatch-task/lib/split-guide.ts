@@ -91,8 +91,9 @@ the question is still pending. Run the same command with \`--resume <message id>
 
     ${node} ${script('awaiting-user.ts')} --role-dir ${roleDir}
 
-Then put the question at the end of your reply and end your turn. An Orca mailbox notice is not an answer. If it is all
-that arrives, run the wait in step 5 once if you have already started a part, then ask again in the same way.`
+Then put the question at the end of your reply and end your turn. Your other instructions may name the only places where you end a turn to wait.
+The question here is one more. The answer is the next message typed into this terminal. If only an Orca mailbox notice
+arrives, run the wait in step 5 once if you have already started a part, then ask again in the same way.`
   return `# Coordinating the parts of ${slug}
 
 Merge each finished part into your branch (${branch}). The parent receives one task and one branch.
@@ -100,7 +101,7 @@ Merge each finished part into your branch (${branch}). The parent receives one t
 - In the commands below, write out \`<handle>\` literally using the --from handle of your injected preamble. Run the
   commands with both assignments from your own worktree, with a 10-minute timeout (600000 ms).
 - Use the part commands below. Do not start parts with the dispatch skill, \`orchestration worker-start\`, or subagents.
-- Sending a message to a finished part can start it again. Use step 5 to find unanswered questions.
+- **Never send a message to a part that has finished.** Orca can start it again. Use step 5 to find unanswered questions.
 
 ## 1. See what exists
 
@@ -128,7 +129,8 @@ one part and explain why.
 
 ${reviewed ? 'Before showing the division to the user, request its review using the REVIEW PROTOCOL and the subject `review-plan: round <n>`. Put the division in the request.\n\n' : ''}Show the proposed parts, dependencies, shared interfaces, simultaneous limit and total session count. A part uses
 ${roles.length} sessions (${agents}). Count all proposed parts and show the coordinator's sessions too.
-Use the asking procedure at the end. After the user agrees, record the whole list:
+Use the asking procedure at the end. After the user agrees, record every slug with a section in ${division},
+including slugs that were already approved.
 
     ${record} --parts <comma-separated slugs> [--at-once <1-${MAX_RUNNING_PARTS}>]
 
@@ -156,7 +158,8 @@ ${
 }
 On exit 1, run the command shown after \`continue with:\`. If it says \`nothing was created\`, fix the cause and retry
 the same command. If Orca refuses on account of Nested worker depth, ask the user to set it to at least 2 in
-Settings > Orchestration and wait. Do not build it yourself. If the same problem happens twice, show the user and ask.
+Settings > Orchestration and wait. Do not build it yourself. Leave any worktree from a failed start in place.
+The parent asks the user about it during cleanup. If the same problem happens twice, show the user and ask.
 
 ## 5. Wait
 
@@ -168,6 +171,7 @@ Stay in this turn while waiting. Act on the exit code and repeat when work remai
 
 - On exit 0 or 5, every started part has settled. Merge finished parts at step 6 and handle any failures at step 7.
 - On exit 3, some work remains. Read the list from step 1, merge ready parts, and use step 4 for eligible \`not_started\`${phaseB ? ' or `planned`' : ''} parts.
+  Follow "Asking the user" to finish any stop still marked \`stopping\`, then run the wait again.
 - On exit 9, read each \`unstarted_role task=<part> role=<role> state=<state>\` line. Use step 4 to resume \`not_started\`${phaseB ? ' or start `planned`' : ''}. If a part was stopped, mark it as not used and use a new slug.
 - On exit 6, the wait lists open questions and the command to answer each. Answer from ${division} and the code.
   If only the user can decide, ask them first.
