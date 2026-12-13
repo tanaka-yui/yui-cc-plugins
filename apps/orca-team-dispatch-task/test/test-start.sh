@@ -2317,7 +2317,7 @@ for args in '--weight heavy' '--weight configured --unattended' \
     && ok "ST171 $args" || fail "ST171 $args ($out)"
   teardown
 done
-# An empty weight is equivalent to omitting the flag.
+# 空の重さは旗を省いた場合と同じ。
 take "$T/empty-weight" '{}' --weight ''
 [[ "$rc" -eq 0 && "$got" == '89b9e61f1bc8fa6d 218c1647aa2c3979 0ee98c7d9722219b ' ]] \
   && ok "ST171 空の重さは指定なしと同じ" || fail "ST171 empty-weight: $got"

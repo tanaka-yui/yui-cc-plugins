@@ -55,6 +55,12 @@ test('分割の質問と待ち方を、尋ねる場所・レビュー・実装�
         })
         assert.doesNotMatch(section, /undefined|\$\{/)
         assert.match(section, /For each part give:.*in a part the others wait for\./)
+        const timing = builds
+          ? 'and before you build anything, ask the user'
+          : reviewed
+            ? 'and before you release the reviewer and go on to step C of the STATUS PROTOCOL, ask the user'
+            : 'and before step C of the STATUS PROTOCOL, ask the user'
+        assert.ok(section.includes(timing), timing)
         assert.equal(section.includes('a reviewer for each'), reviewed)
         assert.equal(section.includes('This task asks you to start workers of your own'), builds)
         for (const phrase of [

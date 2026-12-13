@@ -24,7 +24,7 @@ merge したら（AI でも人でも）Issue は Done ではなく Testing に�
 このモードだけは停止・解放とpushを確認してから資源を片付ける。automation が起動のたびに開く判定役のタブも、終わった回の分は tick が閉じる。使い方はskillのAuto modeを参照。
 設定は `make auto-setup <name>` で行い、終えたあとにマシンだけ・`review_mode` と `phase_b` と `closeOnMerge` だけを変えるときは `make hosts <name>` / `make roles <name>` を使う。Issue を実装するリポジトリだけを追加・変更・削除するときは `make repos <name>` を使う（一覧から 1 件ずつ選ぶ。判定の権限の承認もやり直す）。
 
-worker の役ごとのモデル、進め方の推奨に使う設定、判定役のモデル、worktree を作る場所は `make setup <name>` で変更できる。軽い用の組は最初に「軽い」を選んだときに決め、`config-edit.ts` で変更できる。
+worker の役ごとのモデル、進め方の推奨に使う設定、判定役のモデル、worktree を作る場所は `make setup <name>` で変更できる。手動 dispatch の設定にも適用される。軽い用の組は最初に「軽い」を選んだときに決め、`config-edit.ts` で変更できる。
 
 ## 範囲と制限
 

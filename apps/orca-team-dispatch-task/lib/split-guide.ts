@@ -45,7 +45,7 @@ export const decideParts = ({
     : 'Once the plan is written'
   const before = builds
     ? 'before you build anything'
-    : `before you ${reviewed ? 'release the reviewer and go on to ' : ''}step C of the STATUS PROTOCOL`
+    : `before ${reviewed ? 'you release the reviewer and go on to ' : ''}step C of the STATUS PROTOCOL`
   const who = builds ? 'The command that starts a part' : 'The worker that builds the plan'
   const ask =
     askVia === 'parent'

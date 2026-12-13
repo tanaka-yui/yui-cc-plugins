@@ -3,7 +3,7 @@ name: orca-team-dispatch-task
 description: >
   Orca の worktree で 1 つ以上のタスクを worker に並列実行させる。
   worker を起動し、全件の完了を待ち、成果を親ブランチへ取り込む。
-  親は設計しない — タスク分割と進め方を決めてすぐ dispatch し、
+  親は設計しない — タスクを分け、ユーザーに進め方を尋ねてすぐ dispatch し、
   brainstorming や計画は各 worker が自分の worktree で並列に行う。
   Use when: "orca dispatch", "orca でタスクを実行", "dispatch on orca".
 argument-hint: "<task description>"
@@ -87,7 +87,7 @@ they existed**.
 | `integration` | `merge` — the work is merged into the branch you dispatched from | `pr` — the branch is pushed and a pull request is opened instead |
 | `setup` | `skip` — the worktree is created without running the repository's setup hooks | `run` — they run, and **a worker is never started on a worktree whose setup failed** |
 | `design_mode` | `direct` — `design` is given the request and gets on with it | `plan` — it must decide and record an approach before the first edit. `brainstorm` — it starts with the `superpowers:brainstorming` skill and works the request through with a person (in its own terminal or through you, as `ask_via` says), writes the agreed design to `spec.md`, then plans with `superpowers:writing-plans` into `plan.md`; with `phase_b=off` it then builds with `superpowers:subagent-driven-development` |
-| `ask_via` | `terminal` — a `brainstorm` design asks its questions, and its request to review the written spec, in its own terminal and waits there for the answer; a role whose review reaches the round limit asks the same way | `parent` — it asks through `orchestration ask`, and the wait exits 6 so that you relay the question. **The one default that is not the old behaviour**: `terminal` is what these documents always described |
+| `ask_via` | `terminal` — a `brainstorm` design asks its questions, and its request to review the written spec, in its own terminal and waits there for the answer. The design worker asks about building in parts the same way, as does a role whose review reaches the round limit | `parent` — it asks through `orchestration ask`, and the wait exits 6 so that you relay the question. **The one default that is not the old behaviour**: `terminal` is what these documents always described |
 | `cleanup` | `end` — a task's terminal, worktree and record stay until Step 5 offers them and Step 6 asks; Step 5 never offers the worktree or record of a task whose work came home as a pull request, because that work is not merged | `pr_created` — right after Step 4 opens a task's pull request, that task is cleaned up without asking. `pr_merged` — at the start of a later dispatch or `--issue` run, every task whose pull request has merged is cleaned up without asking |
 | `close_on_merge` | `off` — an `--issue` run that merged an issue's work labels it `Testing` and leaves it open; a person tests the change and then moves it to `Done` and closes it. **Not the old behaviour either**: a merge used to close the issue as `Done` before anyone had tested it | `on` — the issue is labeled `Testing` and closed. `--auto` does not read this setting; it has its own `closeOnMerge` |
 
@@ -266,7 +266,7 @@ question shows the current value as its default, and Enter keeps it. It asks thr
    on the checkout's disk, and reads the setting back from Orca. Existing worktrees do not move. Resetting
    to Orca's default and remote machines are done in Orca's settings.
 
-`make setup` keeps the light tuple as saved. To change it, use the `config-edit.ts --set roles.light.…` block in Step 1b.
+`make setup` preserves the saved light tuple and leaves its questions for Step 1b. To change it, use the `config-edit.ts --set roles.light.…` block in Step 1b.
 
 The `--auto` setup itself is `make auto-setup <name>`.
 
@@ -1169,11 +1169,11 @@ It prints one word:
   user what `$SD/roles/design/result.md` says.
 - anything else → `design` is still working. Look again later.
 
-For each task, check out the branch where its work will come home. The build starts from the current HEAD. Tell the user if the branch has moved since the plan.
+For each task, verify that this checkout is on the branch where its work will come home. The parent never switches its checkout. If it is on a different branch, ask the user to switch before starting the build. The build starts from the current HEAD. Tell the user if the branch has moved since the plan.
 
-To change the answer about building in parts, record the new choice with `record-split.ts` before this step. If the command refuses for lack of an answer, ask the user, record it and run the same command.
+To record the answer about building in parts, run `node "$PLUGIN/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" --split on` for parallel work or pass `--split off` for one worker. Record changes before starting the build. If the exec start refuses for lack of an answer, ask the user, record it and retry the start.
 
-Run the following once per task.
+Run the following once per task whose design status is `done`, or whose status is `design-only` and the user has asked to build it.
 
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
@@ -1213,7 +1213,11 @@ Run this once per succeeded task, with `SD` set to that task's `status_dir`. On 
 work** ended in `outcome=succeeded` do — that role is named in `integration_role`. A
 reviewer's worktree carries no work to bring home.
 
-For Plan only tasks on a `planned_task` line, show the user the plan path, a summary and any unresolved findings. Leave merging and pull requests for work that has been built. You can start the build from this terminal with Step 3.5. The user can ask the design worker to revise the plan while its terminal is open. If the division changes, the design worker records the answer again. If the user decides to leave the plan unused, go to Step 5.
+For Plan only tasks on a `planned_task` line, show the user the plan path, a summary and any unresolved findings. Leave merging and pull requests for work that has been built. Tell the user what they can do next:
+
+1. Ask to have the build started from this terminal whenever they are ready. Use Step 3.5 when they ask.
+2. Ask the design worker to revise the plan while its terminal is open. If the division changes, the design worker records the answer again.
+3. Decide to leave the plan unused and clean it up in Step 5.
 
 First read how this dispatch was asked to come home — Step 1b's answer, recorded when it
 started:
@@ -1509,11 +1513,11 @@ State these when they apply. Do not work around them silently.
 | --auto mail roles can log `review=unreviewed` after a review, and remote roles are not replaced by `orca-recover.ts` | Mail has no `sent.json`; finalization reads returned verdicts and planning results instead. Inspect remote roles in Orca |
 | --auto cannot reliably detect remote user takeover or uncommitted remote edits | Forced removal can discard those edits; do not rely on the local user-ownership guard for remote worktrees |
 | --auto large envelopes on Linux servers are not yet verified | If the OS refuses an oversized argument, the worker is told to summarize below 120000 bytes and retry |
-| Splitting a task starts more sessions | Up to four parts at once, each with its own reviewer when `review_mode=on`, on top of the task's own workers. Choose it only for a large task. With `phase_b=off` nobody reviews the merged whole: the plan and each part are reviewed, the result is not. Set `phase_b=on` for that |
+| Splitting a task starts more sessions | Up to four parts at once, each with its own reviewer when `review_mode=on`, on top of the task's own workers. The design worker asks when the plan divides into independent parts. With `phase_b=off` nobody reviews the merged whole: the plan and each part are reviewed, the result is not. Set `phase_b=on` for that |
 | Orca must allow workers to start workers | Parts need "Nested worker depth" (Orca, Settings > Orchestration) to be at least 2. When it is lower, Orca refuses the first part, nothing of it is left behind, and the task's worker builds everything itself and says so in `result.md` |
 | Orca types into the terminal of a split task | While a task has parts, Orca types a line such as `You have 2 orchestration messages. Run …` into the terminal of the role that coordinates them. That worker knows the line. If you answer a question there, check that the line did not end up in your text |
 | Parts, Light tasks, `--issue` and `--auto` stay in one piece | In a manual dispatch, the design worker asks when its plan has independent parts |
-| The answer about building in parts can change before the build starts | Record the new choice with `record-split.ts` before Step 3.5 |
+| The answer about building in parts is fixed once the exec phase or parts start | Record the new choice with `record-split.ts` before starting the build |
 | Starting the build of a Plan only task requires the original terminal | From a different terminal, dispatch a new task with the plan path in its request and mark the original with `--not-used` |
 
 ## State on disk

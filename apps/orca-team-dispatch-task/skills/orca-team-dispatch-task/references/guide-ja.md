@@ -74,7 +74,7 @@ role tuple は `agent` / `model` / `effort` の 3 つを持ち、override → pr
 | `integration` | `merge` — dispatch した元のブランチへ取り込む | `pr` — ブランチを push して pull request を作る |
 | `setup` | `skip` — repository の setup hook を走らせずに worktree を作る | `run` — 走らせる。**setup が失敗した worktree では worker を起こさない** |
 | `design_mode` | `direct` — `design` は依頼を受けてそのまま取りかかる | `plan` — 最初の編集より前に手順を決めて記録する。`brainstorm` — `superpowers:brainstorming` skill から始め、`ask_via` に従い、自分の端末かあなた経由で人と依頼を詰め、合意した設計を `spec.md` に書き、`superpowers:writing-plans` で `plan.md` に計画する。`phase_b=off` ならそのあと `superpowers:subagent-driven-development` で実装する |
-| `ask_via` | `terminal` — `brainstorm` の design は質問と、書いた spec のレビュー依頼を自分の端末で行い、そこで答えを待つ。レビューが上限に達した役も同じように尋ねる | `parent` — `orchestration ask` で尋ね、待機が終了コード 6 で抜けてあなたが質問を取り次ぐ。**既定が以前の挙動でない唯一の設定**: `terminal` はこれらの文書が一貫して書いてきた挙動である |
+| `ask_via` | `terminal` — `brainstorm` の design は質問と、書いた spec のレビュー依頼を自分の端末で行い、そこで答えを待つ。部分に分けるか尋ねる設計役と、レビューが上限に達した役も同じ場所で尋ねる | `parent` — `orchestration ask` で尋ね、待機が終了コード 6 で抜けてあなたが質問を取り次ぐ。**既定が以前の挙動でない唯一の設定**: `terminal` はこれらの文書が一貫して書いてきた挙動である |
 | `cleanup` | `end` — タスクの端末・worktree・記録は、Step 5 が提示して Step 6 で尋ねるまで残る。成果を pull request で届けたタスクは成果が merge されていないので、Step 5 はその worktree と記録を提示しない | `pr_created` — Step 4 でタスクの pull request を作った直後に、そのタスクを尋ねずに片付ける。`pr_merged` — 後の dispatch か `--issue` の実行の始めに、pull request が merge されたタスクを尋ねずに片付ける |
 | `close_on_merge` | `off` — `--issue` の実行で成果を merge した issue に `Testing` を付け、開いたままにする。人が変更を動作確認してから `Done` にして閉じる。**これも前の挙動ではない**: 前は誰も確かめないうちに merge で `Done` にして閉じていた | `on` — `Testing` を付けて閉じる。`--auto` はこの設定を読まず、自分の `closeOnMerge` を読む |
 
@@ -246,7 +246,7 @@ Step 2 は `--agent` / `--model` / `--effort` / `--design-mode` / `--cleanup` �
    （`orca project setup-update --worktree-base-path`）。空き容量と checkout と同じディスクかを示し、Orca から
    読み直して確かめる。今ある worktree は動かない。Orca の既定に戻すことと遠くのマシンは Orca の設定画面で行う。
 
-`make setup` は軽い用の組を保持する。保存した組を変えるには、Step 1b の `config-edit.ts --set roles.light.…` の block を使う。
+`make setup` は保存済みの軽い用の組を保持し、その組は Step 1b で必要になったときに尋ねる。保存した組を変えるには、Step 1b の `config-edit.ts --set roles.light.…` の block を使う。
 
 `--auto` の設定そのものは `make auto-setup <name>`。
 
@@ -1120,11 +1120,11 @@ node "$PLUGIN/bin/orca-state.ts" design-status --status-dir "$SD"
   `$SD/roles/design/result.md` が何と言っているかをユーザーへ伝える。
 - それ以外 → `design` はまだ working である。あとでもう一度見る。
 
-対象のタスクごとに、取り込み先のブランチに checkout していることを確かめてから実行する。実装は今の HEAD から始まる。計画を書いたあとにブランチが進んでいればユーザーへ伝える。
+対象のタスクごとに、この checkout が取り込み先のブランチに居ることを確かめる。親は checkout を切り替えない。別のブランチに居る場合は、実装を始める前にユーザーに切り替えを頼む。実装は今の HEAD から始まる。計画を書いたあとにブランチが進んでいればユーザーへ伝える。
 
-分けるかの答えを変えるなら、起動前に `record-split.ts` で記録し直す。答えが無くて断られたら、親が尋ねて記録し、同じコマンドを実行する。
+分けるかを記録するには、並行して作る場合は `node "$PLUGIN/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" --split on` を実行し、1 人で順に作る場合は `--split off` を渡す。答えを変えるなら実装を起こす前に記録する。答えが無くて起動を断られたら、親が尋ねて記録し、起動を再試行する。
 
-対象のタスクごとに 1 回、次を実行する。
+設計の状態が `done` のタスクと、`design-only` でユーザーが実装を頼んだタスクで、次を 1 回ずつ実行する。
 
 ```bash
 : "${PLUGIN:?run the block at the top of this file first}"
@@ -1165,7 +1165,11 @@ coordinate するほかの Run の結びつきをすべて外し、それらの�
 いたタスクだけが対象である。その役は `integration_role` に記録されている。reviewer の
 worktree には持ち帰る成果が無い。
 
-`planned_task` に載った設計だけのタスクには merge も PR も行わない。計画のパス、要約、未解決の指摘をユーザーに見せる。この端末から Step 3.5 で実装を起こせる。計画を直すなら、設計役の端末が開いている間にそこで頼める。分け方が変わったら設計役が答えを記録し直す。作らないと決めたら Step 5 に進む。
+`planned_task` に載った設計だけのタスクには merge も PR も行わない。計画のパス、要約、未解決の指摘をユーザーに見せ、次にできることを 3 つ伝える。
+
+1. 実装してほしくなったら、この端末からいつでも頼める。頼まれたら Step 3.5 を行う。
+2. 計画を直したければ、設計役の端末が開いている間にそこで頼める。分け方が変わったら設計役が答えを記録し直す。
+3. 作らないと決めたら、Step 5 で片付けられる。
 
 まず、この dispatch がどう持ち帰るよう頼まれたか — 起動時に記録した Step 1b の答え — を読む:
 
@@ -1439,11 +1443,11 @@ node "$PLUGIN/bin/orca-cleanup.ts" run --plan "<plan_file printed by Step 5>" \
 | --autoのmailの役はレビュー後も `review=unreviewed` と出ることがあり、遠隔役は `orca-recover.ts` で置き換えない | メールには `sent.json` が無いため、仕上げは返されたverdictと計画の結果を読む。遠隔役はOrcaで調べる |
 | --autoは遠隔での人の操作や未コミットの変更を確実には検出できない | forceで消すとその変更は失われうる。localのuser-ownershipの保護を遠隔worktreeには期待しない |
 | --autoの大きな封筒はLinuxサーバーでは未確認 | OSが大きい引数を拒んだら、workerには120000バイト未満へ要約して再送するよう指示する |
-| 部分に分けるとセッションが増える | タスク自身の worker に加え、同時に最大 4 部分が動き、`review_mode=on` ならそれぞれに reviewer が付く。大きなタスクに使う。`phase_b=off` では計画と各部分にレビューがあっても、まとめた成果をレビューする役は居ない。まとめた成果にもレビューが必要なら `phase_b=on` を使う |
+| 部分に分けるとセッションが増える | タスク自身の worker に加え、同時に最大 4 部分が動き、`review_mode=on` ならそれぞれに reviewer が付く。計画が独立した部分に分かれるときに設計役が尋ねる。`phase_b=off` では計画と各部分にレビューがあっても、まとめた成果をレビューする役は居ない。まとめた成果にもレビューが必要なら `phase_b=on` を使う |
 | Orca が孫 worker の起動を許可している必要がある | Settings > Orchestration の Nested worker depth を 2 以上にする。深さが足りないと Orca が最初の部分の起動を拒み、その部分の資源は残らない。まとめ役が全体を作り `result.md` に書く |
 | Orca がまとめ役の端末に受信を知らせる | `You have 2 orchestration messages. Run …` などの行がまとめ役の端末に入る。まとめ役にはその行が届くことを知らせてある。そこで質問に答えるときは、その行が回答に混ざっていないかを確認する |
 | 部分はさらに分けられず、軽いタスク・`--issue`・`--auto` は分けない | 手動 dispatch で計画が独立した部分に分かれるときに設計役が尋ねる |
-| 分けるかの答えは実装開始前に変えられる | Step 3.5 より前に `record-split.ts` で記録し直す |
+| exec 段や部分を起こし始めると、分けるかの答えは変えられない | 実装を始める前に `record-split.ts` で記録し直す |
 | 設計だけのタスクを実装に進めるには元の端末が必要 | 別の端末からは計画のパスを依頼に書いて新しく dispatch し、元のタスクを `--not-used` で記録する |
 
 ## ディスク上の状態
