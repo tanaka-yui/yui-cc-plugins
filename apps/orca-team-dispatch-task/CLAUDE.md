@@ -224,7 +224,7 @@ Orca 側の既定に委ねる。回帰は `test/test-config.sh` の CF1 / CF1b �
 Orca 本体は Windows 側に居るので、**CLI 境界で path 形式が変わる**（実測）。送りは
 `wslpath -w`（Linux path のままだと `repo_not_found`）、受けは `wslpath -u`（receipt の
 path は UNC で返り、bash の `-d` も `git -C` も解釈できない）。変換するのは
-`orca-start.ts` の repo selector と worktree path だけ。**worktree id と terminal handle
+`orca-start.ts` と `lib/parts.ts` の repo selector と worktree path。**worktree id と terminal handle
 は変換しない**（実測: `\` を含む id はそのまま通る）。`orca-merge.ts` は branch ベース
 なので無関係。判定は `ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND=wsl` **かつ** `wslpath`
 の存在の両方。`ORCA_BIN` の既定は `$ORCA_CLI_COMMAND`（WSL2 では PATH 上の `orca-ide`）へ
@@ -791,7 +791,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 
 部分の Run を作ったあとの親とレビュー役のメールは `run:<部分の Run>` に届く。Orca は受信の案内をまとめ役の端末にも入力する。その行のコマンドや部分の待機が先に既読にしても、`coordinatorMail` が元の dispatch と部分の Run の受信箱を読み直す。部分の待機は `allMail` で上限に届かない応答を得るまで読み、処理した ID を `parts-seen.json` に残す。部分の `check`、`task-create`、`worker-start` は Run を指定する。まとめ役自身の返事を待つ `lib/mail-wait.ts` の `check --peek` は端末を指定し、Run を省く。質問に対する Orca の自動の未回答通知は回答として数えず、部分も `--resume` で質問を待ち直す。
 
-部分の worktree は `<タスク>_<部分>-<役>` と名付け、`--base-branch refs/heads/…` でまとめ役のブランチを起点にする。通常の作成で省略されると Orca は origin の既定ブランチを選ぶことがある。起点の commit とブランチは読むだけで照合する。作成前の `--comment` の印から応答を復元し、記録できたら `instanceId` で同じ worktree を追う。起動し損ねた worktree は再利用せず、片付けで場所を示す。起動と削除は `identity:` で指定する。path や `id:` は同じ場所に作り直したものも指すためである。Orca を通さず git だけで置き換えた checkout は古い `instanceId` で見えることがあるので、実行前にブランチも確かめる。
+部分の worktree は `<タスク>_<部分>-<役>` と名付け、`--base-branch refs/heads/…` でまとめ役のブランチを起点にする。通常の作成で省略されると Orca は origin の既定ブランチを選ぶことがある。起点の commit とブランチは読むだけで照合する。同じ場所に別の checkout があれば、早送りなどで他人の作業を書き換えるおそれがある。作成前の `--comment` の印から応答を復元し、記録できたら `instanceId` で同じ worktree を追う。起動し損ねた worktree は再利用せず、片付けで場所を示す。起動と削除は `identity:` で指定する。path や `id:` は同じ場所に作り直したものも指すためである。Orca を通さず git だけで置き換えた checkout は古い `instanceId` で見えることがあるので、実行前にブランチも確かめる。
 
 部分の記録はタスクの status dir 内に置く。まとめ役の worktree から独立して保持でき、片付けの記録条件 [C5] を満たし、通常の `sweep` から独立したタスクとしては見えない。停止を依頼した役は `confirmed_at` が入るまで `stopping` として `open` に残す。ユーザーが操作した端末は `stop_unknown` になることがあり、端末を閉じたあとに Orca の決着を確かめる。決着を確認した部分への返事は省く。部分は merge するか、理由を付けて `not_used` を記録する。一部の成果を落とした手動 merge は今の HEAD まで比較し、落としたファイルを示す。すべて落ちていれば記録を拒む。
 
@@ -805,4 +805,4 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 | 起動の失敗で残った worktree を消す、作成されたか分からない worktree を待つのをやめる、別のブランチに居る checkout を戻す・消す | ユーザー |
 
 - 実機の Task 0 では Orca 1.4.306 の深さ 2 の起動、受信箱と質問、連鎖停止、Run の引き継ぎ、worktree の `identity:` を確認した。設定の深さを 1 にした場合と、人が操作した端末が閉じるまで `stop_unknown` になる場合は未確認。実装後の Task 11 は親が行う。
-- 回帰は `parts.test.ts` の PT1〜15、CM32〜37、AM9〜13、ST147〜163、WT178〜193、OS13・14、SN18、MG26〜32、SP21〜26、RC53〜55、CL58〜65、SK51 の各領域で確認する。
+- 回帰は `parts.test.ts` の PT1〜15、CM32〜37、AM9〜13、ST147〜163、WT178〜193、OS13・14、SN18・19、MG26〜32、SP21〜26、RC53〜55、CL58〜65、SK51 の各領域で確認する。
