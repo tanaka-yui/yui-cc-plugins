@@ -16,7 +16,6 @@ import {
   partConfig,
   partDirs,
   partOf,
-  partRoles,
   partState,
   partWorktrees,
   planDivides,
@@ -247,19 +246,6 @@ test('PT7 まとめ役の端末だけが入口を使える', (t) => {
   process.env.ORCA_TERMINAL_HANDLE = 'term_other'
   assert.match(JSON.stringify(coordinatorHandle(dir)), /term_w/)
   assert.deepEqual(coordinatorHandle(join(dir, 'missing')), { handle: 'term_other' })
-})
-
-test('PT8 部分の役には設定だけ写す', () => {
-  const review = { agent: 'claude', model: 'm', effort: 'high', dispatch: 'ctx_r', worktree_id: 'wt' }
-  for (const role of ['design', 'exec'])
-    assert.deepEqual(partRoles({ integration_role: role, roles: { [role]: exec, [`${role}_review`]: review } }), {
-      exec: { agent: 'codex' },
-      exec_review: { agent: 'claude', model: 'm', effort: 'high' },
-    })
-  assert.deepEqual(partRoles({ integration_role: 'exec', roles: { exec, exec_review: { ...review, dispatch: '' } } }), {
-    exec: { agent: 'codex' },
-  })
-  assert.equal(partRoles(null), null)
 })
 
 test('PT9 受信箱を上限未満まで読み直し古い順で返す', () => {

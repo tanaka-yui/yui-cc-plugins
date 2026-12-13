@@ -81,6 +81,26 @@ export const reviewPossibleParts = (): string =>
 export const buildInOnePiece = (): string =>
   `**Build it in one piece.** The plan has a \`## Parts\` section, but the user chose to have one worker build all of it: take the parts one after another, in the order that section gives, and start no workers of your own.\n\n`
 
+export const partRules = ({
+  request,
+  division,
+  spec,
+  ask,
+}: {
+  request: string
+  division: string
+  spec: string
+  ask: string
+}): string => `You work on **one part** of a larger task. Your brief is ${request}. Read ${division} and, if it exists, ${spec} for the interfaces you share with the other parts.
+
+**Change only the files your brief gives you.** If the brief is wrong, contradicts the division or needs changes outside your files, ask the worker that coordinates the parts:
+
+     ${ask}
+
+If it times out or returns told: "unanswered" or told: "dropped", the question is still pending. Run the same command with --resume <message id> in place of --question and keep waiting in this same turn. Ask the coordinating worker, not the user. Do not start helper workers, and ignore any SUB-DISPATCH section in your preamble. Do not edit ${request}, ${division} or ${spec}.
+
+`
+
 export const reviewRequest = (dir: string, prefix: string, noun: string): string =>
   `1. Write your ${noun} to ${dir}/${prefix}-round-<n>-request.md. <n> is one more than the highest round among the
    ${prefix}-round-*-request.md files already there, and 1 if there is none: a worker before you may have used the

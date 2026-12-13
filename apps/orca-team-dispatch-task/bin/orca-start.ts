@@ -4,9 +4,10 @@
 //        [--weight light|configured|discuss|design-only] [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
 //        [--integration merge|pr] [--cleanup end|pr_created|pr_merged] [--unattended] [--review-mode on|off] [--phase-b on|off]
 //        node orca-start.ts --slug <s> --resume [--repo-root <p>] [--design-mode ...] [--ask-via ...]
+//        node orca-start.ts --part-of <dir> --slug <s> (--request-file <f> | --resume | --phase exec)
 // Exit: 0 / 1 起動できなかった / 2 使用法
 import { die, log } from '../lib/cli.ts'
-import { REVIEW_ROUND_STEP, validToggle } from '../lib/config.ts'
+import { integrationRole, REVIEW_ROUND_STEP, validToggle } from '../lib/config.ts'
 import { startIncomplete } from '../lib/dispatch.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson } from '../lib/json.ts'
@@ -16,17 +17,21 @@ import { failureDetail, orcaBin, receiptOk, runOrca, terminalHandles, workerTerm
 import { toHost, toLocal } from '../lib/orca-path.ts'
 import {
   adoptStart,
+  approval,
   coordinatorHandle,
+  DIVISION_FILE,
   holdParts,
+  holdStart,
+  inProgress,
   isSplit,
   listWorktrees,
-  MAX_RUNNING_PARTS,
   onBranch,
+  partConfig,
   partDirs,
   partOf,
-  partRoles,
   partState,
   partWorktrees,
+  releaseStart,
   SPLIT_FILE,
   splitOf,
   taskDivides,
@@ -37,6 +42,7 @@ import {
   coordinateParts,
   decideParts,
   nextReviewRequest,
+  partRules,
   partsSection,
   renderSplitGuide,
   reviewParts,
@@ -165,7 +171,7 @@ const renderSpec = (context: Context, role: string): string => {
   const qGuide = shellQuote(join(context.statusDir, 'split-guide.md'))
   const buildsPlan = context.config.integration_role === 'design'
   const continueReviewRounds = context.split || context.part !== null || (context.asksSplit && buildsPlan)
-  const taskPlan = context.part && shellQuote(join(context.part.taskDir, 'plan.md'))
+  const taskDivision = context.part && shellQuote(join(context.part.taskDir, DIVISION_FILE))
   const taskSpec = context.part && shellQuote(join(context.part.taskDir, 'spec.md'))
   const coordinatesParts = context.split && role === context.config.integration_role
   const qPartsOf =
@@ -175,6 +181,15 @@ const renderSpec = (context: Context, role: string): string => {
   const coordination = coordinatesParts ? coordinateParts(qGuide, qPlan) : ''
   const qSpec = shellQuote(join(context.statusDir, 'spec.md'))
   const qRequestFile = shellQuote(join(context.statusDir, 'request.md'))
+  const partInstructions =
+    taskDivision && taskSpec
+      ? partRules({
+          request: qRequestFile,
+          division: taskDivision,
+          spec: taskSpec,
+          ask: `${shellQuote(orcaBin())} orchestration ask --question '<your question>' --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${ASK_WAIT_MS} --json`,
+        })
+      : ''
   const qWorkersFile = shellQuote(join(context.statusDir, 'workers.json'))
   const qCompletion = shellQuote(join(SCRIPTS, 'completion.ts'))
   const qReportStatus = shellQuote(join(SCRIPTS, 'report-status.ts'))
@@ -283,7 +298,7 @@ J. End your turn and stay idle.`
 You review. **You do not implement anything and you change no file** except the findings
 files described below. The work itself belongs to another worker.
 
-${role === 'design_review' ? (context.asksSplit ? reviewPossibleParts() : context.split ? reviewParts() : '') : ''}${context.part ? `**That worker builds one part of a larger task.** Review only what its brief asks for. The plan of the whole task is at ${taskPlan}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
+${role === 'design_review' ? (context.asksSplit ? reviewPossibleParts() : context.split ? reviewParts() : '') : ''}${context.part ? `**That worker works on one part of a larger task.** Review only what its brief asks for. The division of the whole task is at ${taskDivision}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
@@ -357,18 +372,22 @@ ${
    That call blocks until a person answers. If it times out, the question is still pending:
    run the same command with --resume <message id> in place of --question, in this same turn.
    A timeout is not an answer, and asking again with --question would ask twice.`
-        : `   Ask in this terminal. A person is watching it. First record that you are waiting:
+        : context.askVia === 'coordinator'
+          ? `   Ask the worker that coordinates the parts:
+
+     ${qOrcaBin} orchestration ask --question '<the round, the open findings, and whether to add more rounds>' \\
+       --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${ASK_WAIT_MS} --json
+
+   If it times out or returns told: "unanswered" or told: "dropped", keep waiting in this turn
+   with --resume <message id> in place of --question. The coordinator asks the user if needed.`
+          : `   Ask in this terminal. A person is watching it. First record that you are waiting:
 
      ${qNode} ${qAwaiting} --role-dir ${qRoleDir}
 
    then put the question at the end of your reply and end your turn. The answer arrives as the
    next message typed into this terminal. This is the only question in this protocol that you end your turn for.`
     const onNeedsWork = continueReviewRounds
-      ? context.askVia === 'none'
-        ? `5. On needs_work: revise and repeat from step 1 with the next round number.
-   **Stop after ${REVIEW_ROUND_STEP} rounds of your own.** Nobody is watching this part. Record the unresolved findings
-   in result.md, keep the best version you have, and go to step 7.`
-        : `5. On needs_work: revise and repeat from step 1 with the next round number.
+      ? `5. On needs_work: revise and repeat from step 1 with the next round number.
    **After ${REVIEW_ROUND_STEP} rounds of your own, ask before revising again.** Give the round number and the open findings.
 
 ${askHow}
@@ -453,22 +472,9 @@ ${onNeedsWork}
     const block =
       context.reviewMode === 'on' ? reviewBlock('exec_review', 'review-code:', 'code', 'implementation') : ''
     if (context.part) {
-      const ask = `${qOrcaBin} orchestration ask --question '<your question>' --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${ASK_WAIT_MS} --json`
       return `TASK: ${context.part.task}/${context.slug} (one part of a larger task)
 
-You build **one part** of a larger task. Other parts are being built at the same time by other workers, each in its own worktree, and the worker that coordinates them merges your branch into its own.
-
-**Your brief is ${qRequestFile}. It says what to build.** The plan of the whole task is at ${taskPlan} and, if it exists, its design at ${taskSpec}: read them for the interfaces you share with the other parts, not as more work for you.
-
-${block}1. Build what the brief describes, in this worktree, and commit it on this branch. Stay on it: only this branch is merged.
-2. **Change only the files your brief gives you.** Another part owns the others, and a change there is a merge conflict. Code another part adds is not here yet: work against the interface the plan writes down.
-3. If the brief is wrong, contradicts the plan, or cannot be built without a file you do not own, ask the worker that coordinates the parts and wait for its answer:
-
-     ${ask}
-
-   If it times out or returns told: "unanswered" or told: "dropped", the question is still pending. Run the same command with --resume <message id> in place of --question and keep waiting in this same turn. Do not ask about anything you can decide within your own files.
-4. Do not start helper workers, and ignore any SUB-DISPATCH section in your injected preamble.
-5. Do not edit ${qRequestFile}, ${taskPlan} or ${taskSpec}.
+${partInstructions}${block}Follow the plan at ${qPlan} for this part. Build it in this worktree and commit it on this branch. Stay on it: only this branch is merged.
 
 ${closing}`
     }
@@ -582,11 +588,13 @@ asked, say so in the plan rather than inventing a different task.`
         builds: buildsPlan,
       })
     : coordination || (context.split ? partsSection(qPlan) : '')
-  const design = `TASK: ${context.slug}
+  const name = context.part ? `${context.part.task}/${context.slug}` : context.slug
+  const branchNote = context.part && buildsPlan ? ' Stay on it: only this branch is merged.' : ''
+  const design = `TASK: ${name}
 
 ${request}
 
-${block}${approach}${division}${task}`
+${partInstructions}${block}${approach}${division}${task}${branchNote}`
   return `${design}\n\n${closing}`
 }
 
@@ -1363,7 +1371,7 @@ const launchRole = (context: Context, role: string): boolean => {
       if (get(started.json, 'error', 'code') === 'nested_worker_depth_exceeded')
         log(
           NAME,
-          'Orca does not allow a worker at this depth (Settings > Orchestration > Nested worker depth); build the whole plan yourself instead',
+          'Orca does not allow a worker at this depth. Ask the user to set Settings > Orchestration > Nested worker depth to at least 2, then run the same command again. Do not build it yourself.',
         )
       else log(NAME, `worker-start refused ${role} (${failureDetail(started)})`)
       return false
@@ -1540,16 +1548,22 @@ const startPart = ({
   slug,
   requestFile,
   resume,
+  phase,
 }: {
   taskDir: string
   slug: string
   requestFile: string
   resume: boolean
+  phase: string
 }): number => {
   if (!validSlug.test(slug)) return die(NAME, `invalid slug: ${slug} (use ^[a-z0-9][a-z0-9-]{0,29}$)`)
-  if (resume ? Boolean(requestFile) : !requestFile) return die(NAME, '--part-of requires --request-file or --resume')
-  if (!resume && !readable(requestFile)) return die(NAME, `--request-file is not readable: ${requestFile}`)
-  if (!resume && !nonempty(requestFile)) return die(NAME, `--request-file must not be empty: ${requestFile}`)
+  if (phase !== 'design' && phase !== 'exec') return die(NAME, `--phase must be design or exec: ${phase}`)
+  const building = phase === 'exec'
+  const continuing = resume || building
+  if (!building && (resume ? Boolean(requestFile) : !requestFile))
+    return die(NAME, '--part-of requires --request-file or --resume')
+  if (!continuing && !readable(requestFile)) return die(NAME, `--request-file is not readable: ${requestFile}`)
+  if (!continuing && !nonempty(requestFile)) return die(NAME, `--request-file must not be empty: ${requestFile}`)
   const nothing = (reason?: string): number => {
     if (reason) log(NAME, reason)
     log(NAME, 'nothing was created')
@@ -1557,159 +1571,183 @@ const startPart = ({
   }
   taskDir = resolve(taskDir)
   if (partOf(taskDir)) return nothing(`${taskDir} is itself a part; a part cannot be split again`)
-  if (!isSplit(taskDir))
-    return nothing(`${taskDir} is not being built in parts; record the user's answer with record-split.ts first`)
-  const statusDir = join(taskDir, '.dispatch', slug)
-  const workersFile = join(statusDir, 'workers.json')
-  const prior = asObject(readJson(workersFile))
-  const request = join(statusDir, 'request.md')
-  if (resume) {
-    if (
-      !prior ||
-      !asObject(prior.roles) ||
-      get(prior, 'part_of') !== taskDir ||
-      !asObject(readJson(join(statusDir, 'run.json'))) ||
-      !nonempty(request)
-    )
-      return nothing(`there is no part ${slug} to resume`)
-    if (Object.keys(object(prior.roles)).some((role) => existsSync(join(statusDir, 'roles', role, 'stopped.json'))))
+  if (!isSplit(taskDir)) return nothing(`${taskDir} is not being built in parts`)
+  const config = partConfig(taskDir)
+  if (!config) return nothing(`${taskDir} was divided by an older version; stop it, clean it up and dispatch it again`)
+  const lockError = holdStart(taskDir)
+  if (lockError) return nothing(lockError)
+  try {
+    const statusDir = join(taskDir, '.dispatch', slug)
+    const workersFile = join(statusDir, 'workers.json')
+    const prior = asObject(readJson(workersFile))
+    const request = join(statusDir, 'request.md')
+    const agreed = approval(taskDir)
+    if (!agreed)
       return nothing(
-        `part ${slug} was told to stop; once it shows as stopped, not stopping, start its work again under a new slug`,
+        `the user has not agreed to the division; record the agreed slugs in ${DIVISION_FILE} with record-division.ts first`,
       )
-  } else if (existsSync(workersFile)) {
-    return nothing(`part ${slug} already exists; pick a different slug, or continue it with --resume`)
-  }
+    if (!agreed.slugs.includes(slug)) {
+      const next = existsSync(workersFile)
+        ? 'stop any open= roles with orca-stop.ts, confirm their stop, then record --not-used'
+        : 'use record-division.ts --parts after agreement, or --add for a retry or correction'
+      return nothing(`part ${slug} is not in the division the user agreed to; ${next}`)
+    }
+    const { review_mode: reviewMode, phase_b: phaseB, setup, roles } = config
+    const order = reviewMode === 'on' ? [`${phase}_review`, phase] : [phase]
+    const currentPart = continuing ? partState(statusDir) : null
+    if (currentPart) {
+      if (
+        !prior ||
+        !asObject(prior.roles) ||
+        get(prior, 'part_of') !== taskDir ||
+        !asObject(readJson(join(statusDir, 'run.json'))) ||
+        !nonempty(request)
+      )
+        return nothing(`there is no part ${slug} to ${building ? 'build' : 'resume'}`)
+      if (currentPart.merged) return nothing(`part ${slug} is already merged`)
+      if (currentPart.notUsed) return nothing(`part ${slug} was recorded as not used`)
+      if (order.some((name) => existsSync(join(statusDir, 'roles', name, 'stopped.json'))))
+        return nothing(
+          `part ${slug} was told to stop; once it shows as stopped, record it as not used and start again under a new slug`,
+        )
+      if (building && currentPart.role === 'design')
+        return nothing(`part ${slug} has no exec phase; its design builds it`)
+      const dispatch = string(get(prior, 'roles', phase, 'dispatch'))
+      if (dispatch)
+        return nothing(
+          get(prior, 'roles', phase, 'start_incomplete') === true
+            ? incompleteStart(statusDir, slug, phase, dispatch)
+            : `the ${phase} role has already started`,
+        )
+      if (building && currentPart.state !== 'planned')
+        return nothing(`part ${slug} is ${currentPart.state}, not planned`)
+      if (building && !nonempty(join(statusDir, 'plan.md'))) return nothing('plan.md is missing or empty')
+    } else if (existsSync(workersFile)) {
+      return nothing(`part ${slug} already exists; pick a different slug, or continue it with --resume`)
+    }
 
-  if (!orcaReady()) return nothing()
-  const owner = coordinatorHandle(taskDir)
-  if ('error' in owner) return nothing(owner.error)
-  const parent = owner.handle
-  const taskWorkers = readJson(join(taskDir, 'workers.json'))
-  const role = string(get(taskWorkers, 'integration_role'))
-  const repoRoot = string(get(taskWorkers, 'roles', role, 'worktree_path'))
-  const branch = string(get(taskWorkers, 'roles', role, 'branch'))
-  if (!repoRoot || !branch || !onBranch(repoRoot, branch)) {
-    const actual = repoRoot ? git(repoRoot, 'symbolic-ref', '--short', 'HEAD').stdout.trim() : ''
-    return nothing(
-      `${repoRoot || 'coordinator worktree'} is on '${actual || 'unknown'}', not on ${branch || 'the recorded branch'}`,
-    )
-  }
-  const status = git(repoRoot, 'status', '--porcelain')
-  if (status.rc !== 0) return nothing(`cannot read the status of ${repoRoot}`)
-  if (status.stdout)
-    return nothing(
-      `${repoRoot} has uncommitted changes; commit them first: a part starts from the last commit of ${branch}`,
-    )
-  const running = partDirs(taskDir).filter((dir) => dir !== statusDir && partState(dir).open.length > 0).length
-  if (running >= MAX_RUNNING_PARTS) return nothing(`${running} parts are already running; wait for one to finish first`)
-  const roles = resume ? asObject(prior?.roles) : partRoles(taskWorkers)
-  const root = string(get(readJson(join(taskDir, 'run.json')), 'repo_root'))
-  const hostPath = root ? toHost(root) : null
-  if (!roles || !root || !hostPath) return nothing('cannot read the parts configuration')
-  const resolved = runNode(RESOLVER, ['--project-root', root])
-  if (resolved.stderr) process.stderr.write(resolved.stderr)
-  const config = asObject(parseJson(resolved.stdout))
-  if (resolved.rc !== 0 || !config) return nothing('cannot resolve the dispatch configuration')
-  const record = holdParts(taskDir, parent)
-  if (!record) return nothing('cannot hold the Run of the parts')
-  const reviewMode = roles.exec_review !== undefined ? 'on' : 'off'
-  const order = reviewMode === 'on' ? ['exec_review', 'exec'] : ['exec']
-  const reviewDir = join(statusDir, 'review')
-  if (!resume) {
+    if (!orcaReady()) return nothing()
+    const owner = coordinatorHandle(taskDir)
+    if ('error' in owner) return nothing(owner.error)
+    const parent = owner.handle
+    const taskWorkers = readJson(join(taskDir, 'workers.json'))
+    const role = string(get(taskWorkers, 'integration_role'))
+    const repoRoot = string(get(taskWorkers, 'roles', role, 'worktree_path'))
+    const branch = string(get(taskWorkers, 'roles', role, 'branch'))
+    if (!repoRoot || !branch || !onBranch(repoRoot, branch)) {
+      const actual = repoRoot ? git(repoRoot, 'symbolic-ref', '--short', 'HEAD').stdout.trim() : ''
+      return nothing(
+        `${repoRoot || 'coordinator worktree'} is on '${actual || 'unknown'}', not on ${branch || 'the recorded branch'}`,
+      )
+    }
+    const status = git(repoRoot, 'status', '--porcelain')
+    if (status.rc !== 0) return nothing(`cannot read the status of ${repoRoot}`)
+    if (status.stdout)
+      return nothing(
+        `${repoRoot} has uncommitted changes; commit them first: a part starts from the last commit of ${branch}`,
+      )
+    if (!building && !(currentPart && inProgress(currentPart))) {
+      const running = partDirs(taskDir).filter((dir) => dir !== statusDir && inProgress(partState(dir))).length
+      if (running >= agreed.atOnce)
+        return nothing(`${running} parts are already running or waiting to go on; wait for one to finish first`)
+    }
+    const root = string(get(readJson(join(taskDir, 'run.json')), 'repo_root'))
+    const hostPath = root ? toHost(root) : null
+    if (!hostPath) return nothing('cannot read the repository for the parts')
+    const record = holdParts(taskDir, parent)
+    if (!record) return nothing('cannot hold the Run of the parts')
+    const reviewDir = join(statusDir, 'review')
+    const resultRole = integrationRole(phaseB)
     try {
       mkdirSync(reviewDir, { recursive: true })
       for (const name of order) mkdirSync(join(statusDir, 'roles', name), { recursive: true })
-      writeFileSync(request, readFileSync(requestFile))
+      if (!continuing) writeFileSync(request, readFileSync(requestFile))
     } catch {
-      return nothing(`cannot materialize the request in ${statusDir}`)
+      return nothing(`cannot materialize the request or role directories in ${statusDir}`)
     }
-    if (
-      !write('run', join(statusDir, 'run.json'), JSON.stringify({ ...record, repo_root: repoRoot })) ||
-      !write(
-        'workers-initial',
-        workersFile,
-        JSON.stringify({
-          run_id: record.run_id,
-          integration_branch: branch,
-          integration_role: 'exec',
-          integration: 'merge',
-          cleanup: 'end',
-          ask_via: 'none',
-          review_mode: reviewMode,
-          phase_b: 'on',
-          part_of: taskDir,
-          roles: Object.fromEntries(
-            Object.entries(roles).map(([name, tuple]) => [name, { ...object(tuple), retained: false }]),
-          ),
-        }),
+    if (!continuing) {
+      if (
+        !write('run', join(statusDir, 'run.json'), JSON.stringify({ ...record, repo_root: repoRoot })) ||
+        !write(
+          'workers-initial',
+          workersFile,
+          JSON.stringify({
+            run_id: record.run_id,
+            integration_branch: branch,
+            integration_role: resultRole,
+            integration: 'merge',
+            cleanup: 'end',
+            ask_via: 'coordinator',
+            review_mode: reviewMode,
+            phase_b: phaseB,
+            part_of: taskDir,
+            roles: Object.fromEntries(
+              Object.entries(roles).map(([name, tuple]) => [name, { ...object(tuple), retained: false }]),
+            ),
+          }),
+        )
       )
-    )
-      return nothing(`cannot write the part record in ${statusDir}`)
-  } else if (get(readJson(join(statusDir, 'run.json')), 'run_id') !== record.run_id) {
-    return nothing(`the part ${slug} is not recorded in Run ${record.run_id}`)
-  }
-
-  const context: Context = {
-    slug,
-    repoRoot,
-    repo: `path:${hostPath}`,
-    statusDir,
-    reviewDir,
-    parent,
-    run: record.run_id,
-    config: { roles, integration_role: 'exec' },
-    reviewMode,
-    phaseB: 'on',
-    setup: string(config.setup) || 'skip',
-    designMode: 'direct',
-    askVia: 'none',
-    split: false,
-    asksSplit: false,
-    declined: false,
-    part: { task: basename(taskDir), taskDir, base: `refs/heads/${branch}` },
-  }
-  for (const name of order) {
-    let current = get(readJson(workersFile), 'roles', name)
-    if (!string(get(current, 'dispatch')) && string(get(current, 'task'))) {
-      if (adoptStart(statusDir, name) === 'unreadable') {
-        log(NAME, `cannot read whether ${name} was started; nothing was started`)
-        return 1
-      }
-      current = get(readJson(workersFile), 'roles', name)
+        return nothing(`cannot write the part record in ${statusDir}`)
+    } else if (get(readJson(join(statusDir, 'run.json')), 'run_id') !== record.run_id) {
+      return nothing(`the part ${slug} is not recorded in Run ${record.run_id}`)
     }
-    const dispatch = string(get(current, 'dispatch'))
-    if (dispatch) {
-      if (get(current, 'start_incomplete') === true) {
-        log(NAME, incompleteStart(statusDir, slug, name, dispatch))
-        return 1
-      }
-      if (name === 'exec') {
-        log(NAME, 'the exec role has already started')
-        return 1
-      }
-      continue
+    const context: Context = {
+      slug,
+      repoRoot,
+      repo: `path:${hostPath}`,
+      statusDir,
+      reviewDir,
+      parent,
+      run: record.run_id,
+      config: { roles, integration_role: resultRole },
+      reviewMode,
+      phaseB,
+      setup,
+      designMode: 'plan',
+      askVia: 'coordinator',
+      split: false,
+      asksSplit: false,
+      declined: false,
+      part: { task: basename(taskDir), taskDir, base: `refs/heads/${branch}` },
     }
-    if (launchRole(context, name)) continue
-    const recorded = object(get(readJson(workersFile), 'roles'))
-    const rows = listWorktrees(taskDir)
-    const worktrees = rows && partWorktrees(statusDir, rows)
-    if (
-      !Object.values(recorded).some((data) => string(get(data, 'dispatch')) || string(get(data, 'task'))) &&
-      worktrees &&
-      worktrees.listed.length === 0 &&
-      worktrees.unknown.length === 0
-    ) {
-      rmSync(statusDir, { recursive: true, force: true })
-      return nothing()
+    for (const name of order) {
+      let current = get(readJson(workersFile), 'roles', name)
+      if (!string(get(current, 'dispatch')) && string(get(current, 'task'))) {
+        if (adoptStart(statusDir, name) === 'unreadable') return nothing(`cannot read whether ${name} was started`)
+        current = get(readJson(workersFile), 'roles', name)
+      }
+      const dispatch = string(get(current, 'dispatch'))
+      if (dispatch) {
+        if (get(current, 'start_incomplete') === true) return nothing(incompleteStart(statusDir, slug, name, dispatch))
+        if (name === phase) return nothing(`the ${phase} role has already started`)
+        continue
+      }
+      if (launchRole(context, name)) continue
+      if (!building) {
+        const recorded = object(get(readJson(workersFile), 'roles'))
+        const rows = listWorktrees(taskDir)
+        const worktrees = rows && partWorktrees(statusDir, rows)
+        if (
+          !Object.values(recorded).some((data) => string(get(data, 'dispatch')) || string(get(data, 'task'))) &&
+          worktrees &&
+          worktrees.listed.length === 0 &&
+          worktrees.unknown.length === 0
+        ) {
+          rmSync(statusDir, { recursive: true, force: true })
+          return nothing()
+        }
+      }
+      log(
+        NAME,
+        `continue with: ORCA_BIN=${shellQuote(orcaBin())} ORCA_TERMINAL_HANDLE=${shellQuote(parent)} node ${shellQuote(join(HERE, 'orca-start.ts'))} --part-of ${shellQuote(taskDir)} --slug ${slug} ${building ? '--phase exec' : '--resume'}`,
+      )
+      return 1
     }
-    log(
-      NAME,
-      `continue with: ORCA_BIN=${shellQuote(orcaBin())} ORCA_TERMINAL_HANDLE=${shellQuote(parent)} node ${shellQuote(join(HERE, 'orca-start.ts'))} --part-of ${shellQuote(taskDir)} --slug ${slug} --resume`,
-    )
-    return 1
+    process.stdout.write(`status_dir=${statusDir}\nrun_id=${record.run_id}\n`)
+    return 0
+  } finally {
+    releaseStart(taskDir)
   }
-  process.stdout.write(`status_dir=${statusDir}\nrun_id=${record.run_id}\n`)
-  return 0
 }
 
 const main = (argv: string[]): number => {
@@ -1804,9 +1842,11 @@ const main = (argv: string[]): number => {
   }
   if (partFlag) {
     if (!partsOf) return die(NAME, '--part-of requires a status directory')
-    if (used.some((flag) => !['--part-of', '--slug', '--request-file', '--resume'].includes(flag)))
-      return die(NAME, '--part-of takes only --slug, --request-file and --resume')
-    return startPart({ taskDir: partsOf, slug, requestFile, resume })
+    if (used.some((flag) => !['--part-of', '--slug', '--request-file', '--resume', '--phase'].includes(flag)))
+      return die(NAME, '--part-of takes only --slug, --request-file, --resume and --phase')
+    if (phase === 'exec' && (used.includes('--request-file') || resume))
+      return die(NAME, '--phase exec uses the recorded request; omit --request-file and --resume')
+    return startPart({ taskDir: partsOf, slug, requestFile, resume, phase })
   }
   if (reviewOverride !== null && !validToggle('review_mode', reviewOverride)) die(NAME, 'invalid --review-mode')
   if (phaseOverride !== null && !validToggle('phase_b', phaseOverride)) die(NAME, 'invalid --phase-b')

@@ -17,7 +17,8 @@ import { toHost, toLocal } from './orca-path.ts'
 import { nowSeconds, run } from './sys.ts'
 import { weightOf } from './weight.ts'
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, linkSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import type { OrcaCall } from './inbox.ts'
@@ -206,21 +207,47 @@ export const partConfig = (taskDir: string): PartConfig | null => {
   return { review_mode, phase_b, setup, roles }
 }
 
-const agentSettings = (role: Json | undefined): JsonObject => {
-  const settings: JsonObject = {}
-  for (const key of ['agent', 'model', 'effort']) {
-    const value = string(get(role, key))
-    if (value) settings[key] = value
+const startLock = (taskDir: string): string => join(taskDir, 'parts.lock')
+
+export const holdStart = (taskDir: string): string => {
+  const lock = startLock(taskDir)
+  const temporary = `${lock}.${randomUUID()}.tmp`
+  let wrote = false
+  try {
+    writeFileSync(temporary, `${process.pid}\n`, { flag: 'wx' })
+    wrote = true
+    linkSync(temporary, lock)
+    return ''
+  } catch {
+    let owner = ''
+    try {
+      owner = readFileSync(lock, 'utf8').trim()
+    } catch {
+      return `cannot take ${lock}; check whether the status directory is writable`
+    }
+    const pid = Number(owner)
+    const occupied = `${lock} (pid ${pid}): another start command is still running; delete the lock only if that process is not orca-start.ts`
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0)
+        return occupied
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'EPERM') return occupied
+      }
+    }
+    return `${lock} (pid ${owner || 'unknown'}): delete it and run this again`
+  } finally {
+    if (wrote) rmSync(temporary, { force: true })
   }
-  return settings
 }
 
-export const partRoles = (taskWorkers: Json | null): JsonObject | null => {
-  const role = integrationRole(taskWorkers)
-  const exec = agentSettings(roleOf(taskWorkers, role))
-  if (!exec.agent) return null
-  const reviewer = roleOf(taskWorkers, `${role}_review`)
-  return string(get(reviewer, 'dispatch')) ? { exec, exec_review: agentSettings(reviewer) } : { exec }
+export const releaseStart = (taskDir: string): void => {
+  const lock = startLock(taskDir)
+  try {
+    if (readFileSync(lock, 'utf8').trim() === String(process.pid)) rmSync(lock, { force: true })
+  } catch {
+    log(NAME, `cannot release ${lock}`)
+  }
 }
 
 export const coordinatorTerminal = (taskDir: string): string => {
