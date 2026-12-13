@@ -2206,4 +2206,144 @@ out=$(w 2>&1); rc=$?
   && ok "WT205 答えを失っても部分の決着までは受理しない" || fail "WT205 ($out)"
 teardown
 
+set_weight() {
+  jq --arg weight "$2" '.weight=$weight' "$1/workers.json" > "$1/w"
+  mv "$1/w" "$1/workers.json"
+}
+for variant in absent on off single legacy fenced; do
+  wsetup; planner_only
+  [[ "$variant" == legacy ]] || set_weight "$SD" configured
+  case "$variant" in
+    single) printf '# Plan\n' > "$SD/plan.md" ;;
+    fenced) printf '````md\n```\n## Parts\n```\n````\n' > "$SD/plan.md" ;;
+    *) printf '# Plan\n\n## Parts\n' > "$SD/plan.md" ;;
+  esac
+  case "$variant" in on|off) printf '{"split":"%s"}\n' "$variant" > "$SD/split.json" ;; esac
+  out=$(w 2>&1); rc=$?
+  if [[ "$variant" == absent ]]; then
+    [[ "$rc" -eq 3 ]] && grep -c 'completion-remediation:' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
+      grep -c '## Parts.*record-split.ts' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
+      ! grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok "WT195 答えが無ければ計画を差し戻す" || fail "WT195 ($out)"
+  else
+    case "$variant" in on|off) number=196 ;; single) number=197 ;; legacy) number=198 ;; fenced) number=202 ;; esac
+    [[ "$rc" -eq 3 ]] && grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok "WT$number 計画を受理する $variant" || fail "WT$number $variant ($out)"
+  fi
+  teardown
+done
+
+setup; design_stage "$SD" d r; set_weight "$SD" design-only; stage_msgs d r
+printf '# Plan\n' > "$SD/plan.md"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *"planned_task task=$(basename "$SD") plan=$SD/plan.md"* &&
+  "$out" == *'outcome=succeeded'* && "$out" != *unstarted_role* ]] \
+  && ok "WT199 設計だけで正常終了する" || fail "WT199 ($out)"
+teardown
+
+setup2; design_stage "$SD" a ar; set_weight "$SD" configured
+design_stage "$SD2" b br; set_weight "$SD2" design-only; stage_msgs a ar b br
+out=$(w2 2>&1); rc=$?
+[[ "$rc" -eq 9 && "$out" == *"unstarted_role task=$(basename "$SD") role=exec"* &&
+  "$out" == *"planned_task task=$(basename "$SD2") plan=$SD2/plan.md"* &&
+  "$out" != *"unstarted_role task=$(basename "$SD2")"* && "$out" != *"planned_task task=$(basename "$SD")"* ]] \
+  && ok "WT200 設計だけの行と実装待ちの行を一緒に表示する" || fail "WT200 ($out)"
+teardown2
+
+for ended in failed stopped; do
+  setup; planner_only; set_weight "$SD" design-only
+  if [[ "$ended" == failed ]]; then
+    er; msg failed
+  else
+    stop_role design
+    echo '{"ok":true,"result":{"worker":{"state":"stopped"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+  fi
+  out=$(w 2>&1); rc=$?
+  [[ "$rc" -eq 5 && "$out" != *planned_task* ]] && ok "WT201 設計役の $ended は失敗" || fail "WT201 $ended ($out)"
+  teardown
+done
+
+for state in worktree overwritten task running done; do
+  setup; design_stage "$SD" d r; set_weight "$SD" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD/received.json"
+  echo '{}' > "$SD/building.json"
+  exec_record='{"agent":"codex"}'
+  case "$state" in
+    worktree) exec_record='{"agent":"codex","worktree_id":"wt_e"}' ;;
+    task) exec_record='{"agent":"codex","worktree_id":"wt_e","task":"task_e"}' ;;
+    running|done) exec_record='{"agent":"codex","worktree_id":"wt_e","task":"task_e","dispatch":"ctx_e","terminal":"term_e"}' ;;
+  esac
+  jq --argjson exec "$exec_record" '.roles.exec=$exec' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+  if [[ "$state" == done || "$state" == running ]]; then
+    mkdir -p "$SD/roles/exec"; echo '{"status":"executing"}' > "$SD/roles/exec/status.json"
+    if [[ "$state" == done ]]; then echo '{"status":"done"}' > "$SD/roles/exec/status.json"; stage_msgs e; fi
+  fi
+  out=$(w 2>&1); rc=$?
+  case "$state" in
+    worktree|overwritten) expected=9; phrase="unstarted_role task=$(basename "$SD") role=exec" ;;
+    task) expected=2; phrase='the dispatch identity is incomplete' ;;
+    running) expected=3; phrase='' ;;
+    done) expected=0; phrase='outcome=succeeded' ;;
+  esac
+  [[ "$rc" -eq "$expected" && "$out" == *"$phrase"* && "$out" != *planned_task* ]] \
+    && ok "WT203 起動の段階に応じて待つ $state" || fail "WT203 $state ($rc $out)"
+  teardown
+done
+
+for previous in undecided not-used; do
+  setup2; design_stage "$SD2" d r; set_weight "$SD2" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD2/received.json"
+  [[ "$previous" != not-used ]] || echo '{"merged":false,"not_used":"too big"}' > "$SD2/integration-result.json"
+  export BUILD_WAIT_DIR="$SD2" BUILD_WAIT_ACTIVE="$SD"
+  cat > "$ORCA_STUB_DIR/orchestration_check.hook" <<'HOOK'
+#!/usr/bin/env bash
+[[ " $* " == *' --wait '* ]] || exit 0
+n=$(cat "$ORCA_STUB_DIR/round" 2>/dev/null || echo 0)
+n=$((n+1)); echo "$n" > "$ORCA_STUB_DIR/round"
+case "$n" in
+  1)
+    echo '{}' > "$BUILD_WAIT_DIR/building.json"
+    edit='.roles.exec={agent:"codex",worktree_id:"wt_e"}'
+    ;;
+  2) edit='.roles.exec.task="task_e"' ;;
+  3) edit='.roles.exec += {dispatch:"ctx_e",terminal:"term_e"}' ;;
+  4|5)
+    task=task_e; dispatch=ctx_e; dir="$BUILD_WAIT_DIR"; role=exec
+    if [[ "$n" -eq 5 ]]; then task=task_x; dispatch=ctx_x; dir="$BUILD_WAIT_ACTIVE"; role=design; fi
+    mkdir -p "$dir/roles/$role"
+    echo '{"status":"done"}' > "$dir/roles/$role/status.json"
+    jq -nc --arg n "$n" --arg task "$task" --arg dispatch "$dispatch"       '{ok:true,result:{runId:"run_x",deliveryId:("d"+$n),count:1,messages:[
+        {id:("m"+$n),type:"worker_done",payload:{taskId:$task,dispatchId:$dispatch,outcome:"succeeded"}}]}}'       > "$ORCA_STUB_DIR/orchestration_check"
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+jq -c "$edit" "$BUILD_WAIT_DIR/workers.json" > "$BUILD_WAIT_DIR/w"
+mv "$BUILD_WAIT_DIR/w" "$BUILD_WAIT_DIR/workers.json"
+HOOK
+  chmod +x "$ORCA_STUB_DIR/orchestration_check.hook"
+  out=$(w2 7 2>&1); rc=$?
+  [[ "$rc" -eq 0 && "$out" == *'a dispatch was added after this wait started'* && "$out" != *planned_task* ]] \
+    && ok "WT203b 待機中に起動した実装を拾う $previous" || fail "WT203b $previous ($rc $out)"
+  unset BUILD_WAIT_DIR BUILD_WAIT_ACTIVE
+  teardown2
+done
+
+for building in none new old; do
+  setup2; design_stage "$SD2" d r; set_weight "$SD2" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD2/received.json"
+  old "$SD2/run.json" "$SD2"/roles/*/status.json "$SD2/received.json"
+  [[ "$building" != none ]] || old "$SD/run.json" "$SD/roles/design/status.json"
+  [[ "$building" == none ]] || echo '{}' > "$SD2/building.json"
+  [[ "$building" != old ]] || old "$SD2/building.json"
+  out=$(ORCA_STALL_AFTER_SECONDS=$STALL w2 2 2>&1); rc=$?
+  b=$(basename "$SD2")
+  case "$building" in
+    none) [[ "$rc" -eq 8 && "$out" != *"task=$b"* ]] ;;
+    new) [[ "$rc" -eq 3 && "$out" != *"task=$b"* ]] ;;
+    old) [[ "$rc" -eq 8 && "$out" == *"unstarted_role task=$b role=exec"* ]] ;;
+  esac
+  [[ $? -eq 0 ]] && ok "WT204 停滞判定 building=$building" || fail "WT204 $building ($rc $out)"
+  teardown2
+done
+
 echo "---"; echo "failures: $fails"; exit "$fails"

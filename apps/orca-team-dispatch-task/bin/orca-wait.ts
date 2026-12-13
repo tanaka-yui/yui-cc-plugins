@@ -41,6 +41,7 @@ import {
 import { fetchBranch, remoteHead } from '../lib/remote-branch.ts'
 import { envCount, nowSeconds, runNode, sleepSeconds } from '../lib/sys.ts'
 import { switchCommand } from '../lib/terminals.ts'
+import { BUILDING_FILE, plansOnly, splitUnanswered } from '../lib/weight.ts'
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -301,7 +302,11 @@ const roleOutcome = (statusDir: string, role: string): string | null => {
 }
 // 停滞の時計の起点。人とのやりとり（human.json）は親が書くが、4-2 の例外として数える
 const taskLastChange = (statusDir: string): number =>
-  Math.max(workerLastChange(statusDir), fileMtime(join(statusDir, 'human.json')))
+  Math.max(
+    workerLastChange(statusDir),
+    fileMtime(join(statusDir, 'human.json')),
+    fileMtime(join(statusDir, BUILDING_FILE)),
+  )
 // 端末で人の答えを待つ役のうち最も新しく尋ねたもの（判定は lib/awaiting.ts の awaitingSince）
 const awaitingUser = (statusDir: string): { role: string; at: number } | null => {
   let roles: string[] = []
@@ -355,6 +360,7 @@ const dispatchedRoles = (statusDir: string): string[] =>
     .map(([role]) => role)
 const integrationRoleOf = (statusDir: string): string =>
   string(get(read(statusDir, 'workers.json'), 'integration_role')) || 'design'
+const outcomeRoleOf = (statusDir: string): string => (plansOnly(statusDir) ? 'design' : integrationRoleOf(statusDir))
 const roleSettled = (statusDir: string, role: string): boolean => (roleOutcome(statusDir, role) ?? '') !== ''
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **成果が載る見込みの無くなったタスクは失敗で決着する。**作る役（design / exec）を
@@ -370,7 +376,7 @@ const taskGivenUp = (statusDir: string): boolean => {
 // ★ **成果を載せる役がまだ起動されていなければ決着していない**（Step 3.5 の飛ばし）
 const taskSettled = (statusDir: string): boolean => {
   if (!dispatchedRoles(statusDir).every((role) => roleSettled(statusDir, role))) return false
-  return taskGivenUp(statusDir) || roleSettled(statusDir, integrationRoleOf(statusDir))
+  return taskGivenUp(statusDir) || roleSettled(statusDir, outcomeRoleOf(statusDir))
 }
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ 依頼側がまだ待っている = dispatch が在り、receipt も stopped.json も無い（orca-stop.ts の waiting と同じ問い）
@@ -401,7 +407,7 @@ const stallLines = (statusDir: string, idleMin: number, slug = basename(statusDi
     lines.push(`stalled_role task=${slug} role=${role} phase=${phase} terminal=${terminal}`)
   }
   if (!open) {
-    const integrationRole = integrationRoleOf(statusDir)
+    const integrationRole = outcomeRoleOf(statusDir)
     if (
       string(get(read(statusDir, 'workers.json'), 'roles', integrationRole, 'dispatch')) === '' &&
       !taskGivenUp(statusDir)
@@ -533,6 +539,8 @@ const verifyRole = (statusDir: string, role: string): string => {
         !readPlanResult(join(statusDir, 'plan-result.json'))
       )
         return 'plan-result.json is missing or invalid'
+      if (splitUnanswered(statusDir))
+        return "plan.md divides the work into parts (## Parts), but the user's answer is not recorded: ask as your instructions say, record it with record-split.ts, then offer again. If that section is about something else, give it another heading"
     } else if (!nonempty(join(roleDir, 'result.md'))) return 'result.md is missing or empty'
   } else if (role === 'design_review' || role === 'exec_review') {
     const prefix = role === 'exec_review' ? 'code' : 'plan'
@@ -1603,7 +1611,7 @@ const settleDir = (state: State, statusDir: string): { outcome: Outcome | null; 
   if (mine.some((entry) => (roleOutcome(entry.statusDir, entry.role) ?? '') === '')) return pending
   if (taskGivenUp(statusDir)) return { outcome: 'failed', reason: '' }
   const slug = basename(statusDir)
-  const role = integrationRoleOf(statusDir)
+  const role = outcomeRoleOf(statusDir)
   const dispatch = string(get(read(statusDir, 'workers.json'), 'roles', role, 'dispatch'))
   if (dispatch === '') {
     if (!dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
@@ -1658,6 +1666,10 @@ const finish = (state: State, outcome: Outcome): number => {
     lines.push(
       `task=${entry.task} role=${entry.role} dispatch=${entry.dispatch} status_dir=${entry.statusDir} outcome=${roleResult}${review}`,
     )
+  }
+  for (const statusDir of state.statusDirs) {
+    if (plansOnly(statusDir) && settleDir(state, statusDir).outcome === 'succeeded')
+      lines.push(`planned_task task=${basename(statusDir)} plan=${join(statusDir, 'plan.md')}`)
   }
   if (outcome === 'unstarted') {
     for (const statusDir of state.statusDirs) {
