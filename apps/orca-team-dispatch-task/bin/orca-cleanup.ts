@@ -29,9 +29,10 @@ import {
   userOwned,
 } from '../lib/orca.ts'
 import { isSplit, listWorktrees, onBranch, partDirs, partOf, partState, partWorktrees } from '../lib/parts.ts'
+import { droppedPlan, plansOnly, weightOf } from '../lib/weight.ts'
 
 import { spawnSync } from 'node:child_process'
-import { readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -98,6 +99,16 @@ const stopRun = (lines: string[]): number => {
 }
 
 const runOf = (dir: string): string => asString(get(readJson(join(dir, 'run.json')), 'run_id')) ?? ''
+const clearedFile = (dispatchDir: string, run: string): string => join(dispatchDir, `cleared-${run}.txt`)
+const dispatchIds = (workers: JsonObject | null): string[] =>
+  Object.values(asObject(workers?.roles) ?? {})
+    .flatMap((record) => [
+      get(record, 'dispatch'),
+      ...(asArray(get(record, 'superseded')) ?? []),
+      ...(asArray(get(record, 'follow_ups')) ?? []),
+    ])
+    .map((id) => asString(id))
+    .filter((id) => id !== null)
 
 const isFile = (file: string): boolean => {
   try {
@@ -442,13 +453,23 @@ const planTask = (
   unattended: boolean,
 ): TaskPlan => {
   const integrated = get(readJson(join(dir, 'integration-result.json')), 'merged') === true
-  const notSaved = prSaved && !integrated ? prSavedReasons(dir, workers, prHead) : []
-  const saved = prSaved && !integrated && notSaved.length === 0
+  const onlyPlan = plansOnly(dir)
+  const notSaved = prSaved && !integrated && !onlyPlan ? prSavedReasons(dir, workers, prHead) : []
+  const saved = prSaved && !integrated && !onlyPlan && notSaved.length === 0
   const savedProof = saved ? { pr_saved: true, ...(prHead === null ? {} : { pr_head: prHead }) } : {}
   const taskDir = partOf(dir)
   const part = taskDir ? partState(dir) : null
-  const notUsed = part?.notUsed ?? ''
+  const notUsed = part?.notUsed ?? droppedPlan(dir)
   const merged = integrated || saved || Boolean(notUsed)
+  const planReason =
+    onlyPlan && !merged
+      ? `nothing was built from its plan (${join(dir, 'plan.md')}) yet, and this record is the only copy.` +
+        (!existsSync(join(dir, 'roles', 'design', 'stopped.json')) &&
+        get(readJson(join(dir, 'roles', 'design', 'status.json')), 'status') === 'done'
+          ? ' If the user wants it built, start its exec as Step 3.5 says.'
+          : '') +
+        ` If the user does not want it, record that and plan again: node ${join(dirname(fileURLToPath(import.meta.url)), 'orca-merge.ts')} --status-dir ${dir} --not-used '<why>'`
+      : ''
   // ★ 役を全部走査する。レビューモードでは 1 タスクに複数の役（端末と worktree）が居る
   const roles = Object.entries(asObject(workers.roles) ?? {}).filter(
     ([, record]) => (asString(get(record, 'dispatch')) ?? '') !== '',
@@ -495,7 +516,7 @@ const planTask = (
     }
     planRole(role, record, listed, sink, {
       merged,
-      notSaved,
+      notSaved: planReason ? [planReason] : notSaved,
       unattended: saved || unattended,
       blockers,
       ...(identity ? { identity } : {}),
@@ -507,10 +528,13 @@ const planTask = (
   if (taskDir) reasons.push('it is removed with the record of its task')
   if (refusal !== null) reasons.push(refusal)
   if (!taskDir && refusal === null && !merged) {
-    reasons.push('the work is not merged yet, so this is the only copy of the request and result')
-    const hint = prSaved ? '' : mergedByHand(dir, workers)
-    if (hint !== '') reasons.push(hint)
-    reasons.push(...notSaved)
+    if (planReason) reasons.push(planReason)
+    else {
+      reasons.push('the work is not merged yet, so this is the only copy of the request and result')
+      const hint = prSaved ? '' : mergedByHand(dir, workers)
+      if (hint !== '') reasons.push(hint)
+      reasons.push(...notSaved)
+    }
   }
   if (refusal === null && held) {
     reasons.push(
@@ -613,18 +637,14 @@ const buildPlan = (
   // [C7] 後半。worker-retain は durable な例外を残す。記録に無い保持は他者のものか前回の自分たちのもの
   // ★ 置き換えた試行（orca-recover の --retry-of）も記録のうちである。Orca がそれを retained のまま
   //   持っていても、他者や前回の保持ではない
-  const known = new Set(
-    inputs.flatMap(({ workers }) =>
-      Object.values(asObject(workers.roles) ?? {})
-        .flatMap((record) => [
-          get(record, 'dispatch'),
-          ...(asArray(get(record, 'superseded')) ?? []),
-          ...(asArray(get(record, 'follow_ups')) ?? []),
-        ])
-        .map((id) => asString(id))
-        .filter((id) => id !== null),
-    ),
-  )
+  const known = new Set(inputs.flatMap(({ workers }) => dispatchIds(workers)))
+  try {
+    for (const id of readFileSync(clearedFile(dirname(first), run), 'utf8').split('\n')) {
+      if (id) known.add(id)
+    }
+  } catch {
+    // 読めない控えで、記録に無い worker を通さない。
+  }
   const retained = receiptArray(
     runOrca(['orchestration', 'worker-list', '--run', run, '--terminal-state', 'retained', '--json']),
     'workers',
@@ -788,15 +808,17 @@ const readPlan = (file: string): CleanupPlan | null => {
         return null
       }
     }
+    const notUsed = asString(get(item, 'not_used'))
+    if (!part && notUsed && !droppedPlan(statusDir)) return null
     if (
       offers.record.length > 0 &&
       !prSaved &&
+      !notUsed &&
       get(readJson(join(statusDir, 'integration-result.json')), 'merged') !== true
     ) {
       return null
     }
     const unattended = part && get(item, 'unattended') === true
-    const notUsed = part && asString(get(item, 'not_used'))
     plan.tasks.push({
       slug,
       status_dir: statusDir,
@@ -896,8 +918,29 @@ const removeRecord = (label: string, offer: RecordOffer, prSaved: boolean): { ok
   if (prSaved && prUrlOf(offer.path) === '') {
     return { ok: false, line: `  failed: ${label}: the pull request is not recorded` }
   }
-  if (!prSaved && get(readJson(join(offer.path, 'integration-result.json')), 'merged') !== true) {
+  if (
+    !prSaved &&
+    !droppedPlan(offer.path) &&
+    get(readJson(join(offer.path, 'integration-result.json')), 'merged') !== true
+  ) {
     return { ok: false, line: `  failed: ${label}: the work is not merged yet` }
+  }
+  const dispatchDir = dirname(offer.path)
+  const run = runOf(offer.path)
+  const ledger = clearedFile(dispatchDir, run)
+  const siblings = sameRunDirs(dispatchDir, run)
+  // ★ 先に同じ Run の記録を探す。途中で設計だけの記録が消えても、その直前に書いた控えを次の検査で拾う。
+  const hasPlan = siblings.some((dir) => dir !== offer.path) && siblings.some((dir) => weightOf(dir) === 'design-only')
+  if (hasPlan || existsSync(ledger)) {
+    try {
+      const ids = dispatchIds(asObject(readJson(join(offer.path, 'workers.json'))))
+      appendFileSync(ledger, `\n${ids.join('\n')}\n`)
+    } catch {
+      return {
+        ok: false,
+        line: `  failed: ${label}: could not record the dispatches in ${ledger}; nothing was removed`,
+      }
+    }
   }
   try {
     rmSync(offer.path, { recursive: true })

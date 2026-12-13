@@ -317,4 +317,54 @@ out=$(m 2>&1); rc=$?
   && ok "MG26・MG31 衝突では worktree を保ち、以前の不採用記録を更新" || fail "MG26・MG31 ($out)"
 teardown
 
+plan_merge_setup() {
+  setup
+  jq --arg integration "${1:-merge}" '.weight="design-only" | .integration_role="exec" |
+    .roles.exec={agent:"codex"} | .integration=$integration' "$SD/workers.json" > "$SD/w"
+  mv "$SD/w" "$SD/workers.json"
+  printf '# Plan\n' > "$SD/plan.md"
+}
+unused_plan() { node "$P/bin/orca-merge.ts" --status-dir "$SD" --not-used 'too big'; }
+
+for integration in merge pr; do
+  plan_merge_setup "$integration"
+  head_before=$(git -C "$R" rev-parse HEAD)
+  out=$(unused_plan 2>&1); rc=$?
+  [[ "$rc" -eq 0 && "$head_before" == "$(git -C "$R" rev-parse HEAD)" ]] &&
+    jq -e '.merged==false and .not_used=="too big" and .branch=="orca/s" and .base=="main"' "$SD/integration-result.json" >/dev/null \
+    && ok "MG33 設計だけを使わないと記録する $integration" || fail "MG33 $integration ($out)"
+  teardown
+done
+
+for variant in open unreadable; do
+  plan_merge_setup
+  if [[ "$variant" == open ]]; then
+    jq '.roles.design_review={task:"task_r",dispatch:"ctx_r"}' "$SD/workers.json" > "$SD/w"
+    mv "$SD/w" "$SD/workers.json"
+    why=design_review
+  else echo broken > "$SD/received.json"; why='cannot read the dispatch state'; fi
+  out=$(unused_plan 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"$why"* && ! -e "$SD/integration-result.json" ]] \
+    && ok "MG34 計画段階が決着するまで不採用を記録しない $variant" || fail "MG34 $variant ($out)"
+  teardown
+done
+
+plan_merge_setup; echo '{}' > "$SD/building.json"
+out=$(unused_plan 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'only for a part'* && ! -e "$SD/integration-result.json" ]] \
+  && ok "MG35 実装開始後は計画の不採用を記録しない" || fail "MG35 ($out)"
+teardown
+
+plan_merge_setup
+echo '{"merged":false,"not_used":"too big","branch":"orca/s","base":"main"}' > "$SD/integration-result.json"
+echo '{}' > "$SD/building.json"
+jq '.roles.exec=.roles.design | .roles.exec.task="task_e" | .roles.exec.dispatch="ctx_e"' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+cp -R "$SD/roles/design" "$SD/roles/exec"
+echo '["worker_done|task_x|ctx_x|succeeded","worker_done|task_e|ctx_e|succeeded"]' > "$SD/received.json"
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && in_main && jq -e '.merged==true and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG36 実装を始めた後の merge は不採用記録を書き換える" || fail "MG36 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

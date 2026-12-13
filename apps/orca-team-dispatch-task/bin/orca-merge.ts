@@ -1,11 +1,12 @@
 // worker の成果を親ブランチへ取り込む。資源は消さない。
-// Usage: node orca-merge.ts --status-dir <d> [--allow-unreviewed]
+// Usage: node orca-merge.ts --status-dir <d> [--allow-unreviewed | --not-used <reason>]
 // Exit: 0 = merge 済み（冪等）/ 1 = 未 merge / 2 = 使用法エラー
 import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get } from '../lib/json.ts'
-import { isSplit, partOf } from '../lib/parts.ts'
+import { isSplit, partOf, partState } from '../lib/parts.ts'
 import { run, runNode } from '../lib/sys.ts'
+import { plansOnly, settledPlan } from '../lib/weight.ts'
 
 import { readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -116,16 +117,27 @@ const main = (argv: string[]): number => {
   const part = partOf(statusDir)
   const resultFile = join(statusDir, 'integration-result.json')
   if (notUsed !== undefined) {
-    if (!part) return die(NAME, '--not-used is only for a part of a split task')
+    if (!part && !plansOnly(statusDir))
+      return die(NAME, '--not-used is only for a part of a split task, or for a task that has nothing but its plan')
+    if (!part && !settledPlan(statusDir)) {
+      const { open } = partState(statusDir)
+      log(
+        NAME,
+        open.length
+          ? `still open: ${open.join(', ')}; run orca-wait.ts for this task, or stop the role, first`
+          : `cannot read the dispatch state in ${statusDir}`,
+      )
+      return 1
+    }
     if (get(readJson(resultFile), 'merged') === true) {
       log(NAME, 'already merged')
       return 1
     }
-    const role = value(workersFile, 'integration_role')
+    const role = part ? value(workersFile, 'integration_role') : 'design'
     const branch = value(workersFile, 'roles', role, 'branch')
     const base = value(workersFile, 'integration_branch')
     if (persist(resultFile, { merged: false, not_used: notUsed, branch, base })) return 0
-    log(NAME, `could not record why the part was left out in ${resultFile}`)
+    log(NAME, `could not record why the ${part ? 'part' : 'plan'} was left out in ${resultFile}`)
     return 1
   }
   try {

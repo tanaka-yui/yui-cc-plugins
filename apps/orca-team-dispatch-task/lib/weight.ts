@@ -1,6 +1,6 @@
 import { readJson } from './fs.ts'
 import { asString, get } from './json.ts'
-import { splitOf, taskDivides } from './parts.ts'
+import { partState, splitOf, taskDivides } from './parts.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -33,3 +33,12 @@ export const plansOnly = (statusDir: string): boolean => {
 
 export const splitUnanswered = (statusDir: string): boolean =>
   asksSplit(weightOf(statusDir)) && taskDivides(statusDir) && splitOf(statusDir) === ''
+
+export const settledPlan = (statusDir: string): boolean => {
+  if (!plansOnly(statusDir)) return false
+  const state = partState(statusDir)
+  return state.state === 'not_started' && state.open.length === 0
+}
+
+export const droppedPlan = (statusDir: string): string =>
+  settledPlan(statusDir) ? (asString(get(readJson(join(statusDir, 'integration-result.json')), 'not_used')) ?? '') : ''

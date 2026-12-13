@@ -19,6 +19,7 @@ import { failureDetail, receiptOk, runOrca } from '../lib/orca.ts'
 import { isSplit, partDirs, partState } from '../lib/parts.ts'
 import { currentBranch, run } from '../lib/sys.ts'
 import { issueOfSlug, terminalRows, terminalTable } from '../lib/terminals.ts'
+import { plansOnly } from '../lib/weight.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -60,7 +61,7 @@ const designStatus = (statusDir: string): number => {
   const status = existsSync(join(roleDir, 'stopped.json'))
     ? 'stopped'
     : asString(get(readJson(join(roleDir, 'status.json')), 'status')) || 'missing'
-  process.stdout.write(`${status}\n`)
+  process.stdout.write(`${status === 'done' && plansOnly(statusDir) ? 'design-only' : status}\n`)
   return 0
 }
 

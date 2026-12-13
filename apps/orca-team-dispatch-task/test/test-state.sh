@@ -254,4 +254,18 @@ out=$(st parts --status-dir "$SD" 2>&1); rc=$?
   && ok 'OS19 答えを失っても部分を表示する' || fail "OS19 ($out)"
 teardown
 
+setup; weighted_plan
+jq '.weight="design-only"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+echo '{"status":"done"}' > "$SD/roles/design/status.json"
+a=$(st design-status --status-dir "$SD")
+echo '{}' > "$SD/building.json"
+b=$(st design-status --status-dir "$SD")
+echo '{}' > "$SD/roles/design/stopped.json"
+c=$(st design-status --status-dir "$SD")
+rm "$SD/building.json" "$SD/roles/design/stopped.json"; weighted_plan
+d=$(st design-status --status-dir "$SD")
+[[ "$a/$b/$c/$d" == design-only/done/stopped/done ]] \
+  && ok "OS18 設計だけの状態を表示する" || fail "OS18 ($a/$b/$c/$d)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

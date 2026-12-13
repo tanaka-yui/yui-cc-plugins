@@ -1,4 +1,4 @@
-import { asksSplit, BUILDING_FILE, plansOnly, weightOf } from '../../lib/weight.ts'
+import { asksSplit, BUILDING_FILE, droppedPlan, plansOnly, settledPlan, weightOf } from '../../lib/weight.ts'
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -31,4 +31,31 @@ test('WG1: 重さを読み、実装の開始前だけ設計だけとして扱う
   }
   writeFileSync(workers, '{"weight":"configured"}')
   assert.equal(plansOnly(dir), false)
+})
+
+test('不採用は記録を読める決着済みの計画だけに効く', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'weight-plan-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const receipts = join(dir, 'received.json')
+  writeFileSync(
+    join(dir, 'workers.json'),
+    JSON.stringify({
+      weight: 'design-only',
+      roles: { design: { task: 'task_d', dispatch: 'ctx_d' }, exec: { agent: 'codex' } },
+    }),
+  )
+  writeFileSync(join(dir, 'run.json'), '{"run_id":"run_x"}')
+  writeFileSync(join(dir, 'integration-result.json'), '{"not_used":"too big"}')
+  assert.equal(settledPlan(dir), false)
+  assert.equal(droppedPlan(dir), '')
+  writeFileSync(receipts, '["worker_done|task_d|ctx_d|succeeded"]')
+  assert.equal(settledPlan(dir), true)
+  assert.equal(droppedPlan(dir), 'too big')
+  writeFileSync(receipts, 'broken')
+  assert.equal(settledPlan(dir), false)
+  assert.equal(droppedPlan(dir), '')
+  writeFileSync(receipts, '["worker_done|task_d|ctx_d|succeeded"]')
+  writeFileSync(join(dir, BUILDING_FILE), '{}')
+  assert.equal(settledPlan(dir), false)
+  assert.equal(droppedPlan(dir), '')
 })

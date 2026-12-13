@@ -1519,4 +1519,131 @@ plan --status-dir "$SD"
   "$OUT" != *'offer record:'* ]] && ok "CL73 答えを失っても開いている部分を先に片付ける" || fail "CL73 ($OUT / $ERR)"
 teardown
 
+plan_only_task() {
+  task p false
+  edit p '.weight="design-only" | .integration_role="exec" | .roles.design.task="task_p" | .roles.exec={agent:"codex"}'
+  PD=$(sd p)
+  mkdir -p "$PD/roles/design"
+  echo '["worker_done|task_p|ctx_p-design|succeeded"]' > "$PD/received.json"
+  echo '{"status":"done"}' > "$PD/roles/design/status.json"
+  printf '# Plan\n' > "$PD/plan.md"
+}
+ignore_plan() {
+  node "$P/bin/orca-merge.ts" --status-dir "$PD" --not-used 'too big'
+}
+own() { echo user_owned > "$ORCA_STUB_DIR/workers/ctx_$1-design.owner"; }
+
+world; plan_only_task
+plan --status-dir "$PD"
+base_offer=$(pj '.tasks[0].offers')
+[[ "$RC" -eq 0 && "$OUT" == *'Step 3.5'* && "$OUT" == *'--not-used'* &&
+  "$OUT" != *'the work is not merged yet, so this is the only copy'* &&
+  "$(pj '[.tasks[0].offers.terminal|length]')" == '[1]' &&
+  "$(pj '[.tasks[0].offers.worktree,.tasks[0].offers.record]')" == '[[],[]]' ]] \
+  && ok "CL67 計画だけなら端末だけを提示する" || fail "CL67 ($OUT / $ERR)"
+plan --status-dir "$PD" --pr-saved "$PD"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].offers')" == "$base_offer" ]] \
+  && ok "CL67 PR の指定でも計画を保持する" || fail "CL67 pr-saved ($OUT / $ERR)"
+for status in failed stopped; do
+  if [[ "$status" == failed ]]; then
+    echo '{"status":"error"}' > "$PD/roles/design/status.json"
+    echo '["worker_done|task_p|ctx_p-design|failed"]' > "$PD/received.json"
+  else
+    echo '{}' > "$PD/roles/design/stopped.json"
+    echo '[]' > "$PD/received.json"
+  fi
+  plan --status-dir "$PD"
+  [[ "$RC" -eq 0 && "$OUT" == *'--not-used'* && "$OUT" != *'Step 3.5'* ]] \
+    && ok "CL67 $status の計画を実装へ案内しない" || fail "CL67 $status ($OUT / $ERR)"
+done
+teardown
+
+for status in done failed; do
+  world; plan_only_task
+  if [[ "$status" == failed ]]; then
+    echo '{"status":"error"}' > "$PD/roles/design/status.json"
+    echo '["worker_done|task_p|ctx_p-design|failed"]' > "$PD/received.json"
+    id=CL70
+  else id=CL68; fi
+  if ignore_plan 2>"$T/drop.err"; then
+    plan --status-dir "$PD"
+    [[ "$RC" -eq 0 && "$OUT" == *'not used: too big'* &&
+      "$OUT" == *'offer terminal (design)'* && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] &&
+      { run --plan "$PLAN_FILE" --approve p:terminal --approve p:worktree --approve p:record
+        [[ "$RC" -eq 0 && ! -e "$PD" ]]; } \
+      && ok "$id 使わないと決めた設計を片付ける" || fail "$id ($OUT / $ERR)"
+  else fail "$id ($(cat "$T/drop.err"))"; fi
+  teardown
+done
+
+world; plan_only_task
+echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+plan --status-dir "$PD"
+echo '{}' > "$PD/building.json"
+run --plan "$PLAN_FILE" --approve p:terminal
+[[ "$RC" -eq 1 && "$ERR" == *'could not read the cleanup plan'* && -z "$(mutations)" ]] \
+  && ok "CL69 実装開始後は以前の片付け計画を実行しない" || fail "CL69 ($OUT / $ERR)"
+for state in worktree overwritten; do
+  if [[ "$state" == worktree ]]; then edit p '.roles.exec.worktree_id="wt_partial"'
+  else edit p 'del(.roles.exec.worktree_id)'; fi
+  plan --status-dir "$PD"
+  [[ "$RC" -eq 0 && "$OUT" != *'offer worktree'* && "$OUT" != *'offer record:'* ]] \
+    && ok "CL69b 実装起動の途中は以前の不採用記録を使わない $state" || fail "CL69b $state ($OUT / $ERR)"
+done
+teardown
+
+for first in a p legacy; do
+  world; task a; own a; plan_only_task
+  case "$first" in
+    p)
+      echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+      own p; removed=p; remaining=a ;;
+    legacy) edit p 'del(.weight)'; removed=a; remaining=p ;;
+    *) removed=a; remaining=p ;;
+  esac
+  plan --status-dir "$(sd a)" --status-dir "$PD"
+  run --plan "$PLAN_FILE" --approve "$removed:worktree" --approve "$removed:record"
+  first_rc=$RC; ledger="$REPO/.dispatch/cleared-run_x.txt"
+  plan --status-dir "$(sd "$remaining")"
+  if [[ "$first_rc" -eq 0 && "$first" == legacy && "$RC" -eq 1 && ! -e "$ledger" && "$ERR" == *ctx_a-design* ]] ||
+    [[ "$first_rc" -eq 0 && "$first" != legacy && "$RC" -eq 0 && "$(sed '/^$/d' "$ledger" 2>/dev/null)" == "ctx_$removed-design" ]]; then
+    ok "CL71 同じ Run の残りを片付ける $first"
+  else fail "CL71 $first ($first_rc/$RC $OUT / $ERR)"; fi
+  teardown
+done
+
+world; task a; task b; plan_only_task
+echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+for slug in p a b; do own "$slug"; done
+plan --status-dir "$PD" --status-dir "$(sd a)" --status-dir "$(sd b)"
+run --plan "$PLAN_FILE" --approve p:worktree --approve p:record
+p_rc=$RC
+plan --status-dir "$(sd a)" --status-dir "$(sd b)"
+run --plan "$PLAN_FILE" --approve a:worktree --approve a:record
+a_rc=$RC
+plan --status-dir "$(sd b)"
+ledger="$REPO/.dispatch/cleared-run_x.txt"
+[[ "$p_rc/$a_rc/$RC" == 0/0/0 && "$(sed '/^$/d' "$ledger" 2>/dev/null | paste -sd ' ' -)" == 'ctx_p-design ctx_a-design' ]] \
+  && ok "CL71b 設計だけを先に片付けても控えを継続する" || fail "CL71b ($p_rc/$a_rc/$RC $OUT / $ERR)"
+teardown
+
+world; task a; task b; plan_only_task; own a; own b
+plan --status-dir "$(sd a)" --status-dir "$(sd b)" --status-dir "$PD"
+for slug in a b; do jq --arg slug "$slug" '.tasks |= map(select(.slug==$slug))' "$PLAN_FILE" > "$T/plan-$slug.json"; done
+(node "$CLEANUP" run --plan "$T/plan-a.json" --approve a:record > "$T/a.out" 2>&1) & child_a=$!
+(node "$CLEANUP" run --plan "$T/plan-b.json" --approve b:record > "$T/b.out" 2>&1) & child_b=$!
+wait "$child_a"; a_rc=$?; wait "$child_b"; b_rc=$?
+ledger="$REPO/.dispatch/cleared-run_x.txt"
+[[ "$a_rc/$b_rc" == 0/0 && "$(sed '/^$/d' "$ledger" 2>/dev/null | sort | paste -sd ' ' -)" == 'ctx_a-design ctx_b-design' ]] \
+  && ok "CL71c 同時に記録を消しても両方を控える" || fail "CL71c ($a_rc/$b_rc $(cat "$T/a.out" "$T/b.out"))"
+teardown
+
+world; task a; plan_only_task
+mkdir "$REPO/.dispatch/cleared-run_x.txt"
+plan --status-dir "$(sd a)" --status-dir "$PD"
+run --plan "$PLAN_FILE" --approve a:record
+[[ "$RC" -eq 1 && -d "$(sd a)" && "$OUT" == *'failed: dispatch record'* && "$OUT" == *'nothing was removed'* ]] \
+  && ok "CL72 控えが書けなければ記録を残す" || fail "CL72 ($OUT / $ERR)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"
