@@ -764,4 +764,51 @@ for mode in replaced detached unlisted; do
   teardown
 done
 
+# RC56: ★ **作業の途中で失われた worker は置き換える。**何も差し出さず error も書かないまま agent が終わると、Orca は
+#       worker を failed、dispatch も failed と言う（2026-12-13 の実機: 週次上限で終わった design。stage は
+#       process_exited、lastFailure は "The worker's agent exited"）。3.33.0 までは「nothing is owed yet」で何もしなかった
+working() { echo '{"status":"executing"}' > "$SD/roles/design/status.json"; }
+lost() {
+  jq -nc '{ok:true,result:{worker:{state:"failed",stage:"process_exited"},
+    dispatch:{status:"failed",lastFailure:"The worker\u0027s agent exited"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+}
+setup; working; lost
+out=$(rec 2>&1); rc=$?
+ws=$(grep 'worker-start' "$ORCA_STUB_DIR/calls.log" | head -1)
+[[ "$rc" -eq 0 && "$ws" == *'--retry-of ctx_old'* && "$ws" == *'--task task_x'* && "$ws" == *'--run run_x'* ]] \
+  && [[ "$(did_)" == ctx_new && "$(gen)" -eq 2 && "$(jq -c '.roles.design.superseded' "$SD/workers.json")" == '["ctx_old"]' ]] \
+  && [[ "$out" == *"ended in the middle of its work"* && "$out" == *"The worker's agent exited"* ]] \
+  && ok "RC56 作業の途中で失われた worker を置き換える" || fail "RC56 (rc=$rc ws=$ws out=$out)"
+teardown
+
+# RC57: 生きている間は何もしない（何も負っていないので nudge もしない）
+setup; working; show active
+out=$(rec 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'nothing is owed yet'* ]] \
+  && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" && [[ "$(did_)" == ctx_old && "$(gen)" -eq 1 ]] \
+  && ok "RC57 作業中の生きている worker には何もしない" || fail "RC57 (rc=$rc out=$out)"
+teardown
+
+# RC58: ★ **確認できない間は置き換えない**（RC3 と同じ。fence が先）
+setup; working; show outcome_unknown
+out=$(rec 2>&1); rc=$?
+[[ "$out" == *"'outcome_unknown'"* ]] && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" \
+  && [[ "$(did_)" == ctx_old && "$(gen)" -eq 1 ]] \
+  && ok "RC58 確認できない worker は置き換えない" || fail "RC58 (rc=$rc out=$out)"
+teardown
+
+# RC59: --dry-run は判断だけを出す
+setup; working; lost
+out=$(rec --dry-run 2>/dev/null)
+[[ "$out" == *'design: replace the lost worker'* ]] && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" \
+  && [[ "$(did_)" == ctx_old ]] && ok "RC59 --dry-run は失われた worker も置き換えない" || fail "RC59 ($out)"
+teardown
+
+# RC60: ユーザーが止めた役は、作業の途中でも生き返らせない（RC16 と同じ）
+setup; working; lost; echo '{}' > "$SD/roles/design/stopped.json"
+out=$(rec 2>&1); rc=$?
+[[ "$out" == *'stopped by the user'* ]] && ! grep -q 'worker-start' "$ORCA_STUB_DIR/calls.log" \
+  && ok "RC60 止めた役は作業の途中でも置き換えない" || fail "RC60 (rc=$rc out=$out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

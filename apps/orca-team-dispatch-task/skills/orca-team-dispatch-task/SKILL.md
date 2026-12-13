@@ -1065,8 +1065,9 @@ What else differs:
 
 A worker that has offered its work, or written `error`, still owes a `worker_done`. **Orca
 will not let the parent send that on its behalf**, so if the agent process is gone, nobody
-can — the work is finished but the task never settles. This decides what to do about it, one
-role at a time:
+can — the work is finished but the task never settles. A worker that ended before it offered
+anything owes nothing, but its task cannot finish without a worker either. This decides what to
+do about both, one role at a time:
 
 ```bash
 : "${SD:?set SD to the exact status_dir printed in Step 2}"
@@ -1082,6 +1083,16 @@ narrow on purpose:
 - **Proven `failed` or `stopped`** → it starts a replacement on the *same* task with
   `--retry-of`, raises the generation, and drops the old completion record so the new worker
   offers again with a fresh nonce.
+- **Lost in the middle of its work** — the role has offered nothing and written no `error`, its
+  `status.json` still says `starting` or `executing`, and Orca proves its worker `failed` or
+  `stopped`: its agent ended without reporting (a usage limit, a crash, a closed terminal) → it
+  starts a replacement on the same task the same way. While Orca reports that worker alive, or
+  cannot say, nothing is owed and it does nothing. The replacement works in the same worktree
+  and status dir, so whatever the lost worker left there is still in place. **It is not told
+  about that work**: it gets the task's original instructions. When the lost worker left a plan
+  or review files to continue from, tell the replacement with Orca mail to the new dispatch this
+  prints (`orchestration send --to dispatch:<id>`): name the files, and the number of the next
+  review round so that the earlier rounds are kept. Never type into its terminal.
 - **A start that did not complete** — the role's latest attempt never became ready, and Step 2,
   Step 3.5 or this block marked it `start_incomplete` → once Orca proves it `failed` or
   `stopped`, it releases the terminal that start still owns with `orchestration worker-release`
@@ -1129,6 +1140,42 @@ handle in `worktree_terminals`. Then remove the parked file, rerun recover, and 
 
 Run it when Step 3 reports exit 4, when a task sits unfinished with no worker left, when Step 2
 or Step 3.5 says a start did not complete, or when the wait says a worker is `start_unknown`.
+
+### Taking over after the parent terminal was replaced
+
+Every script here calls Orca as the parent terminal recorded in `run.json`. When your own session
+was restarted or resumed and its Orca terminal handle changed, that record names a terminal that
+no longer exists: the wait exits 4 and says that Orca refuses the recorded parent terminal, and
+Step 3.5 says that the Run is not coordinated by this terminal. Take the dispatch over from the
+terminal you are in:
+
+```bash
+: "${SD:?set SD to the exact status_dir printed in Step 2}"
+: "${PLUGIN:?run the block at the top of this file first}"
+# One --status-dir per task of this Run. Repeat the flag for every further task.
+node "$PLUGIN/bin/orca-rebind.ts" --status-dir "$SD" --dry-run
+```
+
+Read what it says it would do, then run it again without `--dry-run` to act. It makes this
+terminal the coordinator of the Run with `orchestration run-use` and records this terminal in
+each `run.json`. **This is the only use of `run-use` for a dispatch you started; never run it by
+hand.** It refuses, and changes nothing, when:
+
+- **The recorded terminal is still open** → run the wait there, or close that terminal first.
+  Taking a Run from a live terminal stops the wait that runs in it.
+- **Orca cannot confirm that the terminal is closed** → it does not guess.
+- **This terminal already coordinates another Run** → `run-use` keeps only the Run it names, so
+  the other Run would lose its mailbox. Open another Orca terminal and run it there.
+- **The status dir is a part of a split task** → the worker that coordinates the parts takes
+  that Run over by itself.
+
+A status dir of the same Run that was left out keeps the old terminal: run it again with that
+status dir, and it only corrects the record.
+
+Then start the wait again, as in Step 3. A batch that an earlier wait kept in
+`pending-batch.json` was taken before the takeover, and Orca no longer accepts its
+acknowledgement. The wait handles its messages as usual, says that it drops the batch, and
+carries on. A worker that was lost while nobody waited makes the wait exit 4: recover it as above.
 
 ## Step 3.5: Start the exec phase when `phase_b` is on
 

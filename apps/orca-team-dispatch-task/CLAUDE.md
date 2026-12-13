@@ -18,7 +18,7 @@ Orca の worktree で N タスクを worker に並列実行させるプラグイ
 入口はすべて TypeScript。`bin/orca-start.ts`（worktree + Task を用意し、`worker-start` で Orca に
 端末起動を依頼する。端末自体は Orca が作る）/ `bin/orca-wait.ts`（`worker_done` を待つ。
 成功 0 / 失敗 5）/ `bin/orca-wake.ts`（役の端末へ 1 行入力してアイドルな worker を起こす）/
-`bin/orca-stop.ts`（役の停止と停滞の時計の数え直し）/ `bin/orca-merge.ts`（成果を親ブランチへ。
+`bin/orca-stop.ts`（役の停止と停滞の時計の数え直し）/ `bin/orca-rebind.ts`（入れ替わった親端末からの引き継ぎ）/ `bin/orca-merge.ts`（成果を親ブランチへ。
 **資源は消さない**）/ `bin/orca-cleanup.ts`（Step 5 の判定 `plan`、Step 6 の実行 `run`、後片付けのモードの `auto` / `sweep`）/
 `skills/.../scripts/report-status.ts`（worker が status を書く口）/
 `skills/.../scripts/config-resolve.ts` と `config-edit.ts`（設定の入口）。設定の定義は `lib/config.ts`。
@@ -480,6 +480,37 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   **確認できないものには何もしない**（fence が先）。起動が終わらなかった役も、失敗が証明されたら
   同じ Task へ置き換え、置き換えた dispatch を superseded に残す（[C7] と待機がそれを既知として扱う。
   回帰は test-recover.sh の RC17-22、test-cleanup.sh の CL27、test-wait.sh の WT102）
+- **作業の途中で失われた worker も置き換える**（3.33.1）。何も差し出さず `error` も書かないまま agent が終わった役は
+  何も負っていないので、3.33.0 までの `orca-recover.ts` は Orca に尋ねもせず「nothing is owed yet」で終わった。待機は
+  その役で exit 4 になり SKILL.md は回復を案内するのに、置き換える手段が無かった（2026-12-13、weight-and-split-ask の
+  design が Claude の週次上限で終わった。Orca 1.4.306 の worker-show は worker の state `failed`・stage
+  `process_exited`、dispatch の status `failed`・lastFailure「The worker's agent exited」、liveness `exited`。
+  workers.json に `start_incomplete` を手で書いて置き換えた）。status.json が `starting` / `executing` の役に限って
+  Orca に尋ね、`failed` / `stopped` が証明されたときだけ同じ `replace()` を通す。この判定は「Orca 側が既に terminal」
+  の分岐より先に置く — 報告せずに終わった worker の dispatch を Orca は failed で閉じるので、あとに置くと届かない。
+  worker は失敗を自分で報告するとき worker_done より先に status.json へ error を書く（指示文）ので、error が無いことを
+  「報告していない」の根拠にする。status の記録が無い役は今までどおり触らない（RC6 / RC22）。**replacement は前の worker の
+  作業を知らされない**（元の指示文を受け取り、レビューは round 1 から数える）。2026-12-13 は親が新しい dispatch へメールで
+  計画と指摘の場所、次の round 番号を伝えて続きから始めさせた。SKILL.md はそれを親の手順として書く。回帰は RC56-60
+- **親端末が入れ替わった dispatch は `bin/orca-rebind.ts` で引き継ぐ**（3.33.1）。親の会話が再開されると Orca の端末の
+  handle が変わることがある（2026-12-13: 同じ pane のまま handle が変わり、古い handle への `terminal show` は rc=1 と
+  `terminal_handle_stale`、`check --terminal <古い handle> --run … --peek` は `stable_pane_required`。`run-show` の
+  `coordinator_handle` は古いまま）。待機・回復・続きの段は run.json の `parent_handle` で Orca を呼ぶので全部止まり、
+  手順は `--auto` の `lib/auto-coordinator.ts` にしか無かった。入口は (1) 記録の端末と Orca の coordinator が閉じたと
+  証明できること（stale か connected でない。auto-coordinator と同じ読み方）、(2) この端末がほかの Run を coordinate
+  していないこと（`run-list` を `nextCursor` で最後まで読む。`--limit` は 100 まで）を確かめてから `run-use` し、
+  渡した status dir の run.json を書き換える。手で起こした dispatch の親端末について、上の「`run-use` で束縛を移さない」の例外はこれだけで（まとめ役は `lib/parts.ts`、`--auto` は `lib/auto-coordinator.ts`）、理由（ほかの Run の
+  束縛が外れる）は (2) が受け持つ。Orca が既にこの端末を coordinator と言うときは記録だけ直す（`run-use` のあとで
+  書けなかったとき、status dir をあとから渡したとき）。部分の status dir は断る（`holdParts` の仕事）。
+  **引き継ぐ前の batch は ack できない**: `run-use` は consumer generation を上げ、Orca は前の generation の Delivery への
+  `--ack` を `consumer_fenced`（「This mailbox Delivery belongs to a fenced consumer generation.」）で断り続ける。
+  2026-12-13 は、引き継いだあとの待機が pending-batch.json の escalation 3 件を処理しては「ack transport failed」で
+  exit 4 を繰り返し、ファイルを手で退避した。`orca-wait.ts` の `ackFenced` は、ack が `consumer_fenced` で、かつ
+  `run-show` の coordinator がこの待機の親端末のときだけ batch を捨てて進む（consuming check が既読にしているので ack は
+  要らない）。coordinator が別の端末なら fence されているのはこの待機なので進まない。親端末への check / ack が
+  `stable_pane_required` / `terminal_handle_stale` / `consumer_fenced` で断られたら、待機は理由と `orca-rebind.ts` の
+  呼び出しを言い（`sayParentGone`）、`orca-start.ts` の `coordinates` も同じ入口を案内する。回帰は `test-rebind.sh` の
+  RB1-10、`test-wait.sh` の WT18h-j
 - **brainstorm の質問先は `ask_via` で選ぶ**（既定 `terminal`）。`terminal` の design は自分の端末に質問を書いて
   ターンを終え、ユーザーはその端末で答える。`parent` は `orchestration ask` でブロックし、親が
   `orchestration reply --id <msg_id>` で答える（exit 6）。2026-09-24 の logi-app で、文書は「端末で尋ねる」、

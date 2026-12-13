@@ -15,6 +15,11 @@
 //   2 つの手段を見せて止まる。--adopt は「動いている」: その端末を記録して start_incomplete を外す。--restart は
 //   「動いていない」: worker-stop で fence し、Orca が stopped と言うのを確かめてから置き換える。どちらも --role で
 //   1 役を名指しし、起動が終わらなかった役（start_incomplete）にだけ効く
+// ★ **作業の途中で失われた worker も置き換える。**何も差し出さず error も書かないまま agent が終わった役（利用上限・
+//   クラッシュ・閉じた端末）は、何も負っていないので、3.33.0 までは「nothing is owed yet」と言って何もしなかった。
+//   待機は exit 4 でこのスクリプトを案内するのに、置き換える手段が無かった（2026-12-13、weight-and-split-ask の design が
+//   Claude の週次上限で終わり、workers.json に start_incomplete を手で書いて置き換えた）。Orca が failed か stopped と
+//   証明したときだけ同じ Task へ置き換える。生きている間と、確認できない間は、今までどおり何もしない
 import { die, log } from '../lib/cli.ts'
 import { startIncomplete } from '../lib/dispatch.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
@@ -500,6 +505,7 @@ const main = (argv: string[]): number => {
       continue
     }
     const phase = incomplete ? '' : phaseOf(roleDir)
+    let midWork = false
     if (!incomplete) {
       // ★ **その役に「まだ送るべきもの」があるか。**無いなら回復するものも無い。
       //   成功系は completion.json が settled でないこと、失敗系は status.json = error である
@@ -508,7 +514,10 @@ const main = (argv: string[]): number => {
         log(NAME, `${name}: already settled locally; nothing is owed`)
         continue
       }
-      if (phase === '' && status !== 'error') {
+      // ★ 何も負っていない役は、作業中だと記録された役（starting / executing）だけ Orca に生死を尋ねる。
+      //   status の記録が無い役は、何を始めたのか分からないので今までどおり触らない
+      midWork = phase === '' && status !== 'error'
+      if (midWork && status !== 'starting' && status !== 'executing') {
         log(NAME, `${name}: nothing is owed yet (phase '${phase || 'none'}', status '${status || 'none'}')`)
         continue
       }
@@ -589,6 +598,28 @@ const main = (argv: string[]): number => {
         continue
       }
       releaseFailedStart(role)
+      if (!replace(statusDir, parent, run, role)) rc = 1
+      continue
+    }
+
+    if (midWork) {
+      // ★ **何も負っていない役は、失われたことが証明されたときだけ置き換える。**worker は失敗を自分で報告するとき、
+      //   worker_done より先に status.json へ error を書く（orca-start.ts の指示文）。error が無いまま Orca が failed /
+      //   stopped と言うのは、報告せずに agent が終わったということである。そのとき Orca は dispatch も failed で
+      //   閉じるので、下の「Orca 側が既に terminal」の分岐より先に見る（あちらは完了を負った役の話で、置き換えない）
+      if (state !== 'failed' && state !== 'stopped') {
+        log(NAME, `${name}: nothing is owed yet (phase 'none', Orca reports the worker as '${state || 'unknown'}')`)
+        continue
+      }
+      if (dryRun) {
+        say(`${name}: replace the lost worker`)
+        continue
+      }
+      const reason = asString(get(shown.json, 'result', 'dispatch', 'lastFailure')) ?? ''
+      log(
+        NAME,
+        `${name}: its worker ended in the middle of its work without reporting (Orca reports '${state}'${reason === '' ? '' : `: ${reason}`}); replacing it on the same task`,
+      )
       if (!replace(statusDir, parent, run, role)) rc = 1
       continue
     }

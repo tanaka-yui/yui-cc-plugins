@@ -188,6 +188,42 @@ out=$(w 2>&1); rc=$?
 [[ "$rc" -eq 4 && "$out" == *"ack transport failed; the batch will replay"* ]] \
   && ok "WT18c ack transport failure は 4" || fail "WT18c (rc=$rc out=$out)"; teardown
 
+# WT18h: ★ **Run を引き継ぐ前に受け取った batch は、ack できなくても処理済みとして捨てる。**run-use は consumer
+#        generation を上げ、Orca は前の generation の Delivery への ack を consumer_fenced で断り続ける（2026-12-13 の
+#        実機: 引き継いだあとの待機が、同じ pending-batch.json で exit 4 を繰り返した）。この待機の親端末が今の
+#        coordinator だと Orca が言うときだけ進む
+fenced_ack() {
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [[ " $* " == *" --ack "* ]]; then' \
+    '  echo "{\"ok\":false,\"error\":{\"code\":\"consumer_fenced\",\"message\":\"This mailbox Delivery belongs to a fenced consumer generation.\"}}" > "$ORCA_STUB_DIR/orchestration_check"' \
+    '  echo 1 > "$ORCA_STUB_DIR/orchestration_check.rc"; : > "$ORCA_STUB_DIR/acked"' \
+    'elif [[ -e "$ORCA_STUB_DIR/acked" ]]; then' \
+    '  echo "{\"ok\":true,\"result\":{\"runId\":\"run_x\",\"count\":0,\"messages\":[]}}" > "$ORCA_STUB_DIR/orchestration_check"' \
+    '  rm -f "$ORCA_STUB_DIR/orchestration_check.rc"' \
+    'fi' > "$ORCA_STUB_DIR/orchestration_check.hook"
+  chmod +x "$ORCA_STUB_DIR/orchestration_check.hook"
+  jq -nc --arg h "$1" '{ok:true,result:{run:{id:"run_x",coordinator_handle:$h}}}' > "$ORCA_STUB_DIR/orchestration_run-show"
+}
+setup; dn; msg; fenced_ack term_p
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *"dropping it"* && ! -e "$SD/pending-batch.json" && -e "$SD/received.json" ]] \
+  && ok "WT18h 引き継ぐ前の batch は ack できなくても捨てて進む" || fail "WT18h (rc=$rc out=$out)"; teardown
+
+# WT18i: coordinator が別の端末なら、fence されているのはこの待機。batch を残して 4 にし、引き継ぎの入口を言う
+setup; dn; msg; fenced_ack term_other
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *"ack transport failed; the batch will replay"* && -e "$SD/pending-batch.json" ]] \
+  && [[ "$out" == *"orca-rebind.ts --status-dir $SD"* && "$out" != *"dropping it"* ]] \
+  && ok "WT18i 別の端末が coordinator なら batch を残して引き継ぎを案内する" || fail "WT18i (rc=$rc out=$out)"; teardown
+
+# WT18j: 記録した親端末が閉じていれば（2026-12-13 の実機: check は rc=1 と stable_pane_required）、理由と引き継ぎの入口を言う
+setup; dn
+echo '{"ok":false,"error":{"code":"stable_pane_required","message":"The coordinator terminal has no stable pane identity."}}' > "$ORCA_STUB_DIR/orchestration_check"
+echo 1 > "$ORCA_STUB_DIR/orchestration_check.rc"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *"term_p"*"stable_pane_required"* && "$out" == *"orca-rebind.ts --status-dir $SD"* ]] \
+  && ok "WT18j 閉じた親端末は理由と引き継ぎの入口を言う" || fail "WT18j (rc=$rc out=$out)"; teardown
+
 # WT18d: 壊れた receipt は原因を示して止め、ack しない。
 setup; dn; msg; printf '%s\n' '{not-json' > "$SD/received.json"
 out=$(w 2>&1); rc=$?

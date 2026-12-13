@@ -18,6 +18,8 @@ import { MAIL_ENVELOPE_MAX_BYTES } from '../lib/mail-spec.ts'
 import { repoTargets, roleWorktrees } from '../lib/multi-repo.ts'
 import {
   dispatchSettled,
+  failureDetail,
+  type OrcaResult,
   orcaBin,
   receiptArray,
   receiptOk,
@@ -756,6 +758,34 @@ const queuedNormally = (state: State, task: string, dispatch: string): boolean |
 //   batch は処理する前に各 status dir の pending-batch.json へ残し、最後まで処理し切ってから消す。次の drain
 //   （起動し直した待機も）は Orca より先にそれを読む — 止まった batch がもう一度読まれる、という元の挙動に戻る
 const PENDING = 'pending-batch.json'
+// ★ **親端末が入れ替わったことを、rc だけの診断で終わらせない。**親の会話が再開されて端末の handle が変わると、記録した
+//   handle への check を Orca は `stable_pane_required`（閉じた端末）か `consumer_fenced`（別の端末が Run を引き継いだ）で
+//   断る。2026-12-13 の weight-and-split-ask では「check --wait failed (rc=1)」としか出ず、原因を Orca に手で尋ねて
+//   初めて分かった。この 3 つの code のときだけ、理由と引き継ぎの入口（orca-rebind.ts）を言う
+const REBIND = join(HERE, 'orca-rebind.ts')
+const PARENT_GONE = ['stable_pane_required', 'terminal_handle_stale', 'consumer_fenced']
+const sayParentGone = (state: State, failed: OrcaResult): void => {
+  if (!PARENT_GONE.includes(string(get(failed.json, 'error', 'code')))) return
+  log(
+    NAME,
+    `Orca refuses the parent terminal ${state.expected.parent} recorded in run.json (${failureDetail(failed)}); it was closed or replaced`,
+  )
+  log(
+    NAME,
+    `  to carry on from the Orca terminal you are in, run: node ${REBIND} ${state.statusDirs.map((dir) => `--status-dir ${dir}`).join(' ')}`,
+  )
+}
+// ★ **Run を引き継ぐ前に受け取った batch は、もう ack できない。**`run-use` は Run の consumer generation を上げ、
+//   Orca は前の generation の Delivery への ack を `consumer_fenced` で断り続ける（Orca 1.4.306 の実装と、2026-12-13 の
+//   実機: 引き継いだあとの待機が、置き換え済みの dispatch の escalation 3 件だけの batch で exit 4 を繰り返した）。
+//   その batch は受け取った時点で既読になっていて、中身はここまでで処理し切っている。ack は要らないので、
+//   **この待機の親端末が今の coordinator だと Orca が言うときだけ**捨てて進む。coordinator が別の端末なら、fence されて
+//   いるのはこの待機のほうなので進まない
+const ackFenced = (state: State, ack: OrcaResult): boolean => {
+  if (string(get(ack.json, 'error', 'code')) !== 'consumer_fenced') return false
+  const shown = runOrca(['orchestration', 'run-show', '--id', state.expected.run, '--json'])
+  return receiptOk(shown) && string(get(shown.json, 'result', 'run', 'coordinator_handle')) === state.expected.parent
+}
 const pendingBatch = (state: State): JsonObject | null => {
   for (const statusDir of state.statusDirs) {
     const saved = asObject(read(statusDir, PENDING))
@@ -1130,11 +1160,13 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     ])
     if (checked.rc !== 0) {
       log(NAME, `check failed (rc=${checked.rc}); the batch is not acknowledged`)
+      sayParentGone(state, checked)
       return 2
     }
     result = asObject(get(checked.json, 'result'))
     if (!receiptOk(checked) || result === null) {
       log(NAME, 'check receipt was not ok; the batch is not acknowledged')
+      sayParentGone(state, checked)
       return 2
     }
     // ★ **別の Run の batch をこの Run の記録に混ぜない。**`--run` を付ける前は、同じ親端末から 2 つ目の Run を
@@ -1518,12 +1550,22 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     batch,
     '--json',
   ])
+  if (ackFenced(state, ack)) {
+    log(
+      NAME,
+      `batch ${batch} was taken before this terminal took Run ${state.expected.run} over, so Orca no longer accepts its acknowledgement; it is fully handled and already read, dropping it`,
+    )
+    dropBatch(state)
+    return 0
+  }
   if (ack.rc !== 0) {
     log(NAME, 'ack transport failed; the batch will replay')
+    sayParentGone(state, ack)
     return 2
   }
   if (!receiptOk(ack)) {
     log(NAME, 'ack receipt was not ok; the batch will replay')
+    sayParentGone(state, ack)
     return 2
   }
   dropBatch(state)
@@ -1978,6 +2020,7 @@ const main = (argv: string[]): number => {
       }
       if (waited.rc === 0) log(NAME, 'check --wait receipt was not ok')
       else log(NAME, `check --wait failed (rc=${waited.rc})`)
+      sayParentGone(state, waited)
       return 4
     }
     waiterErrors = 0

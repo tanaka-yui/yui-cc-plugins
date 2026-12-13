@@ -1021,8 +1021,9 @@ node "$PLUGIN/bin/orca-state.ts" parts --status-dir "$SD"
 
 成果を差し出した worker、あるいは `error` を書いた worker は、まだ `worker_done` を
 負っている。**Orca は親がそれを代理送信することを許さない**ので、agent の process が
-消えていれば誰も送れない — 仕事は終わっているのにタスクが決着しない。これが、その状況で
-何をするかを役ごとに決める:
+消えていれば誰も送れない — 仕事は終わっているのにタスクが決着しない。何も差し出さないまま
+終わった worker は何も負っていないが、worker が居なければそのタスクも終わらない。これが、
+その両方で何をするかを役ごとに決める:
 
 ```bash
 : "${SD:?set SD to the exact status_dir printed in Step 2}"
@@ -1038,6 +1039,16 @@ node "$PLUGIN/bin/orca-recover.ts" --status-dir "$SD" --dry-run
 - **`failed` / `stopped` が証明された** → **同じ** task に `--retry-of` で replacement を
   起こし、generation を上げ、旧い完了記録を捨てる。新しい worker は新しい nonce で
   差し出し直す。
+- **作業の途中で失われた** — その役は何も差し出さず `error` も書いておらず、`status.json` は
+  `starting` か `executing` のままで、Orca がその worker を `failed` か `stopped` と証明している。
+  agent が報告せずに終わったということである（利用上限、クラッシュ、閉じた端末）→ 同じ task に
+  同じやり方で replacement を起こす。Orca がその worker を生きていると言う間、あるいは
+  どちらとも言えない間は、何も負っていないので何もしない。replacement は同じ worktree と
+  status dir で働くので、失われた worker がそこに残したものはそのまま在る。**replacement は
+  その作業を知らされない**: 受け取るのはタスクの元の指示である。失われた worker が、続きから
+  始めるべき計画やレビューのファイルを残していたら、ここが印字する新しい dispatch へ Orca の
+  メール（`orchestration send --to dispatch:<id>`）で伝える。ファイルの場所と、前のラウンドを
+  残すための次のレビューの番号を書く。その端末には決して入力しない。
 - **起動が終わらなかった** — 役の最新の試行が ready にならず、Step 2・Step 3.5・この block の
   どれかが `start_incomplete` の印を付けている → Orca が `failed` か `stopped` と証明したら、その
   起動がまだ持っている端末を `orchestration worker-release` で閉じ、同じやり方で replacement を
@@ -1080,6 +1091,39 @@ worker-list コマンドを示して止まる。その task に新しい dispatc
 
 Step 3 が exit 4 を返したとき、worker が居ないままタスクが終わらないとき、Step 2 か Step 3.5 が
 起動が終わらなかったと言ったとき、または待機がある worker を `start_unknown` と言ったときに実行する。
+
+### 親端末が入れ替わったあとに引き継ぐ
+
+ここのスクリプトはどれも、`run.json` に記録した親端末として Orca を呼ぶ。自分の会話が起動し直され、
+あるいは再開されて、Orca の端末の handle が変わると、その記録はもう居ない端末を指す。待機は exit 4 で
+終わり、Orca が記録の親端末を断ったと言う。Step 3.5 は、その Run をこの端末が coordinate していないと言う。
+今いる端末から dispatch を引き継ぐ:
+
+```bash
+: "${SD:?set SD to the exact status_dir printed in Step 2}"
+: "${PLUGIN:?run the block at the top of this file first}"
+# One --status-dir per task of this Run. Repeat the flag for every further task.
+node "$PLUGIN/bin/orca-rebind.ts" --status-dir "$SD" --dry-run
+```
+
+何をするつもりかを読んでから、`--dry-run` を外してもう一度実行すると実行される。`orchestration run-use` で
+この端末をその Run の coordinator にし、各 `run.json` にこの端末を記録する。**自分で起こした dispatch で
+`run-use` を使うのはここだけである。手では打たない。**次のときは断り、何も変えない:
+
+- **記録の端末がまだ開いている** → 待機をそこで走らせるか、先にその端末を閉じる。生きている端末から
+  Run を取ると、そこで走っている待機が止まる。
+- **その端末が閉じたと Orca で確かめられない** → 推測しない。
+- **この端末がすでに別の Run を coordinate している** → `run-use` は名指しした Run だけを残すので、
+  もう一方の Run が受信箱を失う。別の Orca 端末を開いて、そこで実行する。
+- **status dir が、部分に分けたタスクの部分である** → その Run は、部分をまとめる worker が自分で引き継ぐ。
+
+同じ Run の status dir を渡し忘れると、そこには古い端末が残る。その status dir を渡してもう一度実行すれば、
+記録だけを直す。
+
+そのあと、Step 3 のとおりに待機を起動し直す。前の待機が `pending-batch.json` に残した batch は引き継ぐ前に
+受け取ったもので、Orca はもうその確認応答を受け付けない。待機は中の message をいつもどおり処理し、
+その batch を捨てると言って、先へ進む。誰も待っていない間に失われた worker が居れば、待機は exit 4 で
+終わる。上の手順で回復する。
 
 ## Step 3.5: `phase_b` が on のときに exec 段を起こす
 

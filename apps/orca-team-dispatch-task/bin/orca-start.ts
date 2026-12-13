@@ -1506,6 +1506,11 @@ const coordinates = (runId: string, parent: string, source: string): boolean => 
     NAME,
     `Run ${runId} ${source} is not coordinated by this terminal ${parent} (its coordinator is ${coordinator || 'none'}); nothing was created`,
   )
+  // ★ 親の会話が再開されて端末の handle が変わると、ここで止まる（2026-12-13）。閉じた端末からの引き継ぎは orca-rebind.ts
+  log(
+    NAME,
+    `  if that terminal is closed, take the Run over from this one first: node ${join(HERE, 'orca-rebind.ts')} --status-dir <the status dir of each task in that Run>`,
+  )
   return false
 }
 
