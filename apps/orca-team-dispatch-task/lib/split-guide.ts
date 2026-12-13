@@ -48,8 +48,8 @@ export const renderSplitGuide = ({
       ? `    ${orcaBin} orchestration ask --question '<what has to be decided, and what each choice does>' \\
       --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${askWaitMs} --json
 
-It blocks until a person answers through the parent. If it times out, the question is still pending: run the same command
-with \`--resume <message id>\` in place of \`--question\`, in this same turn.`
+It blocks until a person answers through the parent. If it times out or returns told: "unanswered" or told: "dropped",
+the question is still pending. Run the same command with \`--resume <message id>\` in place of \`--question\`, in this same turn.`
       : `Ask in this terminal. A person is watching it. First record that you are waiting:
 
     ${node} ${script('awaiting-user.ts')} --role-dir ${roleDir}

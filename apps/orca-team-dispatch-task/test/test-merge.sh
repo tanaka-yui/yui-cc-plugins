@@ -248,4 +248,73 @@ out=$(m 2>&1); rc=$?
 [[ "$rc" -eq 0 && "$out" != *'left out'* ]] && ok "MG29 fast-forward 済みの部分の成果を確認" || fail "MG29 ($out)"
 teardown
 
+
+setup; git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'none of its changes'* ]] \
+  && ok "MG27 通常のタスクは手動 merge の確認を保つ" || fail "MG27 ($out)"
+teardown
+
+setup; out=$(pmerge --not-used reason 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'only for a part'* ]] && ok "MG30 部分以外の --not-used を拒否" || fail "MG30 ($out)"
+teardown
+psetup; pmerge >/dev/null 2>&1
+out=$(pmerge --not-used reason 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'already merged'* ]] \
+  && jq -e '.merged==true and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG30 merge 済みは使わない扱いに変えない" || fail "MG30 ($out)"
+teardown
+
+for mode in manual same reverted; do
+  psetup
+  case "$mode" in
+    same) git -C "$R" checkout orca/s -- README.md;;
+  esac
+  git -C "$R" -c user.email=t@e -c user.name=t commit --allow-empty -qm on-main
+  git -C "$R" -c user.email=t@e -c user.name=t merge -q --no-edit orca/s
+  expected=0
+  if [[ "$mode" == reverted ]]; then
+    git -C "$R" -c user.email=t@e -c user.name=t revert --no-edit -m 1 HEAD >/dev/null
+    expected=1
+  fi
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq "$expected" ]] \
+    && { [[ "$expected" -ne 0 ]] || [[ "$out" != *'left out'* ]]; } \
+    && ok "MG29 $mode の手動取り込みを照合" || fail "MG29 $mode ($out)"
+  teardown
+done
+
+for mode in split undelivered no_request no_terminal; do
+  psetup; mkdir "$SD/review"
+  jq --arg mode "$mode" '
+    .roles.design.terminal="term_new" | .roles.design_review={dispatch:"ctx_r"} |
+    if $mode=="split" then del(.part_of) | .split="on"
+    elif $mode=="no_terminal" then del(.roles.design.terminal) else . end' "$SD/workers.json" > "$SD/w"
+  mv "$SD/w" "$SD/workers.json"
+  printf 'VERDICT: approved\n' > "$SD/review/plan-round-1-findings.md"
+  printf 'VERDICT: approved\n' > "$SD/review/plan-round-2-findings.md"
+  jq -cn --arg mode "$mode" '
+    [{from:"term_old",to:"design_review",subject:"review-plan: round 1"},{to:"design",subject:"review-verdict: round 1"}] |
+    if $mode=="no_request" then . else .+[{from:"term_new",to:"design_review",subject:"review-plan: round 2"}] end |
+    if $mode=="no_terminal" then .+[{to:"design",subject:"review-verdict: round 2"}] else . end' > "$SD/sent.json"
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *'for the last review its current worker asked for'* ]] \
+    && ok "MG32 $mode で過去のレビューを数えない" || fail "MG32 $mode ($out)"
+  if [[ "$mode" == split ]]; then
+    out=$(pmerge --allow-unreviewed 2>&1); rc=$?
+    [[ "$rc" -eq 0 ]] && in_main && ok "MG32 明示した場合だけ未レビューでも取り込む" || fail "MG32 ($out)"
+  fi
+  teardown
+done
+
+
+psetup; pmerge --not-used reason >/dev/null 2>&1
+echo local >> "$R/README.md"
+git -C "$R" add README.md; git -C "$R" -c user.email=t@e -c user.name=t commit -qm local
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'merge conflict'* && -d "$WT" ]] \
+  && jq -e '.merged==false and (has("not_used")|not) and (.reason|length>0)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG26・MG31 衝突では worktree を保ち、以前の不採用記録を更新" || fail "MG26・MG31 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

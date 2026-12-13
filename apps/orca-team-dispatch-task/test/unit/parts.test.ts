@@ -220,7 +220,7 @@ test('PT10 task だけの記録から起動結果を復元する', (t) => {
     assert.equal(
       adoptStart(child, 'exec', (args) =>
         args[1] === 'dispatch-show'
-          ? ok({ dispatch: { id: 'ctx_x', runId: 'run_n' } })
+          ? ok({ dispatch: { id: 'ctx_x', run_id: 'run_n' } })
           : ok({ worker: { state, agentTerminalHandle: 'term_x' } }),
       ),
       'adopted',

@@ -12,6 +12,7 @@ import {
   workerStateClass,
   workerTerminal,
 } from './orca.ts'
+import { toHost, toLocal } from './orca-path.ts'
 import { nowSeconds, run } from './sys.ts'
 
 import { existsSync, readdirSync } from 'node:fs'
@@ -259,8 +260,9 @@ export const confirmStop = (
 
 export const listWorktrees = (taskDir: string, orca: OrcaCall = runOrca): Json[] | null => {
   const repo = string(get(read(taskDir, 'run.json'), 'repo_root'))
-  if (!repo) return null
-  const result = orca(['worktree', 'list', '--repo', `path:${repo}`, '--limit', '1000', '--json'])
+  const host = repo ? toHost(repo) : null
+  if (!host) return null
+  const result = orca(['worktree', 'list', '--repo', `path:${host}`, '--limit', '1000', '--json'])
   if (get(result.json, 'result', 'truncated') === true) return null
   return (
     receiptArray(result, 'worktrees')?.filter(
@@ -293,7 +295,8 @@ export const partWorktrees = (partDir: string, rows: Json[]): PartWorktrees => {
       }
       const instance = string(get(row, 'instanceId'))
       const identity = string(get(row, 'identity', 'key'))
-      const path = string(get(row, 'path'))
+      const reportedPath = string(get(row, 'path'))
+      const path = reportedPath ? (toLocal(reportedPath) ?? reportedPath) : ''
       const id = string(get(row, 'id'))
       if (!instance || !identity || !path || !id) {
         if (!answer) result.unknown.push({ role, stamp })

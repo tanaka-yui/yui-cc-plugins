@@ -1072,7 +1072,7 @@ const openQuestions = (state: State): { entry: Entry; id: string; body: string }
   const answers = new Set<string>()
   for (const row of rows) {
     // Orca は休んでいるまとめ役に代わり「未回答」と通知する。実際の返事とは区別する。
-    if (string(get(row, 'body')).startsWith('Your coordinator stopped without answering your question')) continue
+    if (string(get(row, 'body')).includes('Decide it yourself and say what you chose when you report.')) continue
     const thread = string(get(row, 'thread_id'))
     if (thread) answers.add(`${get(row, 'to_handle')}|${thread}`)
   }

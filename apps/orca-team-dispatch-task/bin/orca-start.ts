@@ -13,6 +13,7 @@ import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson
 import { renderMailSpec } from '../lib/mail-spec.ts'
 import { readReposFile, repoTargets } from '../lib/multi-repo.ts'
 import { failureDetail, orcaBin, receiptOk, runOrca, terminalHandles, workerTerminal } from '../lib/orca.ts'
+import { toHost, toLocal } from '../lib/orca-path.ts'
 import {
   adoptStart,
   coordinatorHandle,
@@ -70,23 +71,6 @@ const string = (value: Json | undefined): string => asString(value) ?? ''
 const object = (value: Json | undefined): JsonObject => asObject(value) ?? {}
 const shellQuote = (value: string): string =>
   /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
-// 移植元の理由（bin/orca-start.sh）:
-// ★ WSL2 では Orca 本体が Windows 側に居るので、**CLI 境界で path 形式が変わる**（実測）。
-//   送り: `path:` selector が Linux path のままだと repo_not_found になる
-//   受け: receipt の path は UNC で返り、bash の -d も git -C も解釈できない
-//   HOST_KIND だけを根拠にしない — wslpath の無い環境で変換すると path が空文字になる
-const onWsl = (): boolean =>
-  process.env.ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND === 'wsl' && which('wslpath') !== null
-const toHost = (path: string): string | null => {
-  if (!onWsl()) return path
-  const result = run('wslpath', ['-w', path])
-  return result.rc === 0 ? result.stdout.trimEnd() || null : null
-}
-const toLocal = (path: string): string | null => {
-  if (path.startsWith('/') || !onWsl()) return path
-  const result = run('wslpath', ['-u', path])
-  return result.rc === 0 ? result.stdout.trimEnd() || null : null
-}
 const write = (site: string, file: string, content: string): boolean => {
   if (process.env.ORCA_FAIL_WRITE_AT === site) {
     log(NAME, `injected write failure at ${site}`)
@@ -468,7 +452,7 @@ ${block}1. Build what the brief describes, in this worktree, and commit it on th
 
      ${ask}
 
-   If it times out or returns told: "unanswered", the question is still pending. Run the same command with --resume <message id> in place of --question and keep waiting in this same turn. Do not ask about anything you can decide within your own files.
+   If it times out or returns told: "unanswered" or told: "dropped", the question is still pending. Run the same command with --resume <message id> in place of --question and keep waiting in this same turn. Do not ask about anything you can decide within your own files.
 4. Do not start helper workers, and ignore any SUB-DISPATCH section in your injected preamble.
 5. Do not edit ${qRequestFile}, ${taskPlan} or ${taskSpec}.
 

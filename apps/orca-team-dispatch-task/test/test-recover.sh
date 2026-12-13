@@ -705,6 +705,9 @@ source "$P/test/lib/parts-fixture.sh"
 setup; split_task "$SD" design; nested_orca; part "$SD" api running
 ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
 out=$(ORCA_TERMINAL_HANDLE=term_p node "$R" --status-dir "$ap" 2>&1); rc=$?
+missing=$(unset ORCA_TERMINAL_HANDLE; node "$R" --status-dir "$ap" 2>&1); missing_rc=$?
+[[ "$missing_rc" -eq 1 && "$missing" == *'ORCA_TERMINAL_HANDLE is not set'* && ! -s "$ORCA_STUB_DIR/calls.log" ]] \
+  && ok "RC53 端末の指定が無ければ Orca を呼ばない" || fail "RC53 ($missing)"
 out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
 [[ "$rc" -eq 1 && "$out" == *'nothing was changed'* && "$rc2" -eq 0 ]] \
   && grep -c -- '--from term_w' "$ORCA_STUB_DIR/calls.log" >/dev/null \
@@ -739,5 +742,26 @@ out2=$(ORCA_TERMINAL_HANDLE=term_new node "$R" --status-dir "$ap" 2>&1); rc2=$?
   && grep -c 'orchestration send.*--from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ok "RC54 dry-run は引き継がず、実行時だけ新しい端末から回復する" || fail "RC54 ($out / $out2)"
 teardown
+
+
+for mode in replaced detached unlisted; do
+  setup; split_task "$SD" design; nested_orca
+  git init -q -b orca/api "$SD/wt"; git -C "$SD/wt" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+  part "$SD" api running "$SD/wt"; mkdir "$ORCA_STUB_DIR/worker"
+  echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+  ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+  before=$(cat "$ap/roles/exec/completion.json"); workers=$(cat "$ap/workers.json")
+  case "$mode" in
+    replaced) jq -c '.instanceId="other" | .identity.key="wt2:local:other"' "$ORCA_STUB_DIR/worktrees.jsonl" \
+      > "$ORCA_STUB_DIR/list.tmp"; mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl";;
+    detached) git -C "$SD/wt" checkout -q --detach;;
+    unlisted) touch "$ORCA_STUB_DIR/worktree_list.fail";;
+  esac
+  out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *'nothing was replaced'* && "$before" == "$(cat "$ap/roles/exec/completion.json")" \
+    && "$workers" == "$(cat "$ap/workers.json")" ]] && ! grep -c '^orchestration worker-start' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "RC55 $mode の部分を置き換えない" || fail "RC55 $mode ($out)"
+  teardown
+done
 
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

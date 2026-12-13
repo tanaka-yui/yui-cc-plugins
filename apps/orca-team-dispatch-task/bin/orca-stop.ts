@@ -263,8 +263,11 @@ const main = (argv: string[]): number => {
     // 1. 決着済みなら記録も止めることもしない。止める対象がもう無い
     log(NAME, `${role} has already settled; nothing to stop`)
   } else if (part) {
-    acted = true
-    if (!stopPartRole(statusDir, role)) rc = 1
+    acted = stopState(statusDir, role) !== 'stopped'
+    if (!stopPartRole(statusDir, role)) {
+      if (!existsSync(stoppedFile(role))) return 1
+      rc = 1
+    }
   } else if (existsSync(stoppedFile(role))) {
     // ★ **止め直しを失敗にしない。**記録を上書きせず、止めた worker を止め直さない
     log(NAME, `${role} was already stopped; nothing to stop`)

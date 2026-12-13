@@ -1736,9 +1736,18 @@ teardown
 
 # ST147–151: 通常の起動に関わる引数はそのまま保ち、on のときだけ指示を変える。
 setup; bad=""
-for flags in '--split maybe' '--resume --split on' '--phase exec --split off' '--split on --unattended' '--split on --transport mail'; do
-  node "$P/bin/orca-start.ts" $flags >/dev/null 2>&1; [[ $? -eq 2 ]] || bad="$bad $flags"
-done
+split_rejected() {
+  local reason=$1 out rc
+  shift
+  out=$(node "$P/bin/orca-start.ts" --slug s --repo-root "$R" --design-mode plan "$@" 2>&1); rc=$?
+  [[ "$rc" -eq 2 && "$out" == *"$reason"* ]] || bad="$bad [$rc:$out]"
+}
+split_rejected '--split must be on or off' --request-file "$REQ" --objective obj --split maybe
+split_rejected '--split is fixed when the dispatch starts' --resume --split on
+split_rejected '--split is fixed when the dispatch starts' --phase exec --split off
+split_rejected '--split on cannot be combined' --request-file "$REQ" --objective obj --split on --unattended
+split_rejected '--split on cannot be combined' --request-file "$REQ" --objective obj --split on --transport mail \
+  --host-repo owner/repo --base-branch main --worker-orca /bin/orca
 [[ -z "$bad" ]] && ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ok "ST147 不正な split の組み合わせを拒否" || fail "ST147 $bad"
 teardown
@@ -1751,9 +1760,26 @@ start --split off > /dev/null; rc=$?
   && ok "ST148 split off の呼び出しと記録を保つ" || fail "ST148"
 teardown
 
-setup; out=$(start --split on 2>&1); rc=$?; SD="$R/.dispatch/s"
+setup; phase_b_on; SD="$R/.dispatch/s"
+start --review-mode on >/dev/null 2>&1; design_done; exec_phase >/dev/null 2>&1
+cp "$ORCA_STUB_DIR/argv.log" "$ORCA_STUB_DIR/normal"; cp "$SD/workers.json" "$ORCA_STUB_DIR/normal-workers"
+rm -rf "$SD"; rm "$ORCA_STUB_DIR/pbn"; : > "$ORCA_STUB_DIR/argv.log"
+start --review-mode on --split off >/dev/null 2>&1; design_done; exec_phase >/dev/null 2>&1; rc=$?
+[[ "$rc" -eq 0 ]] && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/argv.log" \
+  && cmp -s "$ORCA_STUB_DIR/normal-workers" "$SD/workers.json" && [[ ! -e "$SD/split-guide.md" ]] \
+  && ok "ST148 phase_b と review_mode が on でも通常の記録と起動を保つ" || fail "ST148 phase_b=on"
+git -C "$R" worktree remove --force "$WTX" >/dev/null 2>&1
+rm -rf "$(dirname "$WTX")"
+teardown
+
+setup; start >/dev/null 2>&1; SD="$R/.dispatch/s"
+sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/normal"
+rm -rf "$SD"; : > "$ORCA_STUB_DIR/calls.log"; : > "$ORCA_STUB_DIR/argv.log"
+out=$(start --split on 2>&1); rc=$?
+sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/split"
 args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
 [[ "$rc" -eq 0 && -d "$SD/parts" && ! -e "$SD/parts.json" ]] \
+  && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/split" \
   && jq -e '.split == "on"' "$SD/workers.json" >/dev/null \
   && grep -Fq '**Build this in parts' <<<"$args" \
   && grep -Fq '**Neither line is from the user' <<<"$args" \
@@ -1813,8 +1839,11 @@ part_setup; out=$(part_start --request-file "$REQ" 2>&1); rc=$?; AP="$SD/.dispat
   && ok "ST152 部分の基点・Run・worktree identity を指定" || fail "ST152 ($out)"
 args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
 [[ "$args" == *'only this branch is merged'* && "$args" == *'**Change only the files your brief gives you.**'* \
-  && "$args" == *'unanswered'* && "$args" == *'--resume <message id>'* ]] \
+  && "$args" == *'told: "unanswered"'* && "$args" == *'told: "dropped"'* && "$args" == *'--resume <message id>'* ]] \
   && ok "ST161 部分の役に担当と質問の待ち直しを伝える" || fail "ST161"
+out=$(node "$P/bin/orca-start.ts" --part-of "$SD" --slug ui --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'run_id=run_n'* && "$(grep -c '^orchestration run-create' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && ok "ST152 同じタスクの次の部分は既存の Run を使う" || fail "ST152 ($out)"
 teardown
 
 part_setup; out=$(ORCA_TERMINAL_HANDLE=term_p part_start --request-file "$REQ" 2>&1); rc=$?
@@ -1924,6 +1953,167 @@ out2=$(part_start --resume 2>&1); rc2=$?
 [[ "$rc" -eq 1 && "$rc2" -eq 0 && "$(jq -r '.roles.exec_review.dispatch' "$ap/workers.json")" == ctx_exec_review ]] \
   && [[ "$(grep -c 'worker-start --task task_exec_review ' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
   && ok "ST160 起動したが記録前に落ちた役を Orca から復元" || fail "ST160 ($out / $out2)"
+teardown; unset ORCA_CREATE_SETTLE_SECS
+
+
+for mode in dirty checkout duplicate; do
+  part_setup
+  case "$mode" in
+    dirty) echo change >> "$WT/README.md"; reason='has uncommitted changes';;
+    checkout) git -C "$WT" checkout -qb other; reason="is on 'other', not on orca/s";;
+    duplicate) part "$SD" api not_started; reason='part api already exists';;
+  esac
+  out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"$reason"*'nothing was created' ]] \
+    && ! grep -cE '^orchestration run-create|^worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && { [[ "$mode" == duplicate ]] || [[ ! -e "$SD/.dispatch/api" ]]; } \
+    && ok "ST154 $mode の状態では起動しない" || fail "ST154 $mode ($out)"
+  teardown
+done
+
+part_setup; part "$SD" a running; part "$SD" b running; part "$SD" c running; part "$SD" d stopping
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+part "$SD" d stopped; out2=$(part_start --request-file "$REQ" 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'4 parts are already running'* && "$rc2" -eq 0 ]] \
+  && ok "ST155 停止確認までは上限に数える" || fail "ST155 ($out / $out2)"
+teardown
+
+part_setup; part "$SD" api stopped
+cp "$REQ" "$SD/.dispatch/api/request.md"
+out=$(part_start --resume 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'was told to stop'* ]] \
+  && ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST156 停止済みの部分は再開しない" || fail "ST156 ($out)"
+teardown
+
+for base in behind ahead unrelated; do
+  part_setup
+  git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm start
+  case "$base" in
+    behind) git -C "$WT" rev-parse HEAD^ > "$ORCA_STUB_DIR/create.base";;
+    ahead) git -C "$WT" -c user.email=t@e -c user.name=t commit-tree -p HEAD -m ahead 'HEAD^{tree}' > "$ORCA_STUB_DIR/create.base";;
+    unrelated) git -C "$WT" -c user.email=t@e -c user.name=t commit-tree -m unrelated 'HEAD^{tree}' > "$ORCA_STUB_DIR/create.base";;
+  esac
+  out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *'it is left as it is'* ]] \
+    && [[ "$(git -C "$ORCA_STUB_DIR/s_api-exec" rev-parse HEAD)" == "$(cat "$ORCA_STUB_DIR/create.base")" ]] \
+    && ! grep -cE '^worktree rm|^orchestration (task-create|worker-start)' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "ST157 起点が $base なら checkout を保つ" || fail "ST157 $base ($out)"
+  teardown
+done
+
+for mode in setup rm_fail creating created; do
+  part_setup
+  case "$mode" in
+    setup|rm_fail)
+      mkdir -p "$ORCA_DISPATCH_CONFIG_HOME"
+      echo '{"setup":"run"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+      echo failed > "$ORCA_STUB_DIR/create.setup"
+      [[ "$mode" != rm_fail ]] || touch "$ORCA_STUB_DIR/rm.fail"
+      out=$(part_start --request-file "$REQ" 2>&1); rc=$?;;
+    *) out=$(ORCA_FAIL_WRITE_AT="workers-$mode-exec" part_start --request-file "$REQ" 2>&1); rc=$?;;
+  esac
+  safe=false
+  case "$mode" in
+    creating) if ! grep -c '^worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null; then safe=true; fi;;
+    rm_fail) if [[ -f "$SD/.dispatch/api/workers.json" && "$out" == *'--resume'* ]]; then safe=true; fi;;
+    *) if [[ ! -d "$SD/.dispatch/api" ]] && grep -c '^worktree rm --worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null; then safe=true; fi;;
+  esac
+  [[ "$rc" -eq 1 && "$safe" == true ]] && ! grep -c '^orchestration task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "ST157 $mode の失敗から安全に止まる" || fail "ST157 $mode ($out)"
+  teardown
+done
+
+for mode in unreadable unknown; do
+  part_review_setup
+  ORCA_FAIL_WRITE_AT=workers-after-dispatch-exec_review part_start --request-file "$REQ" >/dev/null 2>&1
+  ap="$SD/.dispatch/api"
+  jq 'del(.roles.exec_review.dispatch,.roles.exec_review.terminal,.roles.exec_review.start_incomplete)' "$ap/workers.json" > "$ap/w"
+  mv "$ap/w" "$ap/workers.json"
+  case "$mode" in
+    unreadable) echo 1 > "$ORCA_STUB_DIR/orchestration_dispatch-show.rc"; reason='cannot read whether exec_review was started';;
+    unknown)
+      echo '{"ok":true,"result":{"dispatch":{"id":"ctx_exec_review","run_id":"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+      mkdir "$ORCA_STUB_DIR/worker"; echo 'start_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_exec_review"
+      reason='orca-recover.ts';;
+  esac
+  out=$(part_start --resume 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"$reason"* && "$(grep -c '^orchestration worker-start' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+    && ok "ST160 $mode の起動は再開しない" || fail "ST160 $mode ($out)"
+  teardown
+done
+
+for fault in timeout ambiguous adopted; do
+  part_setup
+  code=worker_start_failed; [[ "$fault" != timeout ]] || code=runtime_timeout
+  jq -cn --arg code "$code" '{ok:false,error:{code:$code}}' > "$ORCA_STUB_DIR/orchestration_worker-start"
+  echo 1 > "$ORCA_STUB_DIR/orchestration_worker-start.rc"
+  case "$fault" in
+    timeout) echo '{"ok":true,"result":{"dispatch":null}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show";;
+    ambiguous) echo 1 > "$ORCA_STUB_DIR/orchestration_dispatch-show.rc";;
+    adopted) echo '{"ok":true,"result":{"dispatch":{"id":"ctx_other","run_id":"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show";;
+  esac
+  out=$(part_start --request-file "$REQ" 2>&1); rc=$?; ap="$SD/.dispatch/api"
+  [[ "$rc" -eq 1 && -d "$ap" ]] && jq -e '.roles.exec.task|length>0' "$ap/workers.json" >/dev/null \
+    && ! grep -c '^worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "ST163 $fault の作成済み worktree を保つ" || fail "ST163 $fault ($out)"
+  teardown
+done
+unset ORCA_CREATE_SETTLE_SECS
+
+
+part_setup; foreign="$ORCA_STUB_DIR/s_api-exec"
+git -C "$R" worktree add -qb orca/foreign "$foreign"
+jq -cn --arg path "$foreign" '{id:("r1::"+$path),path:$path,displayName:"s_api-exec",branch:"refs/heads/orca/foreign",
+   instanceId:"human",identity:{key:"wt2:local:human"}}' > "$ORCA_STUB_DIR/worktrees.jsonl"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(git -C "$foreign" symbolic-ref --short HEAD)" == orca/foreign ]] \
+  && grep -c 'worker-start.*--worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c 'identity:wt2:local:human' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST156 別の人が作った同名 worktree を再利用しない" || fail "ST156 ($out)"
+teardown
+
+part_setup; git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm advance
+echo orca > "$ORCA_STUB_DIR/create.swap"
+out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'nothing was created' && ! -e "$SD/.dispatch/api" && -d "$ORCA_STUB_DIR/s_api-exec" ]] \
+  && ! grep -cE 'worktree rm|orchestration (task-create|worker-start)' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST157 Orca で入れ替わった worktree に触れない" || fail "ST157 ($out)"
+teardown
+
+for mode in refused made timeout; do
+  part_setup
+  code=worktree_create_failed
+  [[ "$mode" != timeout ]] || code=runtime_unavailable
+  [[ "$mode" != made ]] || touch "$ORCA_STUB_DIR/create.made"
+  echo "$code" > "$ORCA_STUB_DIR/create.fail"
+  out=$(part_start --request-file "$REQ" 2>&1); rc=$?
+  safe=false
+  if [[ "$mode" == timeout ]]; then
+    ap="$SD/.dispatch/api"
+    if jq -e '.roles.exec.creates[0].answer==""' "$ap/workers.json" >/dev/null; then
+      rm "$ORCA_STUB_DIR/create.fail"
+      later=$(part_start --resume 2>&1)
+      [[ $? -eq 0 && "$later" == *'run_id=run_n'* ]] && safe=true
+    fi
+  elif [[ "$out" == *'nothing was created' && ! -d "$SD/.dispatch/api" ]]; then
+    if [[ "$mode" == refused ]] || grep -c '^worktree rm --worktree identity:' "$ORCA_STUB_DIR/calls.log" >/dev/null; then safe=true; fi
+  fi
+  [[ "$rc" -eq 1 && "$safe" == true ]] && ok "ST157 create $mode の結果を保持する" || fail "ST157 $mode ($out)"
+  teardown
+done
+unset ORCA_CREATE_SETTLE_SECS
+
+
+part_review_setup
+ORCA_FAIL_WRITE_AT=workers-after-dispatch-exec_review part_start --request-file "$REQ" >/dev/null 2>&1
+ap="$SD/.dispatch/api"
+jq 'del(.roles.exec_review.dispatch,.roles.exec_review.terminal,.roles.exec_review.start_incomplete)' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
+echo '{"ok":true,"result":{"dispatch":null}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out=$(part_start --resume 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(grep -c 'worker-start --task task_exec_review ' "$ORCA_STUB_DIR/calls.log")" -eq 2 ]] \
+  && ok "ST160 Task だけと確認できた reviewer を起動" || fail "ST160 ($out)"
 teardown; unset ORCA_CREATE_SETTLE_SECS
 
 echo "---"; echo "failures: $fails"; exit "$fails"

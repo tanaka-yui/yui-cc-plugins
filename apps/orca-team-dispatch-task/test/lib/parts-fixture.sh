@@ -85,6 +85,8 @@ run_result() {
 from=$(wanted=--from arg "$@")
 run=$(wanted=--run arg "$@")
 terminal=$(wanted=--terminal arg "$@")
+if [[ -f "$dir/$key.fail" ]]; then refuse unreadable; exit 0; fi
+rm -f "$dir/$key.rc"
 case "$key" in
   orchestration_run-create)
     if [[ "$from" == term_p ]]; then run_result run_x term_p
@@ -114,13 +116,15 @@ case "$key" in
       esac
     fi
     limit=$(wanted=--limit arg "$@"); limit=${limit:-50}
-    if [[ -f "$dir/$key.fail" ]]; then refuse unreadable; exit; fi
+    if [[ "$key" == orchestration_inbox && -f "$dir/inbox-limit.fail" && "$limit" == "$(cat "$dir/inbox-limit.fail")" ]]; then
+      refuse unreadable; exit 0
+    fi
     unread=false; [[ "$key" != orchestration_check ]] || unread=true
     msgs=$(jq -cs --arg to "$selector" --argjson unread "$unread" --argjson limit "$limit" \
       'map(select(($to == "" or .to_handle == $to) and ($unread == false or .read == 0))) |
        sort_by(.sequence) | (if $unread then . else reverse end) | .[:$limit]' "$dir/inbox.jsonl")
     receipt "$(jq -cn --arg run "$run" --argjson msgs "$msgs" '{runId:$run,messages:$msgs,count:($msgs|length)}')"
-    if [[ "$unread" == true && " $* " != *" --peek "* ]]; then
+    if [[ "$unread" == true && " $* " != *" --peek "* && ! -f "$dir/check.repeat" ]]; then
       jq -c --argjson msgs "$msgs" 'if .id as $id | any($msgs[]; .id == $id) then .read=1 else . end' \
         "$dir/inbox.jsonl" > "$dir/inbox.tmp"
       mv "$dir/inbox.tmp" "$dir/inbox.jsonl"
@@ -160,7 +164,10 @@ case "$key" in
     fi
     echo "$added" >> "$dir/worktrees.jsonl"
     if [[ -f "$dir/create.fail" ]]; then refuse "$(cat "$dir/create.fail")"
-    else receipt "$(jq -cn --argjson wt "$row" '{worktree:$wt}')"; fi;;
+    else
+      setup=""; [[ ! -f "$dir/create.setup" ]] || setup=$(cat "$dir/create.setup")
+      receipt "$(jq -cn --argjson wt "$row" --arg state "$setup" '{worktree:$wt,setup:{state:$state}}')"
+    fi;;
   worktree_rm)
     if [[ -f "$dir/rm.fail" ]]; then refuse rm_failed; exit; fi
     selector=$(wanted=--worktree arg "$@")
