@@ -25,7 +25,9 @@ import {
   workerState,
   workerStateClass,
 } from '../lib/orca.ts'
+import { adoptStart, confirmStop, isSplit, partDirs, partOf, partState, stopState } from '../lib/parts.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
+import { switchCommand } from '../lib/terminals.ts'
 
 import { accessSync, constants, existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -125,6 +127,73 @@ const stopWorker = (run: string, dispatch: string, role: string): { ok: boolean;
   }
 }
 
+const recordStop = (file: string, confirmed = false): boolean => {
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    const time = nowSeconds()
+    return writeAtomic(
+      file,
+      `${JSON.stringify({ stopped_at: time, by: 'user', ...(confirmed ? { confirmed_at: time } : {}) })}\n`,
+    )
+  } catch {
+    return false
+  }
+}
+
+const stopPartRole = (partDir: string, role: string, prefix = ''): boolean => {
+  const show = (line: string): void => log(NAME, prefix + line)
+  const file = join(partDir, 'roles', role, 'stopped.json')
+  if (stopState(partDir, role) === 'stopped') return true
+
+  const workersFile = join(partDir, 'workers.json')
+  const field = (key: string): string => asString(get(readJson(workersFile), 'roles', role, key)) ?? ''
+  let dispatch = field('dispatch')
+  if (!dispatch) {
+    if (!field('task')) {
+      show(`role '${role}' has no dispatch recorded in ${partDir}; nothing was stopped`)
+      return false
+    }
+    const adopted = adoptStart(partDir, role)
+    if (adopted === 'unreadable') {
+      show(`cannot read whether ${role} was started; nothing was stopped`)
+      return false
+    }
+    if (adopted === 'none') {
+      if (recordStop(file, true)) return true
+      show(`could not record that ${role} never started`)
+      return false
+    }
+    dispatch = field('dispatch')
+  }
+  if (!existsSync(file) && !recordStop(file)) {
+    show(`could not record that ${role} was stopped; its worker was left running`)
+    return false
+  }
+  if (confirmStop(partDir, role) === 'confirmed') return true
+  const run = asString(get(readJson(join(partDir, 'run.json')), 'run_id')) ?? ''
+  const stopped = stopWorker(run, dispatch, role)
+  show(stopped.line)
+  if (confirmStop(partDir, role) === 'confirmed') return true
+  const terminal = field('terminal')
+  const where = terminal ? ` with ${switchCommand(terminal, field('environment'))}` : ''
+  show(
+    `${role}: Orca does not say that dispatch ${dispatch} ended; run this again. If it says the same, look at its terminal${where} and close it if the worker still runs there`,
+  )
+  return false
+}
+
+const stopParts = (taskDir: string): boolean => {
+  let confirmed = true
+  for (const part of partDirs(taskDir).map(partState)) {
+    if (part.state === 'unreadable') {
+      log(NAME, `${part.slug}: its record cannot be read; nothing was stopped`)
+      confirmed = false
+    }
+    for (const role of part.open) if (!stopPartRole(part.dir, role, `${part.slug}: `)) confirmed = false
+  }
+  return confirmed
+}
+
 const main = (argv: string[]): number => {
   let statusDir = ''
   let role = ''
@@ -166,8 +235,11 @@ const main = (argv: string[]): number => {
   const field = (name: string, value: string): string => asString(get(workers, 'roles', name, value)) ?? ''
   const task = field(role, 'task')
   const dispatch = field(role, 'dispatch')
-  if (task === '' || dispatch === '') {
+  const part = partOf(statusDir) !== ''
+  const cascade = isSplit(statusDir) && get(workers, 'integration_role') === role
+  if (!part && (task === '' || dispatch === '')) {
     log(NAME, `role '${role}' has no dispatch recorded in ${statusDir}; nothing was stopped`)
+    if (cascade) stopParts(statusDir)
     return 1
   }
   // ★ 役の receipt が在れば決着している（その役は worker_done を送った）
@@ -190,20 +262,17 @@ const main = (argv: string[]): number => {
   if (settled(role)) {
     // 1. 決着済みなら記録も止めることもしない。止める対象がもう無い
     log(NAME, `${role} has already settled; nothing to stop`)
+  } else if (part) {
+    acted = true
+    if (!stopPartRole(statusDir, role)) rc = 1
   } else if (existsSync(stoppedFile(role))) {
     // ★ **止め直しを失敗にしない。**記録を上書きせず、止めた worker を止め直さない
     log(NAME, `${role} was already stopped; nothing to stop`)
   } else {
     // 2. 記録する。**書けなければ止めない**
-    let recorded = false
-    try {
-      mkdirSync(join(statusDir, 'roles', role), { recursive: true })
-      recorded = writeAtomic(stoppedFile(role), `${JSON.stringify({ stopped_at: nowSeconds(), by: 'user' })}\n`)
-    } catch {
-      recorded = false
-    }
-    if (!recorded) {
+    if (!recordStop(stoppedFile(role))) {
       log(NAME, `could not record that ${role} was stopped; its worker was left running`)
+      if (cascade) stopParts(statusDir)
       return 1
     }
     acted = true
@@ -213,6 +282,8 @@ const main = (argv: string[]): number => {
     log(NAME, outcome.line)
     if (!outcome.ok) rc = 1
   }
+
+  if (cascade && !stopParts(statusDir)) rc = 1
 
   // 4. 相方へ知らせる。**送れなくても 1〜3 は覆さない。**決着済み・止め済みでも送る —
   //   ★ **reviewer は verdict を届けられないまま決着しうる。**依頼側は `review-verdict:` か `review-skipped:`

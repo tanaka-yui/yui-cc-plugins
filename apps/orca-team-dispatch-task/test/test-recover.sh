@@ -700,4 +700,31 @@ for action in '' '--adopt' '--restart'; do
  teardown
 done
 
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design; nested_orca; part "$SD" api running
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+out=$(ORCA_TERMINAL_HANDLE=term_p node "$R" --status-dir "$ap" 2>&1); rc=$?
+out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'nothing was changed'* && "$rc2" -eq 0 ]] \
+  && grep -c -- '--from term_w' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC53 部分の回復はまとめ役だけ" || fail "RC53 ($out / $out2)"
+teardown
+
+setup; split_task "$SD" design; nested_orca
+git init -q -b orca/api "$SD/wt"; git -C "$SD/wt" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+part "$SD" api running "$SD/wt"; mkdir "$ORCA_STUB_DIR/worker"
+echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+before=$(cat "$ap/roles/exec/completion.json")
+git -C "$SD/wt" checkout -qb other
+out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc=$?
+unchanged=$(cat "$ap/roles/exec/completion.json" 2>/dev/null)
+git -C "$SD/wt" checkout -q orca/api
+out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'have it put back on orca/api'* && "$before" == "$unchanged" && "$rc2" -eq 0 ]] \
+  && grep -c -- '--worktree identity:wt2:local:inst_api --retry-of ctx_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC55 元の worktree とブランチでだけ置き換える" || fail "RC55 ($out / $out2)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

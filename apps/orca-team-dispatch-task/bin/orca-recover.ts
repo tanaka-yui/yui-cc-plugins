@@ -30,6 +30,7 @@ import {
   workerStateClass,
   workerTerminal,
 } from '../lib/orca.ts'
+import { coordinatorHandle, holdParts, listWorktrees, onBranch, partOf, partWorktrees } from '../lib/parts.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
 
@@ -238,7 +239,31 @@ const replace = (statusDir: string, parent: string, run: string, role: Role): bo
   const agent = asString(role.record.agent) ?? 'claude'
   const model = asString(role.record.model) ?? ''
   const effort = asString(role.record.effort) ?? ''
-  const args = ['--task', role.task, '--worktree', `id:${worktreeId}`, '--retry-of', role.dispatch]
+  let target = `id:${worktreeId}`
+  const taskDir = partOf(statusDir)
+  if (taskDir) {
+    const rows = listWorktrees(taskDir)
+    const listed =
+      rows && partWorktrees(statusDir, rows).listed.find((entry) => entry.role === role.name && entry.worker)
+    const path = asString(role.record.worktree_path) ?? ''
+    const branch = asString(role.record.branch) ?? ''
+    if (!listed) {
+      log(
+        NAME,
+        `${role.name}: the worktree this part made is not listed (${path}); nothing was replaced. If it is gone, ask the user whether to stop the part, then start its work again under a new slug`,
+      )
+      return false
+    }
+    if (!onBranch(listed.path, branch)) {
+      log(
+        NAME,
+        `${role.name}: the worktree of this part (${path}) is not on ${branch}; nothing was replaced. Show the user what is there and ask: have it put back on ${branch} and run this again, or stop the part and start its work again under a new slug`,
+      )
+      return false
+    }
+    target = `identity:${listed.identity}`
+  }
+  const args = ['--task', role.task, '--worktree', target, '--retry-of', role.dispatch]
   // ★ **Run を名指しする。**--run の無い worker-start は親端末の current の Run（あとで別の repo で作った Run）を使う
   //   （2026-11-10、3.10.16 の --phase exec と同じ形）
   args.push('--agent', agent, '--run', run, '--from', parent)
@@ -398,11 +423,25 @@ const main = (argv: string[]): number => {
   if (adoptFlag && restartFlag) return die(NAME, 'pass either --adopt or --restart, not both')
   const action = adoptFlag ? 'adopt' : restartFlag ? 'restart' : ''
   if (action !== '' && onlyRole === '') return die(NAME, `--${action} acts on one role; pass --role`)
+  const taskDir = partOf(statusDir)
+  let coordinator = ''
+  if (taskDir) {
+    const owner = coordinatorHandle(taskDir)
+    if ('error' in owner) {
+      log(NAME, `${owner.error}; nothing was changed`)
+      return 1
+    }
+    coordinator = owner.handle
+    if (!dryRun && !holdParts(taskDir, coordinator)) {
+      log(NAME, 'cannot hold the Run of the parts; nothing was changed')
+      return 1
+    }
+  }
   const workersFile = join(statusDir, 'workers.json')
   if (!readable(workersFile) || !readable(join(statusDir, 'run.json'))) {
     return die(NAME, `cannot read the dispatch state in ${statusDir}`)
   }
-  const parent = asString(get(readJson(join(statusDir, 'run.json')), 'parent_handle')) ?? ''
+  const parent = coordinator || (asString(get(readJson(join(statusDir, 'run.json')), 'parent_handle')) ?? '')
   if (parent === '') return die(NAME, 'no parent handle recorded')
   const run = asString(get(readJson(join(statusDir, 'run.json')), 'run_id')) ?? ''
   if (run === '') return die(NAME, 'no run id recorded')

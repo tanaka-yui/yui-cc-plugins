@@ -215,4 +215,37 @@ st --role design_review >/dev/null 2>&1; rc=$?
   && ! argv | grep -cx >/dev/null 'term_w' \
   && ok "SP20 答えを待つ design には打たない" || fail "SP20 (rc=$rc)"; teardown
 
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design; nested_orca
+part "$SD" api running; part "$SD" ui merged
+mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(stops)" == *'--dispatch ctx_x'* && "$(stops)" != *'--dispatch ctx_api'* ]] \
+  && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "SP21 連鎖で停止した部分を確認" || fail "SP21 ($out)"
+teardown
+
+setup; split_task "$SD" design; nested_orca
+part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+echo 'stop_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+ap="$SD/.dispatch/api"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+echo 'stop_unknown failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out2=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'terminal switch'* && "$rc2" -eq 0 ]] \
+  && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
+  && ok "SP25 停止を証明できるまで同じコマンドで確かめる" || fail "SP25 ($out / $out2)"
+teardown
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api not_started
+ap="$SD/.dispatch/api"; jq '.roles.exec.task="task_api"' "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
+echo '{"ok":true,"result":{"dispatch":null}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && ! grep -c 'worker-stop' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
+  && ok "SP26 task だけで起動していない場合も確認" || fail "SP26 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]
