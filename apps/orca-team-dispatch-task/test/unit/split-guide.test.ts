@@ -1,31 +1,78 @@
+import { roleNames } from '../../lib/config.ts'
 import { coordinate, renderSplitGuide, reviewDivision } from '../../lib/split-guide.ts'
 
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 
-const fingerprint = (text: string): string => createHash('sha256').update(text).digest('hex').slice(0, 16)
+import type { PartConfig } from '../../lib/parts.ts'
 
-// 重さ無しの指示を意図して変えたら、基準値を取り直す。
-test('手順書の分割条件は設計役への条件と同じで、尋ね方だけを選ぶ', () => {
+const partsOf = (phase_b: string): PartConfig => ({
+  review_mode: 'on',
+  phase_b,
+  setup: 'skip',
+  roles: Object.fromEntries(roleNames('on', phase_b).map((role) => [role, { agent: 'codex' }])),
+})
+const input = {
+  slug: 's',
+  branch: 'orca/s',
+  dir: '/tmp/s',
+  roleDir: '/tmp/s/roles/design',
+  division: '/tmp/s/division.md',
+  orcaBin: '/bin/orca',
+  script: (name: string) => `/plugin/${name}`,
+  askWaitMs: 1800000,
+}
+const HEADINGS = [
+  '## 1. See what exists',
+  '## 2. Write the division',
+  "## 3. Get the user's OK",
+  '## 4. Start a part',
+  '## 5. Wait',
+  '## 6. Merge a finished part',
+  '## 7. Corrections and failures',
+  '## 8. Finish',
+  '## Asking the user',
+]
+
+test('手順書は尋ね方・レビュー・実装の段の有無に合わせる', () => {
   for (const askVia of ['terminal', 'parent']) {
-    const guide = renderSplitGuide({
-      slug: 's',
-      branch: 'orca/s',
-      dir: '/tmp/s',
-      roleDir: '/tmp/s/roles/exec',
-      plan: '/tmp/s/plan.md',
-      orcaBin: '/bin/orca',
-      script: (name) => `/plugin/${name}`,
-      askVia,
-      askWaitMs: 1800000,
-    })
-    assert.equal(fingerprint(guide), askVia === 'terminal' ? '486727d050e2eea1' : '3bccef1b9a73f69d')
-    assert.doesNotMatch(guide, /undefined|\$\{/)
-    assert.equal(guide.match(/^## /gm)?.length, 7)
-    assert.equal(guide.includes('orchestration ask --question'), askVia === 'parent')
-    assert.equal(guide.includes('awaiting-user.ts'), askVia === 'terminal')
-    assert.equal(guide.includes('answered yet: run step 4 once'), askVia === 'terminal')
+    for (const reviewed of [true, false]) {
+      for (const phaseB of ['on', 'off']) {
+        const guide = renderSplitGuide({ ...input, askVia, reviewed, parts: partsOf(phaseB) })
+        assert.doesNotMatch(guide, /undefined|\$\{/)
+        assert.deepEqual(guide.match(/^## .*/gm), HEADINGS)
+        assert.equal(guide.includes('--phase exec'), phaseB === 'on')
+        assert.equal(guide.includes('review-plan: round'), reviewed)
+        assert.equal(guide.includes('merged whole <commit>'), reviewed)
+        assert.equal(guide.includes('review-state.ts'), reviewed)
+        assert.equal(guide.includes('orchestration ask --question'), askVia === 'parent')
+        assert.equal(guide.includes('awaiting-user.ts'), askVia === 'terminal')
+        for (const words of [
+          'No file may belong to two parts',
+          'Run one start command at a time',
+          'Nested worker depth',
+          'Do not build it yourself',
+          '--at-once',
+          '--add',
+        ]) {
+          assert.ok(guide.includes(words), words)
+        }
+      }
+    }
+  }
+})
+
+test('OK の記録と分け方が同じなら尋ね直さず、違えば聞き直す', () => {
+  const [, first = ''] = renderSplitGuide({ ...input, askVia: 'terminal', reviewed: true, parts: partsOf('on') }).split(
+    /^## /m,
+  )
+  for (const words of [
+    'division.json',
+    'the user has already agreed',
+    "a change is waiting for the user's answer",
+    'the user dropped it',
+  ]) {
+    assert.ok(first.includes(words), words)
   }
 })
 

@@ -1,5 +1,6 @@
-const rules = `For each part give: a slug (lowercase letters, digits and hyphens, at most 30 characters), the files it creates or changes, which steps of the plan it builds, the interfaces it shares with other parts (exact names, types and formats), the command that shows it works, and which parts must be merged before it can start. **No file may belong to two parts**; put a change that several parts need in a part the others wait for.`
-const division = `${rules} If the work does not divide, say so under that heading in one line and why: it is then built in one piece.`
+import { integrationRole, roleNames } from './config.ts'
+import { asString, get } from './json.ts'
+import { MAX_RUNNING_PARTS, type PartConfig } from './parts.ts'
 
 export const coordinate = ({ guide, division }: { guide: string; division: string }): string =>
   `**You coordinate this task. You do not build it.** Read \`${guide}\` before writing the division at \`${division}\` and before each step. Start no part before the user has agreed to the division. Start the configured roles for each part, answer their questions, and merge their branches into your own. Limit your code changes to merge conflicts and small fixes where parts meet. The parent gets one task and one branch. Use \`orca-wait.ts --parts-of\` as the guide shows.
@@ -50,7 +51,9 @@ type GuideInput = {
   branch: string
   dir: string
   roleDir: string
-  plan: string
+  division: string
+  reviewed: boolean
+  parts: PartConfig
   orcaBin: string
   script: (name: string) => string
   askVia: string
@@ -62,13 +65,21 @@ export const renderSplitGuide = ({
   branch,
   dir,
   roleDir,
-  plan,
+  division,
+  reviewed,
+  parts,
   orcaBin,
   script,
   askVia,
   askWaitMs,
 }: GuideInput): string => {
   const node = `ORCA_BIN=${orcaBin} ORCA_TERMINAL_HANDLE=<handle> node`
+  const start = `${node} ${script('orca-start.ts')} --part-of ${dir} --slug <part>`
+  const record = `${node} ${script('record-division.ts')} --status-dir ${dir}`
+  const wait = `${node} ${script('orca-wait.ts')} --parts-of ${dir} --on-stall report --timeout-ms 60000 --max-waits 8`
+  const roles = roleNames(parts.review_mode, parts.phase_b)
+  const agents = roles.map((role) => `${role}: ${asString(get(parts.roles, role, 'agent'))}`).join(', ')
+  const phaseB = parts.phase_b === 'on'
   const ask =
     askVia === 'parent'
       ? `    ${orcaBin} orchestration ask --question '<what has to be decided, and what each choice does>' \\
@@ -80,135 +91,150 @@ the question is still pending. Run the same command with \`--resume <message id>
 
     ${node} ${script('awaiting-user.ts')} --role-dir ${roleDir}
 
-then put the question at the end of your reply and end your turn. Your other instructions may name the only places where
-you end a turn to wait; this is one more. The answer is the next message typed into this terminal. When that message is
-only a line such as \`You have 2 orchestration messages. Run …\` or \`A message is waiting in your mailbox. …\`, nobody has
-answered yet: run step 4 once, then ask again in the same way.`
-  return `# Building ${slug} in parts
+Then put the question at the end of your reply and end your turn. An Orca mailbox notice is not an answer. If it is all
+that arrives, run the wait in step 5 once if you have already started a part, then ask again in the same way.`
+  return `# Coordinating the parts of ${slug}
 
-You coordinate the parts of this task. Each part is built by another worker in its own worktree, and you merge its
-branch into yours (${branch}). To the parent this stays one task and one branch.
+Merge each finished part into your branch (${branch}). The parent receives one task and one branch.
 
-- In the commands below \`<handle>\` is your own terminal handle: the --from handle of your injected preamble. Write it out
-  literally. Otherwise run every command exactly as written, including the two assignments in front of it, from your own
-  worktree, with a 10-minute timeout (600000 ms).
-- Start parts only with the commands below: not with the orca-team-dispatch-task skill, not with
-  \`orchestration worker-start\`, not with subagents.
-- **Never send a message to a part that has finished.** Orca would start it again. Do not answer a part's messages by hand
-  either: the wait of step 4 does that, and prints the questions you have to answer.
+- In the commands below, write out \`<handle>\` literally using the --from handle of your injected preamble. Run the
+  commands with both assignments from your own worktree, with a 10-minute timeout (600000 ms).
+- Use the part commands below. Do not start parts with the dispatch skill, \`orchestration worker-start\`, or subagents.
+- Sending a message to a finished part can start it again. Use step 5 to find unanswered questions.
 
 ## 1. See what exists
 
     ${node} ${script('orca-state.ts')} parts --status-dir ${dir}
 
-Run this first, and again whenever you come back to this file. Parts may exist although you did not start them: you may
-have taken over from a worker that was lost. Carry on from where they are. One line per part:
-\`part=<slug> state=not_started|running|succeeded|failed|stopping|stopped|unreadable merged=yes|no|not-used open=<roles> branch=<branch> status_dir=<path>\`.
-\`open=\` names the roles that have not finished. \`stopping\` means that a stop was asked for and Orca has not confirmed it:
-that worker may still be changing files. \`no parts\` means that none has been started.
+Run this on entry and after every wait. \`planned\` means the plan is ready and exec has yet to start. \`not_started\` means
+design has yet to start. Both await the next start command even if a reviewer appears in \`open=\`. \`stopping\` means
+Orca has yet to confirm a stop. Read the state, the integration decision and the open roles before acting.
 
-## 2. Divide the work
+If \`division.json\` exists, compare its \`parts\` and \`added\` with the slugs in ${division}. If they match, the user has already agreed:
+continue from the recorded state. If they differ, a change is waiting for the user's answer: ask again at step 3.
+While waiting, you may continue the parts still recorded in \`parts\` or \`added\`. If a part with \`merged=no\` in the output
+is absent from both lists, the user dropped it. Stop any roles in \`open=\` and confirm their stops, then record it as not used
+at step 7.
 
-Use the \`## Parts\` section of ${plan}. If it is missing, write it first (create the file if you have to).
-${division}
-If the work does not divide, build it yourself and go to step 6.
+## 2. Write the division
 
-If your REVIEW PROTOCOL asks for a review of the plan, get that verdict now, before you start a part. If it asks for a
-review of the implementation, leave it for step 6.
+Write ${division}. For each part give a slug of at most 30 lowercase letters, digits and hyphens, starting with a letter
+or digit. List what it delivers, the files it owns, the verification command, and the parts that must be merged first.
+Write the shared interfaces exactly, including their names, types and formats. **No file may belong to two parts**.
+Put shared types, schema and dependencies in a part that the others depend on. If the work cannot be divided, create
+one part and explain why.
 
-Then build what several parts need (shared types, a schema, a new dependency) yourself and commit it. **A part starts
-from the last commit of your branch, so it sees only what you have committed.**
+## 3. Get the user's OK
 
-## 3. Start a part
+${reviewed ? 'Before showing the division to the user, request its review using the REVIEW PROTOCOL and the subject `review-plan: round <n>`. Put the division in the request.\n\n' : ''}Show the proposed parts, dependencies, shared interfaces, simultaneous limit and total session count. A part uses
+${roles.length} sessions (${agents}). Count all proposed parts and show the coordinator's sessions too.
+Use the asking procedure at the end. After the user agrees, record the whole list:
 
-Write its brief to ${dir}/parts/<part>.md: what to build, the files it owns, the interfaces it shares (copied exactly),
-the parts that are already merged, and the command that shows it works. The part sees this brief and the plan, not your
-conversation. Then:
+    ${record} --parts <comma-separated slugs> [--at-once <1-${MAX_RUNNING_PARTS}>]
 
-    ${node} ${script('orca-start.ts')} --part-of ${dir} --slug <part> --request-file ${dir}/parts/<part>.md
+Only the recorded slugs can start. If the user changes the limit, pass \`--at-once\`. To add, remove or replace work,
+edit ${division} and repeat this step. Use a fresh slug for a replacement. Keep the sections for merged parts.
+When the user removes an already started part, record the new list, stop the open roles, and mark it as not used.
+If the user declines the change, restore the previously agreed division.
 
-Start parts one after another, never two commands at once, and at most 4 at a time. Start a part that needs another one
-only after that one is merged. On exit 1:
+## 4. Start a part
 
-- It says that Orca's nested worker depth does not allow a part: build the whole plan yourself and go to step 6.
-- It ends with \`nothing was created\`: fix the cause and run the command above again.
-- Otherwise run the command it names, or the one above with \`--resume\` in place of \`--request-file <file>\`. Do the same
-  for a part that step 1 shows as \`state=not_started\`. Each try makes a worktree of its own. Leave one that a failed try
-  left behind alone: the parent asks the user about it at the end.
+Write ${dir}/parts/<part>.md with that part's section and the shared interfaces. Merge its prerequisites before starting it.
 
-If it fails a second time for the same reason, stop trying, show the user what it printed and ask.
+    ${start} --request-file ${dir}/parts/<part>.md
 
-## 4. Wait
+Run one start command at a time. The parts themselves work in parallel up to the agreed limit.
+For \`not_started\`, continue with \`--resume\` in place of \`--request-file <file>\`.
+${
+  phaseB
+    ? `For \`planned\`, start or continue the implementation phase with:
 
-    ${node} ${script('orca-wait.ts')} --parts-of ${dir} --on-stall report --timeout-ms 60000 --max-waits 8
+    ${start} --phase exec
 
-It returns within ten minutes. **Do not end your turn to wait:** act on the exit code and run it again in this same turn.
+`
+    : ''
+}
+On exit 1, run the command shown after \`continue with:\`. If it says \`nothing was created\`, fix the cause and retry
+the same command. If Orca refuses on account of Nested worker depth, ask the user to set it to at least 2 in
+Settings > Orchestration and wait. Do not build it yourself. If the same problem happens twice, show the user and ask.
 
-- 0 or 5: every part that was started has settled (5: at least one failed or was stopped). Go to step 5.
-- 3: some are not finished. Run step 1, do step 5 for the parts that are ready, start what waited for them, finish the
-  stop of a part that is \`stopping\` (see "Asking the user"), and wait again.
-- 9: a part was started only halfway. Continue it with \`--resume\`, as step 3 says, and wait again.
-- 6: parts ask you something. It prints every question that is still open and the command that answers it. Answer each one
-  from the plan and the code before you wait again; it prints them again until you do. If only the user can decide, ask
-  first, as described under "Asking the user".
-- 4: Orca did not answer, or a worker is gone. Run the wait once more. If it exits 4 again and says that it cannot read
-  the whole mailbox or cannot hold the Run of the parts, a question or a result may be out of your sight: do not go on,
-  show the user what it printed and ask. Otherwise run
-  \`${node} ${script('orca-recover.ts')} --status-dir <the part's status_dir> --dry-run\`, read it, then run it without
-  \`--dry-run\`. Where it offers \`--adopt\` and \`--restart\`, ask the user which. Where it says that nothing was replaced, show
-  the user the message and ask before you run it again.
-- 2: the command itself was wrong. Fix it and run it again.
-- 1: a message it cannot handle. If step 1 shows a part as \`not_started\`, continue that part with \`--resume\` first: its
-  worker may be the sender. Then run the wait once more. If it exits 1 again, show the user what it printed and ask.
+## 5. Wait
 
-A part that is slow is no reason to stop it. Stopping is the user's decision, and the parent asks the user.
+After starting a part, run:
 
-## 5. Merge a finished part
+    ${wait}
 
-For each part that step 1 shows as \`state=succeeded merged=no open=-\`, with your worktree clean. (While its reviewer is
-still finishing, \`open=\` is not \`-\` yet: wait once more.)
+Stay in this turn while waiting. Act on the exit code and repeat when work remains.
 
-1. Read \`roles/exec/result.md\` in its status_dir.
-2. \`${node} ${script('orca-merge.ts')} --status-dir <its status_dir>\`
-   - A conflict: run \`git merge <its branch>\`, resolve it so that the work of both sides is kept, commit, and run the same
-     command again so that it is recorded.
-   - It names files whose changes were left out: if you did not mean that, bring them in and commit. Say in result.md what
-     was left out and why.
-   - It says that no verdict was delivered: nobody reviewed what the worker of that part last asked about. Findings of an
-     earlier round, or for a worker that was replaced, do not change that. Read its diff, ask the user whether to take it,
-     and add \`--allow-unreviewed\` only when they agree.
-3. Run the command that shows the part works, in your worktree.
-4. \`${node} ${script('orca-cleanup.ts')} auto --status-dir <its status_dir>\` closes its terminals and removes its worktrees.
-   What it keeps stays; say so in result.md. Its branch stays too.
+- On exit 0 or 5, every started part has settled. Merge finished parts at step 6 and handle any failures at step 7.
+- On exit 3, some work remains. Read the list from step 1, merge ready parts, and use step 4 for eligible \`not_started\`${phaseB ? ' or `planned`' : ''} parts.
+- On exit 9, read each \`unstarted_role task=<part> role=<role> state=<state>\` line. Use step 4 to resume \`not_started\`${phaseB ? ' or start `planned`' : ''}. If a part was stopped, mark it as not used and use a new slug.
+- On exit 6, the wait lists open questions and the command to answer each. Answer from ${division} and the code.
+  If only the user can decide, ask them first.
+- On exit 4, run the wait once more. If the whole mailbox remains unreadable or the parts' Run cannot be held, tell the user and
+  ask. Otherwise run \`${node} ${script('orca-recover.ts')} --status-dir <its status_dir> --dry-run\`, read the proposal,
+  and run it without \`--dry-run\`. Ask before using \`--adopt\` or \`--restart\`, or before retrying a refused recovery.
+- On exit 2, correct the command and retry.
+- On exit 1, the wait could not handle a message. Continue any \`not_started\` part from step 1, then try the wait once more.
+  If the same message still blocks it, tell the user and ask.
 
-If a merged part needs a correction, make it yourself or start a new part with a new slug. If a part failed or was
-stopped, build it yourself or start it again under a new slug, but never while it is \`stopping\`: two workers would do the
-same work. **Every part you started must end up merged or recorded as not used**; the parent sends the work back
-otherwise. When you do without the branch of a part, whatever its state, record why. This merges nothing:
+## 6. Merge a finished part
+
+In your clean worktree, merge only parts in \`parts\` or \`added\` whose row says \`state=succeeded merged=no open=-\`.
+
+1. Read \`roles/${integrationRole(parts.phase_b)}/result.md\` in its status directory.
+2. Run \`${node} ${script('orca-merge.ts')} --status-dir <its status_dir>\`. For a conflict, merge its branch, resolve the
+   conflict, commit and run the command again to record the merge. If the command names omitted changes, include the
+   intended changes and record any omissions in result.md. If review is missing, read the diff and ask the user before
+   using \`--allow-unreviewed\`.
+3. Verify the part in your worktree. Run \`${node} ${script('orca-cleanup.ts')} auto --status-dir <its status_dir>\`
+   to close its terminals and remove its worktrees. Record anything the command keeps.
+4. Start work that depended on this part once its prerequisites are merged.
+
+## 7. Corrections and failures
+
+Resolve merge conflicts and small interface fixes in your branch. Give larger fixes their own parts. After a failed
+part settles, record why and retry it once using a fresh slug. If the retry fails, ask the user. Every started part
+must be merged or recorded as not used. Confirm any open roles have stopped before recording an unused part:
 
     ${node} ${script('orca-merge.ts')} --status-dir <its status_dir> --not-used '<why>'
 
-When no part is left to start, wait for or merge, go to step 6.
+For a retry or a correction after merging, keep the previous section with its disposition and add a section for the new
+part in ${division}. Record the reason in result.md and register the slug before starting the part:
 
-## 6. Finish
+    ${record} --add <part> --why '<why>'
 
-Run the checks of the whole task and read the complete diff of your branch. In result.md list the parts, what each one
-changed, and what failed, was left out or was done another way. Then do what is left of your REVIEW PROTOCOL, and the
-STATUS PROTOCOL.
+These additions need no further OK. If the shared interfaces change, update ${division} and the briefs of parts that have
+yet to start. Go back to steps 4–6 until all parts have been handled.
 
-If you have to report the whole task as failed, do not stop parts that still run: name them in result.md. The parent asks
-the user.
+## 8. Finish
+
+Run the full task's checks and read the complete diff. Commit the combined work and any corrections.
+${
+  reviewed
+    ? `
+Request a review of the merged whole using the subject \`review-plan: round <n> merged whole <commit>\`, with the full
+hash from \`git rev-parse HEAD\`. Give the reviewer the base, your branch and the parts you merged. After any new commit,
+request the review again with the new HEAD. Follow the REVIEW PROTOCOL to address findings. Before releasing the reviewer,
+run \`${node} ${script('review-state.ts')} --status-dir ${dir} --role design\` and check for \`reviewed\`. Proceed with
+\`unreviewed\` only when the REVIEW PROTOCOL permits it (reviewer stopped, request undelivered, or mailbox unreadable)
+or when the user declines more rounds. Record the reason. Release the reviewer after both reviews as the protocol says.
+
+`
+    : ''
+}
+If you merged no part, report failure. In result.md list the parts, the results of the checks, the reviews and any
+corrections, failures or omissions. Then follow the STATUS PROTOCOL. If you report failure while parts are still open,
+name them in result.md so the parent can ask the user whether to stop them.
 
 ## Asking the user
 
-Only the user decides: whether to adopt or restart a worker that recovery could not confirm, whether to take a part nobody
-reviewed, whether to stop a part that has not finished, and what to do about a start that keeps failing, a replacement
-that was refused, a message the wait cannot handle, a mailbox it cannot read or a Run it cannot hold. Without an answer,
-do none of these. Write each decision in result.md. Your parts wait meanwhile; nothing is lost.
+The user decides whether to adopt or restart an unconfirmed worker, take unreviewed work, stop running parts, or go
+ahead after a repeated start, recovery or mailbox failure. Record their decisions in result.md. Ask the user before stopping a slow part.
 
-To stop a part the user wants stopped, run this for each role in its \`open=\`, then record the part as not used. While a
-role stays in \`open=\`, Orca has not confirmed the stop: run it again. If it says the same a second time, ask the user to
-look at the terminal it names and to close it if the worker still runs there, then run it once more.
+To stop a part the user chose to stop, run this for each role in \`open=\` and confirm the stops before recording the
+part as not used. If the same role is still open after a retry, ask the user to check the named terminal and close it
+if the worker still runs there, then run the command again.
 
     ${node} ${script('orca-stop.ts')} --status-dir <its status_dir> --role <role>
 

@@ -1219,14 +1219,19 @@ const launchRole = (context: Context, role: string): boolean => {
   if (context.divides && role === 'design') {
     try {
       mkdirSync(join(context.statusDir, 'parts'), { recursive: true })
+      const parts = partConfig(context.statusDir)
+      if (!parts) throw new Error('cannot read part_config')
       const guide = renderSplitGuide({
         slug: context.slug,
         branch,
         dir: shellQuote(context.statusDir),
         roleDir: shellQuote(roleDir),
-        plan: shellQuote(join(context.statusDir, 'plan.md')),
+        division: shellQuote(join(context.statusDir, DIVISION_FILE)),
+        reviewed: context.reviewMode === 'on',
+        parts,
         orcaBin: shellQuote(orcaBin()),
-        script: (name) => shellQuote(join(name === 'awaiting-user.ts' ? SCRIPTS : HERE, name)),
+        script: (name) =>
+          shellQuote(join(['awaiting-user.ts', 'record-division.ts'].includes(name) ? SCRIPTS : HERE, name)),
         askVia: context.askVia,
         askWaitMs: ASK_WAIT_MS,
       })
