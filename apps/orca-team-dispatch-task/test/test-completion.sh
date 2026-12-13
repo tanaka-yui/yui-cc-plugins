@@ -386,4 +386,47 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP: CM28 zsh が無い"
 fi
+
+# shellcheck source=test/lib/parts-fixture.sh
+source "$P/test/lib/parts-fixture.sh"
+to_box() { msgs "$@" > "$ORCA_STUB_DIR/orchestration_check"; }
+asetup; rm "$ORCA_STUB_DIR/orchestration_check.hook" 2>/dev/null || true
+to_box "completion-remediation: $N" "completion-accepted: $N"; out=$(aw 2>/dev/null)
+[[ "$out" == accepted && "$(node "$C" --role-dir "$D" phase)" == accepted ]] \
+  && ok "CM32 差し戻しのあとの受理を読む" || fail "CM32 ($out)"; ateardown
+
+asetup; rm "$ORCA_STUB_DIR/orchestration_check.hook" 2>/dev/null || true
+to_box "completion-remediation: $N"; a=$(aw 2>/dev/null); b=$(aw 2>/dev/null)
+node "$C" --role-dir "$D" sent; c=$(aw 2>/dev/null)
+[[ "$a" == remediation* && "$b" == "$a" && "$c" == waiting ]] \
+  && ok "CM33 済んだ差し戻しを返さない" || fail "CM33 ($a/$b/$c)"
+msgs "completion-remediation: $N" | jq -c --arg k "completion-remediation: $N" \
+  '.result.messages += [{id:"r2",subject:$k,body:"second"}]' > "$ORCA_STUB_DIR/orchestration_check"
+out=$(aw 2>/dev/null)
+[[ "$out" == 'remediation second' && "$(node "$C" --role-dir "$D" phase)" == merge_ready_sent ]] \
+  && ok "CM34 次の差し戻しを読む" || fail "CM34 ($out)"; ateardown
+
+for box in run:run_n dispatch:ctx_x; do
+  asetup; SD="$D/task"; mkdir -p "$SD/roles"; mv "$D/completion.json" "$SD/record.json"; D="$SD/roles/exec"
+  mkdir "$D"; mv "$SD/record.json" "$D/completion.json"
+  nested_orca; split_task "$SD" exec
+  case "$box" in dispatch:*) rm "$SD/parts.json"; n=37;; *) n=35;; esac
+  mail m1 status term_p "$box" "completion-accepted: $N"
+  sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+  out=$(aw 2>/dev/null)
+  [[ "$out" == accepted ]] && grep -c 'inbox --terminal dispatch:ctx_x' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && { [[ "$n" -eq 37 ]] || grep -c 'inbox --terminal run:run_n' "$ORCA_STUB_DIR/calls.log" >/dev/null; } \
+    && ok "CM$n 既読の受理を読む" || fail "CM$n ($out)"
+  D=$(dirname "$(dirname "$SD")")/$(basename "$(dirname "$SD")"); ateardown
+done
+
+asetup; SD="$D/task"; mkdir -p "$SD/roles/exec"; cp "$D/completion.json" "$SD/roles/exec/completion.json"
+nested_orca; split_task "$SD" design
+touch "$ORCA_STUB_DIR/orchestration_inbox.fail"
+out=$(node "$C" --role-dir "$SD/roles/exec" await 2>/dev/null)
+split_task "$SD" exec
+node "$C" --role-dir "$SD/roles/exec" await >/dev/null 2>&1; rc=$?
+[[ "$out" == waiting && "$rc" -eq 1 && "$(grep -c 'orchestration inbox' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && ok "CM36 まとめ役だけが既読を読み、失敗は exit 1" || fail "CM36 ($out/$rc)"
+ateardown
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

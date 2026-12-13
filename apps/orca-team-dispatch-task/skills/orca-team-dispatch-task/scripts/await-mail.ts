@@ -10,24 +10,34 @@
 // ★ 件名は「その文字で始まる」で合わせる。続く文字が数字なら合わない（`round 1` は `round 10` に合わない）
 import { die, log } from '../../../lib/cli.ts'
 import { waitForSubject } from '../../../lib/mail-wait.ts'
+import { coordinatorMail } from '../../../lib/parts.ts'
 
 const NAME = 'await-mail'
 
 const main = (argv: string[]): number => {
   let terminal = ''
+  let partsOf = ''
+  let orLater = false
   const subjects: string[] = []
-  for (let index = 0; index < argv.length; index += 2) {
+  for (let index = 0; index < argv.length; ) {
     const argument = argv[index] ?? ''
+    if (argument === '--or-later') {
+      orLater = true
+      index += 1
+      continue
+    }
     const value = argv[index + 1]
-    if (argument !== '--terminal' && argument !== '--subject') return die(NAME, `unknown argument: ${argument}`)
+    if (!['--terminal', '--subject', '--parts-of'].includes(argument)) return die(NAME, `unknown argument: ${argument}`)
     if (value === undefined || value === '') return die(NAME, `${argument} requires a value`)
     if (argument === '--terminal') terminal = value
+    else if (argument === '--parts-of') partsOf = value
     else subjects.push(value)
+    index += 2
   }
   // ★ selector を省いて Orca に推測させない。別の端末のメールボックスを読むより、読めないほうがよい
   if (terminal === '') return die(NAME, '--terminal <your terminal handle> is required')
   if (subjects.length === 0) return die(NAME, 'at least one --subject is required')
-  const result = waitForSubject(terminal, subjects)
+  const result = waitForSubject(terminal, subjects, { boxes: partsOf ? coordinatorMail(partsOf) : [], orLater })
   if (result.kind === 'error') {
     log(NAME, `could not read the mailbox (rc=${result.rc})`)
     return 1
