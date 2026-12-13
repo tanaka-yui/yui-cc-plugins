@@ -1,5 +1,6 @@
 import { readJson } from './fs.ts'
 import { asString, get } from './json.ts'
+import { splitOf, taskDivides } from './parts.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -29,3 +30,6 @@ export const plansOnly = (statusDir: string): boolean => {
   const workers = readJson(join(statusDir, 'workers.json'))
   return ['exec', 'exec_review'].every((role) => !asString(get(workers, 'roles', role, 'dispatch')))
 }
+
+export const splitUnanswered = (statusDir: string): boolean =>
+  asksSplit(weightOf(statusDir)) && taskDivides(statusDir) && splitOf(statusDir) === ''

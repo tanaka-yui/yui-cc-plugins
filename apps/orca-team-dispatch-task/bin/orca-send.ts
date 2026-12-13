@@ -11,6 +11,7 @@ import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get, type Json } from '../lib/json.ts'
 import { receiptOk, runOrca, workerEnded } from '../lib/orca.ts'
+import { isSplit } from '../lib/parts.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
 
 import { accessSync, constants } from 'node:fs'
@@ -60,7 +61,7 @@ const main = (argv: string[]): number => {
     return 1
   }
   const workers = readJson(workersFile)
-  if (get(workers, 'split') === 'on' || asString(get(workers, 'part_of'))) {
+  if (isSplit(resolve(dirname(workersFile))) || asString(get(workers, 'part_of'))) {
     const shown = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
     if (!receiptOk(shown) || workerEnded(shown.json)) {
       log(

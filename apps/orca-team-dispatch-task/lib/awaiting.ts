@@ -6,6 +6,7 @@
 import { readJson } from './fs.ts'
 import { asObject, asString, get } from './json.ts'
 import { roleWorktrees } from './multi-repo.ts'
+import { SPLIT_FILE } from './parts.ts'
 import { run } from './sys.ts'
 
 import { existsSync, readdirSync, statSync } from 'node:fs'
@@ -39,7 +40,7 @@ export const workerLastChange = (statusDir: string): number => {
   } catch {
     /* 子のファイルがまだ無い */
   }
-  for (const name of ['spec.md', 'plan.md']) newer(join(statusDir, name))
+  for (const name of ['spec.md', 'plan.md', SPLIT_FILE]) newer(join(statusDir, name))
   try {
     for (const name of readdirSync(join(statusDir, 'review'))) newer(join(statusDir, 'review', name))
   } catch {

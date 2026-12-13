@@ -175,7 +175,7 @@ const currentBranchOf = (args: string[]): number => {
 
 const parts = (statusDir: string): number => {
   if (!isSplit(statusDir)) {
-    log(NAME, `${statusDir} was not started with --split on`)
+    log(NAME, `${statusDir} is not being built in parts`)
     return 1
   }
   const rows = partDirs(statusDir)

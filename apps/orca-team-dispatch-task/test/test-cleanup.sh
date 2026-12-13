@@ -1512,4 +1512,12 @@ run --plan "$PLAN_FILE" --approve api:worktree
 unset PARTS_FIXTURE
 teardown
 
+world; task s true; SD=$(sd s); split_task "$SD" design "$REPO"; nested_orca
+weighted_split_without_answer "$SD"
+part "$SD" api running
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer worktree (design)'* &&
+  "$OUT" != *'offer record:'* ]] && ok "CL73 答えを失っても開いている部分を先に片付ける" || fail "CL73 ($OUT / $ERR)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

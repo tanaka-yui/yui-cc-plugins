@@ -14,14 +14,16 @@ import {
 } from './orca.ts'
 import { toHost, toLocal } from './orca-path.ts'
 import { nowSeconds, run } from './sys.ts'
+import { weightOf } from './weight.ts'
 
-import { existsSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 
 import type { OrcaCall } from './inbox.ts'
 import type { Json, JsonObject } from './json.ts'
 
 export const PARTS_FILE = 'parts.json'
+export const SPLIT_FILE = 'split.json'
 export const SEEN_FILE = 'parts-seen.json'
 export const MAX_RUNNING_PARTS = 4
 
@@ -48,7 +50,41 @@ const integrationRole = (workers: Json | null): string => string(get(workers, 'i
 const roleOf = (workers: Json | null, role: string): Json | undefined => get(workers, 'roles', role)
 const stopFile = (dir: string, role: string): string => join(dir, 'roles', role, 'stopped.json')
 
-export const isSplit = (taskDir: string): boolean => get(workersOf(taskDir), 'split') === 'on'
+export const splitOf = (taskDir: string): 'on' | 'off' | '' => {
+  if (get(workersOf(taskDir), 'split') === 'on') return 'on'
+  if (!weightOf(taskDir)) return ''
+  if (existsSync(join(taskDir, PARTS_FILE)) || partDirs(taskDir).length > 0) return 'on'
+  const answer = get(read(taskDir, SPLIT_FILE), 'split')
+  return answer === 'on' || answer === 'off' ? answer : ''
+}
+
+export const isSplit = (taskDir: string): boolean => splitOf(taskDir) === 'on'
+
+export const planDivides = (plan: string): boolean => {
+  let fence = ''
+  for (const rawLine of plan.split('\n')) {
+    const line = rawLine.trimEnd()
+    if (!fence && line === '## Parts') return true
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+    const marker = match?.[1]
+    if (!marker) continue
+    const tail = match?.[2] ?? ''
+    if (fence) {
+      if (marker.startsWith(fence) && tail === '') fence = ''
+    } else if (marker[0] === '~' || !tail.includes('`')) {
+      fence = marker
+    }
+  }
+  return false
+}
+
+export const taskDivides = (taskDir: string): boolean => {
+  try {
+    return planDivides(readFileSync(join(taskDir, 'plan.md'), 'utf8'))
+  } catch {
+    return false
+  }
+}
 export const partOf = (statusDir: string): string => string(get(workersOf(statusDir), 'part_of'))
 
 export const readParts = (taskDir: string): PartsRecord | null => {

@@ -342,4 +342,13 @@ out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
   && ok "SP26 Task だけの記録から止める dispatch を見つける" || fail "SP26 ($out)"
 teardown
 
+setup; split_task "$SD" design; nested_orca
+weighted_split_without_answer "$SD"
+part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "SP27 答えを失ってもまとめ役と部分を止める" || fail "SP27 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

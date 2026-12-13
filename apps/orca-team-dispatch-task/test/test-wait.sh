@@ -2103,7 +2103,7 @@ teardown
 
 
 setup; out=$(ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
-[[ "$rc" -eq 2 && "$out" == *'was not started with --split on'* ]] \
+[[ "$rc" -eq 2 && "$out" == *'is not being built in parts'* ]] \
   && ok "WT179 分けていないタスクは拒否" || fail "WT179 ($out)"
 teardown
 
@@ -2197,6 +2197,13 @@ touch "$ORCA_STUB_DIR/check.repeat"
 out=$(p 2>&1); rc=$?
 [[ "$rc" -eq 4 && "$out" == *'same or missing message id'* && ! -e "$SD/parts-seen.json" ]] \
   && ok "WT193 同じ未読 ID が続けば失敗を返す" || fail "WT193 ($out)"
+teardown
+
+wsetup; split_task "$SD" design; weighted_split_without_answer "$SD"; part "$SD" api running
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'the parts are not finished' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
+  ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+  && ok "WT205 答えを失っても部分の決着までは受理しない" || fail "WT205 ($out)"
 teardown
 
 echo "---"; echo "failures: $fails"; exit "$fails"

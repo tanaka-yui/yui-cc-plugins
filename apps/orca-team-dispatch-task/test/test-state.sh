@@ -195,4 +195,63 @@ teardown
 setup; st parts --status-dir "$SD" >/dev/null 2>&1; rc=$?; st parts >/dev/null 2>&1; missing=$?
 [[ "$rc" -eq 1 && "$missing" -eq 2 ]] && ok 'OS14 分けていないタスクを拒否' || fail "OS14 ($rc/$missing)"
 teardown
+record_split() { node "$P/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" "$@"; }
+weighted_plan() {
+  echo '{"weight":"configured","integration_role":"exec","roles":{"design":{"dispatch":"ctx_d"},"exec":{"agent":"codex"}}}' > "$SD/workers.json"
+  printf '# Plan\n\n## Parts\n' > "$SD/plan.md"
+}
+
+setup; weighted_plan
+out=$(record_split --split on 2>&1); rc=$?
+if [[ "$rc" -eq 0 && "$out" == split=on ]] && jq -e '.split=="on"' "$SD/split.json" >/dev/null &&
+  record_split --split off >/dev/null; then
+  echo '# Plan' > "$SD/plan.md"
+  rm "$SD/split.json"
+  if record_split --split off >/dev/null; then
+    echo '{}' > "$SD/building.json"; echo broken > "$SD/split.json"
+    record_split --split off >/dev/null && jq -e '.split=="off"' "$SD/split.json" >/dev/null \
+      && ok 'OS15 答えを記録し起動途中で消えた答えを補える' || fail "OS15 partial"
+  else fail "OS15 single"; fi
+else fail "OS15 ($out)"; fi
+teardown
+
+for mode in legacy light no-heading building dispatched dispatched-off parts; do
+  setup; weighted_plan
+  answer=on
+  case "$mode" in
+    legacy) jq 'del(.weight)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json" ;;
+    light) jq '.weight="light"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json" ;;
+    no-heading) echo '# Plan' > "$SD/plan.md" ;;
+    building) echo '{}' > "$SD/building.json"; echo '{"split":"off"}' > "$SD/split.json" ;;
+    dispatched|dispatched-off)
+      echo '{}' > "$SD/building.json"
+      jq '.roles.exec.dispatch="ctx_exec"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+      [[ "$mode" != dispatched-off ]] || answer=off ;;
+    parts) part "$SD" api running; echo '{"split":"on"}' > "$SD/split.json"; answer=off ;;
+  esac
+  before=$(cat "$SD/split.json" 2>/dev/null || :)
+  out=$(record_split --split "$answer" 2>&1); rc=$?
+  if [[ "$rc" -eq 1 && "$before" == "$(cat "$SD/split.json" 2>/dev/null || :)" ]]; then
+    ok "OS16 $mode は答えの変更を拒む"
+  else fail "OS16 $mode ($out)"; fi
+  case "$mode" in
+    building) record_split --split off >/dev/null && [[ "$before" == "$(cat "$SD/split.json")" ]] || fail "OS16 building same" ;;
+    parts) record_split --split on >/dev/null && [[ "$before" == "$(cat "$SD/split.json")" ]] || fail "OS16 parts same" ;;
+  esac
+  teardown
+done
+
+setup
+record_split --split maybe >/dev/null 2>&1; bad=$?
+record_split >/dev/null 2>&1; absent=$?
+node "$P/skills/orca-team-dispatch-task/scripts/record-split.ts" --split on >/dev/null 2>&1; dir=$?
+[[ "$bad/$absent/$dir" == 2/2/2 ]] && ok 'OS17 引数を検査する' || fail "OS17 ($bad/$absent/$dir)"
+teardown
+
+setup; split_task "$SD" design; weighted_split_without_answer "$SD"; part "$SD" api running
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=running'* ]] \
+  && ok 'OS19 答えを失っても部分を表示する' || fail "OS19 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

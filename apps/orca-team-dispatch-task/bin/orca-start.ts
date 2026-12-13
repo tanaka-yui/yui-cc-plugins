@@ -1525,7 +1525,8 @@ const startPart = ({
   }
   taskDir = resolve(taskDir)
   if (partOf(taskDir)) return nothing(`${taskDir} is itself a part; a part cannot be split again`)
-  if (!isSplit(taskDir)) return nothing(`${taskDir} was not started with --split on`)
+  if (!isSplit(taskDir))
+    return nothing(`${taskDir} is not being built in parts; record the user's answer with record-split.ts first`)
   const statusDir = join(taskDir, '.dispatch', slug)
   const workersFile = join(statusDir, 'workers.json')
   const prior = asObject(readJson(workersFile))

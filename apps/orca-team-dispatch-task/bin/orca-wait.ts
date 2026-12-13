@@ -1877,7 +1877,8 @@ const main = (argv: string[]): number => {
   let expected: Expected
   if (partsOf !== undefined) {
     const taskDir = resolve(partsOf)
-    if (!partsOf || !isSplit(taskDir) || partOf(taskDir)) return die(NAME, `${taskDir} was not started with --split on`)
+    if (!partsOf || !isSplit(taskDir) || partOf(taskDir))
+      return die(NAME, `${taskDir} is not being built in parts; record the user's answer with record-split.ts first`)
     const dirs = partDirs(taskDir)
     if (!dirs.some((dir) => dispatchedRoles(dir).length > 0)) return die(NAME, `no part of ${taskDir} has been started`)
     const owner = coordinatorHandle(taskDir)
