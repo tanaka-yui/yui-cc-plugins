@@ -12,12 +12,17 @@ BASE_PATH="$PATH"
 # --- stub の世界 -------------------------------------------------------------------------
 # Orca の状態は 1 件 1 ファイルで持ち、hook が呼び出しごとに応答を組み立てる。
 #   workers/<dispatch>        その worker の releaseState（terminalState も同じ値にする）
+#                             moved = 端末が followUp に移った元の dispatch の行（terminalState / resource が null で
+#                             projection.resource.state が transferred。Orca 1.4.306 の worker-list --full の実測の形）。
+#                             blank = state を何も持たない行（transferred とも言わない）
+#   workers/<dispatch>.took   「元の dispatch 端末の handle」。その行の resource に priorOwnerDispatchIds と terminalHandle を足す
 #   workers/<dispatch>.reason retainedReason / .fail = release が失敗する
 #   workers/<dispatch>.owner  ownershipState（無ければ null）。user_owned = ユーザーが操作した端末
 #   workers/<dispatch>.after-owner  release のあとの ownershipState
 #   workers/<dispatch>.after  release のあとの状態「state [retainedReason]」（無ければ released）。
 #                             gone = 一覧から消える / listfail = 次の読み直し 1 回だけ一覧が読めない
 #   terminals/<handle>        その端末が居る worktree id（無ければ端末は閉じている）/ .stale = show が rc 0 の ok:false
+#   terminals/<handle>.closed 閉じたあとも Orca が覚えている端末: show は ok:true の connected:false、list には出ない
 #   lists/<wt>.stale          terminal list が rc 0 の ok:false
 #   worktrees/<wt>.fail       worktree rm が失敗する
 #   list-retained.fail / list-all.fail  worker-list（--terminal-state retained 付き / 無し）が rc 7 の ok:false
@@ -38,12 +43,20 @@ rm -f "$out.rc"; rows='[]'
 for f in "$d"/workers/*; do
   [[ -f "$f" && "$(basename "$f")" != *.* ]] || continue
   st=$(cat "$f"); [[ -z "$filter" || "$st" == "$filter" ]] || continue
+  if [[ "$st" == moved || "$st" == blank ]]; then
+    rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" \
+      '. + [{dispatchId:$id,agentTerminalHandle:null,terminalState:null,resource:null}
+            + (if $st == "moved" then {projection:{resource:{state:"transferred"}}} else {} end)]' <<<"$rows")
+    continue
+  fi
   rs=""; [[ -f "$f.reason" ]] && rs=$(cat "$f.reason")
   ow=""; [[ -f "$f.owner" ]] && ow=$(cat "$f.owner")
-  rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" --arg rs "$rs" --arg ow "$ow" \
+  from=""; tm=""; [[ -f "$f.took" ]] && read -r from tm < "$f.took"
+  rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" --arg rs "$rs" --arg ow "$ow" --arg from "$from" --arg tm "$tm" \
     '. + [{dispatchId:$id,terminalState:$st,
-           resource:{releaseState:$st,retainedReason:(if $rs == "" then null else $rs end),
-                     ownershipState:(if $ow == "" then null else $ow end)}}]' <<<"$rows")
+           resource:({releaseState:$st,retainedReason:(if $rs == "" then null else $rs end),
+                      ownershipState:(if $ow == "" then null else $ow end)}
+                     + (if $from == "" then {} else {priorOwnerDispatchIds:[$from],terminalHandle:$tm} end))}]' <<<"$rows")
 done
 jq -nc --argjson w "$rows" '{ok:true,result:{workers:$w,counts:{}}}' > "$out"
 HOOK
@@ -61,6 +74,9 @@ if [[ -e "$d/terminals/$h.stale" ]]; then
   # 失敗 receipt に古い成功 state が残っている形。ok を見ずに result だけ読むと通ってしまう
   printf '{"ok":false,"error":"stale","result":{"terminal":{"handle":"%s","worktreeId":"%s"}}}\n' \
     "$h" "$(cat "$d/terminals/$h")" > "$out"
+elif [[ -e "$d/terminals/$h.closed" ]]; then
+  printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"%s","connected":false,"orphaned":true}}}\n' \
+    "$h" "$(cat "$d/terminals/$h")" > "$out"
 elif [[ -f "$d/terminals/$h" ]]; then
   printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"%s"}}}\n' "$h" "$(cat "$d/terminals/$h")" > "$out"
 else
@@ -73,7 +89,7 @@ d="$ORCA_STUB_DIR"; out="$d/terminal_list"; w=""; prev=""
 for a in "$@"; do [[ "$prev" == --worktree ]] && w="${a#id:}"; prev="$a"; done
 rows='[]'
 for f in "$d"/terminals/*; do
-  [[ -f "$f" && "$f" != *.stale && "$(cat "$f")" == "$w" ]] || continue
+  [[ -f "$f" && "$f" != *.stale && ! -e "$f.closed" && "$(cat "$f")" == "$w" ]] || continue
   rows=$(jq -c --arg h "$(basename "$f")" '. + [{handle:$h}]' <<<"$rows")
 done
 if [[ -e "$d/lists/$w.stale" ]]; then
@@ -809,6 +825,64 @@ plan --status-dir "$(sd a)"
    && "$(pj '.tasks[0].offers.record | length')" == 0 \
    && "$(pj '[.tasks[0].kept[] | select(.kind == "terminal") | .reasons[0]] | first')" == *'the follow-up ctx_fu (releaseState: retained)'* ]] \
   && ok "CL27b followUp の保持は [C7] を止めず、記録を残す" || fail "CL27b (before=$before rc=$RC out=$OUT)"
+teardown
+
+# CL27c: ★ **followUp に端末が移った役は、その端末を持つ followUp の行から state を読む**（3.33.2。2026-12-13 の
+#       weight-and-split-ask の Run）。終わった design に mail が届いて Orca が followUp を起こすと、worker-list の元の
+#       dispatch の行は resource を失って transferred になり、followUp の行が同じ端末を持つ。followUp が released なら
+#       端末は閉じている: 止めずに worktree と記録を提示し、run はそれを片付ける。3.33.1 までは元の行だけを読んで
+#       「could not read the release state」で止まり、そのタスクは何も片付けられなかった
+# moved <slug> <followUp の state> — design の端末を ctx_fu が引き継いだ形（orca-wait は ctx_fu を follow_ups に記録している）
+moved() {
+  printf 'moved\n' > "$ORCA_STUB_DIR/workers/ctx_$1-design"
+  printf '%s\n' "$2" > "$ORCA_STUB_DIR/workers/ctx_fu"; printf 'ctx_%s-design term_%s-design\n' "$1" "$1" > "$ORCA_STUB_DIR/workers/ctx_fu.took"
+  edit "$1" '.roles.design.follow_ups = ["ctx_fu"]'
+}
+world; task a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+plan --status-dir "$(sd a)"; planned="$RC $(pj '[.tasks[0].stopped, (.tasks[0].offers | [.terminal, .worktree, .record] | map(length))]')"
+kept=$(pj '[.tasks[0].kept[] | select(.kind == "terminal") | .reasons[0]] | first')
+run --plan "$PLAN_FILE" --approve a:worktree --approve a:record
+[[ "$planned" == '0 [null,[0,1,1]]' && "$kept" == *'Orca already closed the design terminal'* \
+   && "$RC" -eq 0 && ! -e "$(sd a)" && "$(mutations | grep -c 'worker-release')" -eq 0 \
+   && "$(mutations | grep -c 'worktree rm')" -eq 1 ]] \
+  && ok "CL27c followUp に移って閉じた端末の役は、worktree と記録を片付けられる" \
+  || fail "CL27c (planned=$planned kept=$kept rc=$RC out=$OUT err=$ERR)"
+teardown
+# CL27d: ★ followUp がその端末をまだ持っている間は、今までどおりそのタスクの何も閉じない・消さない。理由はその dispatch を名指しする
+#       （元の dispatch への worker-release は released にならない。2026-11-16 の実測）
+world; task a; moved a retained
+plan --status-dir "$(sd a)"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].offers | [.terminal, .worktree, .record] | map(length)')" == '[0,0,0]' \
+   && "$(pj '.tasks[0].stopped.reasons[0]')" == *'design: Orca moved its terminal to dispatch ctx_fu, which still holds it (releaseState: retained); do not close anything'* \
+   && -z "$(mutations)" ]] \
+  && ok "CL27d followUp が端末を持っている間は何も提示しない" || fail "CL27d (rc=$RC out=$OUT)"
+teardown
+# CL27e: ★ **誰がその端末を持っているかを 1 行に決められなければ、読めない扱いのまま止まる。**引き継いだと言う行が無い・
+#       別の dispatch から引き継いだ行・別の端末を持つ行・同じ端末を引き継いだ行が 2 つ・元の行が transferred と言わない、
+#       のどれも証拠にしない（follow_ups の記録だけ、released の行が在るだけ、では読まない）
+bad=""
+for how in no-owner other-dispatch other-terminal two not-transferred; do
+  world; task a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+  case "$how" in
+    no-owner) rm -f "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    other-dispatch) printf 'ctx_other term_a-design\n' > "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    other-terminal) printf 'ctx_a-design term_other\n' > "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    two) printf 'released\n' > "$ORCA_STUB_DIR/workers/ctx_fu2"; printf 'ctx_a-design term_a-design\n' > "$ORCA_STUB_DIR/workers/ctx_fu2.took"
+         edit a '.roles.design.follow_ups = ["ctx_fu", "ctx_fu2"]' ;;
+    not-transferred) printf 'blank\n' > "$ORCA_STUB_DIR/workers/ctx_a-design" ;;
+  esac
+  plan --status-dir "$(sd a)"
+  [[ "$RC" -eq 0 && "$(pj '.tasks[0].stopped.reasons')" == '["design: could not read the release state; do not close anything"]' \
+     && "$(pj '.tasks[0].offers | [.terminal, .worktree, .record] | map(length)')" == '[0,0,0]' ]] || bad="$bad [$how:$RC:$OUT]"
+  teardown
+done
+[[ -z "$bad" ]] && ok "CL27e 端末の持ち主を 1 行に決められなければ止まる" || fail "CL27e:$bad"
+# CL27f: ★ PR で持ち帰ったタスクも同じ行から読む。閉じた端末を「残っている」と数えて記録を残さない
+world; prtask a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+plan --status-dir "$(sd a)" --pr-saved "$(sd a)"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].stopped')" == null && "$(pj '.tasks[0].offers.worktree | length')" == 1 \
+   && "$(pj '.tasks[0].offers.record[0].path')" == "\"$(sd a)\"" && "$OUT" != *'part of this task stays'* ]] \
+  && ok "CL27f PR のタスクでも、followUp に移って閉じた端末を残りに数えない" || fail "CL27f (rc=$RC out=$OUT err=$ERR)"
 teardown
 
 # CL15c: ★ 衝突のあと親が手で merge したタスクは、記録が merged:false のままなので offer しない（record を消す根拠は

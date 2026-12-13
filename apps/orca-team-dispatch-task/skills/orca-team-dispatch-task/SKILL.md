@@ -1427,6 +1427,10 @@ Say these things to the user in plain language:
   recorded, and so is a follow-up dispatch the wait recorded under `follow_ups`. Its own state still matters: a replaced attempt whose release Orca has not settled, or
   that Orca no longer lists, stops that task as [C1] does, and while Orca still holds one, that
   task's dispatch record is kept, because the record is what tells a later Step 5 that it is ours.
+  When Orca moved a role's terminal to a follow-up, that role's own dispatch no longer reports a
+  terminal state. The plan then reads it from the one worker that Orca says took the terminal over
+  from that dispatch: once that worker is released the role's terminal counts as closed, and while
+  it still holds the terminal the task is stopped.
 - [C4] `worktree rm` also tries to delete the branch. Orca keeps any branch whose changes
   it cannot prove are already merged, so a surviving branch is a signal, not a failure.
   Do not add `--force` unless the user has looked at the dirty files and accepted losing

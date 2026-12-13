@@ -218,6 +218,28 @@ const worktreeReasons = (
   return reasons
 }
 
+// ★ **followUp に端末が移った役は、自分の行に端末も state も持たない。**Orca 1.4.306 の実測（2026-12-13、
+//   weight-and-split-ask の Run）: 終わった design に mail が届いて Orca が followUp を起こすと、worker-list の元の
+//   dispatch の行は agentTerminalHandle / terminalState / resource がどれも null になり、projection.resource.state が
+//   `transferred` になる。端末は followUp の行が持ち、その resource.priorOwnerDispatchIds に元の id、
+//   resource.terminalHandle に同じ handle が入る。3.33.1 までは元の行だけを読んで UNREADABLE で止まり、そのタスクは
+//   何も片付けられなかった。
+//   その端末の state を言えるのは、Orca が「この dispatch から引き継いだ」と言い、記録の端末を持っている 1 行だけ。
+//   0 行・2 行以上は証拠にしない（undefined を返し、呼び出し側が止まる）。transferred でない空の state も今までどおり
+const holderOf = (record: Json, own: Json | undefined, listed: Json[]): Json | undefined => {
+  if (own === undefined || releaseState(own) !== '') return own
+  if (get(own, 'projection', 'resource', 'state') !== 'transferred') return own
+  const dispatch = asString(get(record, 'dispatch')) ?? ''
+  const terminal = asString(get(record, 'terminal')) ?? ''
+  if (dispatch === '' || terminal === '') return undefined
+  const rows = listed.filter(
+    (entry) =>
+      (asArray(get(entry, 'resource', 'priorOwnerDispatchIds')) ?? []).includes(dispatch) &&
+      get(entry, 'resource', 'terminalHandle') === terminal,
+  )
+  return rows.length === 1 ? rows[0] : undefined
+}
+
 const planRole = (
   role: string,
   record: Json,
@@ -229,12 +251,21 @@ const planRole = (
   const terminal = asString(get(record, 'terminal')) ?? ''
   const worktreeId = asString(get(record, 'worktree_id')) ?? ''
   const worktreePath = asString(get(record, 'worktree_path')) ?? ''
-  const worker = listed.find((entry) => get(entry, 'dispatchId') === dispatch)
+  const own = listed.find((entry) => get(entry, 'dispatchId') === dispatch)
+  const worker = holderOf(record, own, listed)
   if (worker === undefined) {
     sink.stopped.reasons.push(`${role}: ${UNREADABLE}`)
     return
   }
   const state = releaseState(worker)
+  // ★ followUp がその端末をまだ持っている間は、今までどおり何も閉じない・消さない。元の dispatch への worker-release は
+  //   released にならない（lib/auto-cleanup.ts の 2026-11-16 の実測）ので、端末の release を提示しても進まない
+  if (worker !== own && !GONE_STATES.includes(state)) {
+    sink.stopped.reasons.push(
+      `${role}: Orca moved its terminal to dispatch ${asString(get(worker, 'dispatchId')) ?? ''}, which still holds it (releaseState: ${state || 'unknown'}); do not close anything`,
+    )
+    return
+  }
   // [C1] 以前の release を Orca が確定できていない。そのタスクは何も閉じない・消さない
   if (HELD_STATES.includes(state)) {
     sink.stopped.reasons.push(
@@ -544,7 +575,8 @@ const planTask = (
   if (saved) {
     const parts: string[] = []
     for (const [role, record] of roles) {
-      const worker = listed.find((entry) => get(entry, 'dispatchId') === get(record, 'dispatch'))
+      const own = listed.find((entry) => get(entry, 'dispatchId') === get(record, 'dispatch'))
+      const worker = holderOf(record, own, listed)
       if (!sink.offers.terminal.some((offer) => offer.role === role) && !GONE_STATES.includes(releaseState(worker))) {
         parts.push(`${role} terminal`)
       }

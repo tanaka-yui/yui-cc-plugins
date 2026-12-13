@@ -511,6 +511,19 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   `stable_pane_required` / `terminal_handle_stale` / `consumer_fenced` で断られたら、待機は理由と `orca-rebind.ts` の
   呼び出しを言い（`sayParentGone`）、`orca-start.ts` の `coordinates` も同じ入口を案内する。回帰は `test-rebind.sh` の
   RB1-10、`test-wait.sh` の WT18h-j
+- **followUp に端末が移った役は、引き継いだ行から state を読んで片付ける**（3.33.2）。終わった design に mail が届いて
+  Orca が followUp を起こすと、`worker-list --full` の元の dispatch の行は `agentTerminalHandle` / `terminalState` /
+  `resource` がどれも null になり、`projection.resource.state` が `transferred` になる。端末は followUp の行が持ち、
+  その `resource.priorOwnerDispatchIds` に元の id、`resource.terminalHandle` に同じ handle が入る（Orca 1.4.306、
+  2026-12-13 の weight-and-split-ask の Run。followUp は Orca が自分で released にしていた）。3.33.1 までの
+  `orca-cleanup.ts` の `planRole` は元の行だけを読み、「could not read the release state」でタスクごと止まって、
+  merge 済みの 4 つの worktree と記録を片付けられなかった。`holderOf` は、元の行が transferred で、引き継いだと言う行が
+  記録の端末を持つちょうど 1 行のときだけ、その行の state を役の端末の state として読む（`saved` の残りの数え方も同じ行を
+  読む）。released なら端末は閉じたものとして worktree を通常どおり判定する。**まだ持っている間は今までどおり止める**:
+  元の dispatch への `worker-release` は released にならない（`lib/auto-cleanup.ts` の 2026-11-16 の実測）ので、端末の
+  release を提示しても進まないからである（followUp 自身の release を提示する形にはしていない）。`follow_ups` の記録や
+  released の行が在るだけでは証拠にしない。回帰は `test-cleanup.sh` の CL27c-f（stub の `moved` / `.took` / `.closed` は
+  実測の形に合わせた）
 - **brainstorm の質問先は `ask_via` で選ぶ**（既定 `terminal`）。`terminal` の design は自分の端末に質問を書いて
   ターンを終え、ユーザーはその端末で答える。`parent` は `orchestration ask` でブロックし、親が
   `orchestration reply --id <msg_id>` で答える（exit 6）。2026-09-24 の logi-app で、文書は「端末で尋ねる」、
