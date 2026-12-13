@@ -1,7 +1,7 @@
 // worktree を用意し、worker を 1 つ起動してタスクを届ける。
 // Usage: node orca-start.ts --request-file <f> --slug <s> --objective <o> [--repo-root <p>]
 //        [--transport mail --repos-file <f>] [--run <id>] [--agent <id>] [--model <id>] [--effort <level>]
-//        [--weight light|configured|discuss|design-only] [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
+//        [--weight light|configured|discuss|design-only|divide] [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
 //        [--integration merge|pr] [--cleanup end|pr_created|pr_merged] [--unattended] [--review-mode on|off] [--phase-b on|off]
 //        node orca-start.ts --slug <s> --resume [--repo-root <p>] [--design-mode ...] [--ask-via ...]
 //        node orca-start.ts --part-of <dir> --slug <s> (--request-file <f> | --resume | --phase exec)
@@ -20,6 +20,7 @@ import {
   approval,
   coordinatorHandle,
   DIVISION_FILE,
+  dividedByOlder,
   holdParts,
   holdStart,
   inProgress,
@@ -32,26 +33,19 @@ import {
   partState,
   partWorktrees,
   releaseStart,
-  SPLIT_FILE,
-  splitOf,
-  taskDivides,
   validSlug,
 } from '../lib/parts.ts'
 import {
-  buildInOnePiece,
-  coordinateParts,
-  decideParts,
+  coordinate,
   nextReviewRequest,
   partRules,
-  partsSection,
   renderSplitGuide,
-  reviewParts,
-  reviewPossibleParts,
+  reviewDivision,
   reviewRequest,
 } from '../lib/split-guide.ts'
 import { envCount, nowSeconds, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
-import { asksSplit, BUILDING_FILE, isWeight, splitUnanswered, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
+import { BUILDING_FILE, isWeight, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
 
 import { randomBytes } from 'node:crypto'
 import {
@@ -77,7 +71,6 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const PLUGIN = resolve(HERE, '..')
 const SCRIPTS = join(PLUGIN, 'skills', 'orca-team-dispatch-task', 'scripts')
 const RESOLVER = join(SCRIPTS, 'config-resolve.ts')
-const RECORD_SPLIT = join(SCRIPTS, 'record-split.ts')
 const SENDER = join(HERE, 'orca-send.ts')
 // `orchestration ask --wait` の 1 回の待ち時間（Orca の上限の 30 分）
 const ASK_WAIT_MS = 1_800_000
@@ -141,9 +134,7 @@ type Context = {
   setup: string
   designMode: string
   askVia: string
-  split: boolean
-  asksSplit: boolean
-  declined: boolean
+  divides: boolean
   part: { task: string; taskDir: string; base: string } | null
 }
 // 移植元の理由（bin/orca-start.sh）:
@@ -170,15 +161,12 @@ const renderSpec = (context: Context, role: string): string => {
   const qPlan = shellQuote(join(context.statusDir, 'plan.md'))
   const qGuide = shellQuote(join(context.statusDir, 'split-guide.md'))
   const buildsPlan = context.config.integration_role === 'design'
-  const continueReviewRounds = context.split || context.part !== null || (context.asksSplit && buildsPlan)
+  const continueReviewRounds = context.divides || context.part !== null
   const taskDivision = context.part && shellQuote(join(context.part.taskDir, DIVISION_FILE))
   const taskSpec = context.part && shellQuote(join(context.part.taskDir, 'spec.md'))
-  const coordinatesParts = context.split && role === context.config.integration_role
-  const qPartsOf =
-    coordinatesParts || (context.asksSplit && buildsPlan && role === 'design')
-      ? ` --parts-of ${shellQuote(context.statusDir)}`
-      : ''
-  const coordination = coordinatesParts ? coordinateParts(qGuide, qPlan) : ''
+  const qDivision = shellQuote(join(context.statusDir, DIVISION_FILE))
+  const qPartsOf = context.divides ? ` --parts-of ${shellQuote(context.statusDir)}` : ''
+  const coordination = context.divides ? coordinate({ guide: qGuide, division: qDivision }) : ''
   const qSpec = shellQuote(join(context.statusDir, 'spec.md'))
   const qRequestFile = shellQuote(join(context.statusDir, 'request.md'))
   const partInstructions =
@@ -298,7 +286,7 @@ J. End your turn and stay idle.`
 You review. **You do not implement anything and you change no file** except the findings
 files described below. The work itself belongs to another worker.
 
-${role === 'design_review' ? (context.asksSplit ? reviewPossibleParts() : context.split ? reviewParts() : '') : ''}${context.part ? `**That worker works on one part of a larger task.** Review only what its brief asks for. The division of the whole task is at ${taskDivision}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
+${context.divides ? reviewDivision(qDivision) : ''}${context.part ? `**That worker works on one part of a larger task.** Review only what its brief asks for. The division of the whole task is at ${taskDivision}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
@@ -329,7 +317,7 @@ ${
    worker you review may be waiting on a person. Whether a stalled task should stop is
    decided by the user through the parent, not by you.
 
-2. The body names a file under ${qReviewDir}. Read it and review the ${noun} against the request.
+2. The body names a file under ${qReviewDir}. ${context.divides ? 'Read it and review the work it names against the request.' : `Read it and review the ${noun} against the request.`}
 
 3. Write your findings to ${qReviewDir}/${prefix}-round-<n>-findings.md, where <n> is the round
    from the subject. **The prefix matters**: two reviewers share this directory, and a
@@ -388,7 +376,11 @@ ${
    next message typed into this terminal. This is the only question in this protocol that you end your turn for.`
     const onNeedsWork = continueReviewRounds
       ? `5. On needs_work: revise and repeat from step 1 with the next round number.
-   **After ${REVIEW_ROUND_STEP} rounds of your own, ask before revising again.** Give the round number and the open findings.
+   ${
+     context.divides
+       ? `**Count the ${REVIEW_ROUND_STEP}-round limit separately for the division and the merged whole.** Keep round numbers increasing across both reviews. Ask before revising again when that review reaches the limit. Give the round number and the open findings.`
+       : `**After ${REVIEW_ROUND_STEP} rounds of your own, ask before revising again.** Give the round number and the open findings.`
+   }
 
 ${askHow}
 
@@ -409,7 +401,11 @@ ${askHow}
    If they say no, record the unresolved findings in result.md, keep the best version you have, and go to step 7.`
     return `REVIEW PROTOCOL (do this before you finish)
 
-A reviewer is already running and waiting for you. Have your ${noun} reviewed before you finish.
+A reviewer is already running and waiting for you. ${
+      context.divides
+        ? 'Your reviewer looks twice: review the division before showing it to the user, then review the merged whole before offering the result.'
+        : `Have your ${noun} reviewed before you finish.`
+    }
 
 ${
   continueReviewRounds
@@ -422,7 +418,7 @@ ${
 
      ${qNode} ${qSender} --workers ${qWorkersFile} --from <handle> --to ${requester} \\
        --subject '${label} round <n>' --body '<absolute path to your request file>'
-
+${context.divides ? '\n   For the merged whole, use the subject `review-plan: round <n> merged whole <commit>` with the full hash from `git rev-parse HEAD`.\n' : ''}
    **Exit 2 means the command itself was wrong** (for example, --from is missing) and nothing
    was sent. That says nothing about the reviewer: fix the command and send again. **Do not
    skip the review because of it.**
@@ -461,7 +457,7 @@ ${onNeedsWork}
 6. On \`review-skipped:\`, your reviewer is gone. Note in result.md that round <n> was not
    reviewed because the reviewer was stopped, and proceed without review. Skip step 7.
 
-7. When you are done, release the reviewer:
+7. ${context.divides ? 'After both reviews, release the reviewer when step 8 of the split guide says to:' : 'When you are done, release the reviewer:'}
 
      ${qNode} ${qSender} --workers ${qWorkersFile} --from <handle> --to ${requester} \\
        --subject 'abort-reviewer: done' --body 'the work is finished'
@@ -485,7 +481,7 @@ ${qPlan}. Read it first. If ${qSpec} exists, it is the
 design the plan was written from: read it too. The original request is at
 ${qRequestFile} for context.
 
-${block}${context.declined ? buildInOnePiece() : coordination}1. Build what the plan describes, in this worktree, and commit it on this branch.
+${block}1. Build what the plan describes, in this worktree, and commit it on this branch.
 2. **Follow the plan.** If a step turns out to be wrong or impossible, do the rest, and say
    in result.md exactly which step you departed from and why. Do not silently redesign it.
 3. Do not edit ${qPlan} or ${qSpec}. They are the record
@@ -493,7 +489,7 @@ ${block}${context.declined ? buildInOnePiece() : coordination}1. Build what the 
     return `${task}\n\n${closing}`
   }
   let approach = ''
-  if (context.designMode === 'plan')
+  if (context.designMode === 'plan' && !context.divides)
     approach = `**Decide the approach before you touch anything.** Write down what you are
 going to do and why, in result.md, before the first edit. If what you find while working
 makes that approach wrong, say so there rather than quietly doing something else.
@@ -506,9 +502,7 @@ makes that approach wrong, say so there rather than quietly doing something else
       context.phaseB === 'on'
         ? `Stop once the plan is written and self-reviewed: another worker builds it. Do not
    ask how to execute it, and do not start implementing.`
-        : coordinatesParts
-          ? `Then build it in parts, as ${qGuide} describes, and commit the work on this branch. Do not ask how to execute the plan. Do not run \`superpowers:finishing-a-development-branch\`: stop after committing; the parent brings the branch home.`
-          : `Then build it in this worktree with \`superpowers:subagent-driven-development\`,
+        : `Then build it in this worktree with \`superpowers:subagent-driven-development\`,
    following the plan, and commit the work on this branch. Do not ask how to execute the plan.
    Do not run \`superpowers:finishing-a-development-branch\`: stop after committing; the parent brings the branch home.`
     // ★ 2026-09-24: 質問の出し方は ask_via で決める。terminal（既定）は worker 自身の端末で尋ね、印を書いてから
@@ -546,9 +540,13 @@ stop the dispatch.`
    plan or build anything.
 2. Write the agreed design to ${qSpec}. This replaces the skill's own spec
    location and commit step: **write it there, not under docs/, and do not commit it.**
-3. Invoke \`superpowers:writing-plans\` and write the plan to ${qPlan}, again
+3. ${
+      context.divides
+        ? `Follow ${qGuide} to divide the work and get the user's agreement.`
+        : `Invoke \`superpowers:writing-plans\` and write the plan to ${qPlan}, again
    instead of the skill's own location and without committing it.
-   ${afterPlan}
+   ${afterPlan}`
+    }
 
 ${asking}
 
@@ -574,27 +572,13 @@ each change is for, and how someone would tell it worked. If the request cannot 
 asked, say so in the plan rather than inventing a different task.`
       : 'Do the work in this worktree and commit it on this branch.'
   const block = context.reviewMode === 'on' ? reviewBlock('design_review', 'review-plan:', 'plan', 'plan') : ''
-  const division = context.asksSplit
-    ? decideParts({
-        plan: qPlan,
-        splitFile: shellQuote(join(context.statusDir, SPLIT_FILE)),
-        record: `${qNode} ${shellQuote(RECORD_SPLIT)} --status-dir ${shellQuote(context.statusDir)}`,
-        awaiting: `${qNode} ${qAwaiting} --role-dir ${qRoleDir}`,
-        guide: qGuide,
-        orcaBin: qOrcaBin,
-        askVia: context.askVia,
-        askWaitMs: ASK_WAIT_MS,
-        reviewed: context.reviewMode === 'on',
-        builds: buildsPlan,
-      })
-    : coordination || (context.split ? partsSection(qPlan) : '')
   const name = context.part ? `${context.part.task}/${context.slug}` : context.slug
   const branchNote = context.part && buildsPlan ? ' Stay on it: only this branch is merged.' : ''
   const design = `TASK: ${name}
 
 ${request}
 
-${partInstructions}${block}${approach}${division}${task}${branchNote}`
+${partInstructions}${block}${approach}${coordination}${context.divides ? '' : task}${branchNote}`
   return `${design}\n\n${closing}`
 }
 
@@ -1232,7 +1216,7 @@ const launchRole = (context: Context, role: string): boolean => {
     cleanupBeforeTask()
     return false
   }
-  if ((context.split || context.asksSplit) && role === context.config.integration_role) {
+  if (context.divides && role === 'design') {
     try {
       mkdirSync(join(context.statusDir, 'parts'), { recursive: true })
       const guide = renderSplitGuide({
@@ -1705,9 +1689,7 @@ const startPart = ({
       setup,
       designMode: 'plan',
       askVia: 'coordinator',
-      split: false,
-      asksSplit: false,
-      declined: false,
+      divides: false,
       part: { task: basename(taskDir), taskDir, base: `refs/heads/${branch}` },
     }
     for (const name of order) {
@@ -1768,7 +1750,6 @@ const main = (argv: string[]): number => {
   let phase = 'design'
   let resume = false
   let unattended = false
-  let split = ''
   let weightIn = ''
   let partsOf = ''
   let partFlag = false
@@ -1808,7 +1789,6 @@ const main = (argv: string[]): number => {
         '--integration',
         '--cleanup',
         '--phase',
-        '--split',
         '--weight',
         '--part-of',
       ].includes(flag ?? '')
@@ -1832,7 +1812,6 @@ const main = (argv: string[]): number => {
       if (flag === '--integration') integration = value
       if (flag === '--cleanup') cleanup = value
       if (flag === '--phase') phase = value
-      if (flag === '--split') split = value
       if (flag === '--weight') weightIn = value
       if (flag === '--part-of') {
         partFlag = true
@@ -1858,7 +1837,7 @@ const main = (argv: string[]): number => {
   }
   const continuing = phase === 'exec' || resume
   if (weightIn && !isWeight(weightIn))
-    die(NAME, `--weight must be light, configured, discuss or design-only: ${weightIn}`)
+    die(NAME, `--weight must be light, configured, discuss, design-only or divide: ${weightIn}`)
   if (weightIn) {
     if (continuing) die(NAME, '--weight is fixed when the dispatch starts; the recorded value is kept')
     if (mailFlags['--transport'] === 'mail' || unattended)
@@ -1867,16 +1846,7 @@ const main = (argv: string[]): number => {
       die(NAME, '--weight design-only writes a plan for a later exec; it cannot be combined with --phase-b off')
     if (weightIn === 'light' && phaseOverride === 'on')
       die(NAME, '--weight light is one worker that builds at once; it cannot be combined with --phase-b on')
-    if (used.includes('--split'))
-      die(
-        NAME,
-        '--split is for a dispatch started without --weight; with --weight the worker asks once its plan divides',
-      )
   }
-  if (split && split !== 'on' && split !== 'off') die(NAME, `--split must be on or off: ${split}`)
-  if (continuing && split) die(NAME, '--split is fixed when the dispatch starts; the recorded value is kept')
-  if (split === 'on' && (mailFlags['--transport'] === 'mail' || unattended))
-    die(NAME, '--split on cannot be combined with --transport mail or --unattended')
   if (continuing && Object.keys(mailFlags).length)
     die(NAME, '--transport and its flags are fixed when the dispatch starts; the recorded values are kept')
   if (
@@ -1927,12 +1897,17 @@ const main = (argv: string[]): number => {
   const workersFile = join(statusDir, 'workers.json')
   const recorded = continuing ? readJson(workersFile) : null
   const recordedReview = asString(get(recorded, 'review_mode'))
-  const recordedPhase = asString(get(recorded, 'phase_b'))
+  const weight = continuing ? weightOf(statusDir) : isWeight(weightIn) ? weightIn : ''
+  const divides = weight === 'divide'
+  const recordedPhase = asString(divides ? get(recorded, 'part_config', 'phase_b') : get(recorded, 'phase_b'))
   if (reviewOverride !== null && recordedReview !== null && reviewOverride !== recordedReview)
     die(NAME, '--review-mode differs from the recorded value')
   if (phaseOverride !== null && recordedPhase !== null && phaseOverride !== recordedPhase)
     die(NAME, '--phase-b differs from the recorded value')
-  const weight = continuing ? weightOf(statusDir) : isWeight(weightIn) ? weightIn : ''
+  if (continuing && dividedByOlder(statusDir)) {
+    log(NAME, 'this task was divided by an older version; stop it, clean it up and dispatch it again')
+    return 1
+  }
   const preset = !continuing && weight !== '' ? WEIGHT_PRESETS[weight] : undefined
   if (phase === 'exec' && !isDir(statusDir)) {
     log(NAME, `${statusDir} does not exist; run the design phase first`)
@@ -1978,7 +1953,7 @@ const main = (argv: string[]): number => {
 
   const overrides: string[] = []
   const chosenReview = reviewOverride ?? recordedReview ?? preset?.review_mode ?? null
-  const chosenPhase = phaseOverride ?? recordedPhase ?? preset?.phase_b ?? null
+  const chosenPhase = divides ? 'off' : (phaseOverride ?? recordedPhase ?? preset?.phase_b ?? null)
   if (chosenReview !== null) overrides.push('--review-mode', chosenReview)
   if (chosenPhase !== null) overrides.push('--phase-b', chosenPhase)
   const lightDesign = weight === 'light' && phase !== 'exec'
@@ -2015,6 +1990,24 @@ const main = (argv: string[]): number => {
     roles.design = light
   }
   const reviewMode = string(config.review_mode) || 'off'
+  let partSettings: JsonObject | null = null
+  if (divides && !continuing) {
+    const partArgs = ['--project-root', repoRoot, '--review-mode', reviewMode]
+    if (phaseOverride !== null) partArgs.push('--phase-b', phaseOverride)
+    const resolvedParts = runNode(RESOLVER, partArgs)
+    const parts = asObject(parseJson(resolvedParts.stdout))
+    if (resolvedParts.rc !== 0 || !parts) {
+      if (resolvedParts.stderr) process.stderr.write(resolvedParts.stderr)
+      log(NAME, 'cannot resolve the parts configuration; nothing was created')
+      return 1
+    }
+    partSettings = {
+      review_mode: parts.review_mode ?? reviewMode,
+      phase_b: parts.phase_b ?? 'off',
+      setup: parts.setup ?? 'skip',
+      roles: object(parts.roles),
+    }
+  }
   const phaseB = string(config.phase_b) || 'off'
   const setup = string(config.setup) || 'skip'
   const mode = string(config.design_mode) || 'direct'
@@ -2052,13 +2045,6 @@ const main = (argv: string[]): number => {
         startIncomplete(statusDir, 'exec')
           ? incompleteStart(statusDir, slug, 'exec', dispatch)
           : `the exec role has already started for ${slug}`,
-      )
-      return 1
-    }
-    if (splitUnanswered(statusDir)) {
-      log(
-        NAME,
-        `${join(statusDir, 'plan.md')} divides the work into parts, but there is no readable answer in ${join(statusDir, SPLIT_FILE)}; ask the user and record it with ${shellQuote(RECORD_SPLIT)} first`,
       )
       return 1
     }
@@ -2184,7 +2170,7 @@ const main = (argv: string[]): number => {
           ? 'end'
           : string(config.cleanup) || 'end',
       ask_via: ask,
-      ...(split === 'on' ? { split } : {}),
+      ...(partSettings ? { split: 'on', part_config: partSettings } : {}),
       ...(mailFlags['--transport'] === 'mail'
         ? {
             transport: 'mail',
@@ -2246,9 +2232,7 @@ const main = (argv: string[]): number => {
     setup,
     designMode: mode,
     askVia: ask,
-    split: continuing ? isSplit(statusDir) : split === 'on',
-    asksSplit: phase !== 'exec' && asksSplit(weight),
-    declined: phase === 'exec' && splitOf(statusDir) === 'off' && taskDivides(statusDir),
+    divides,
     part: null,
   }
   for (const role of launchOrder) if (!launchRole(context, role)) return 1

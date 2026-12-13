@@ -1734,91 +1734,39 @@ fi
 teardown
 
 
-# ST147–151: 通常の起動に関わる引数はそのまま保ち、on のときだけ指示を変える。
-setup; bad=""
-split_rejected() {
-  local reason=$1 out rc
-  shift
-  out=$(node "$P/bin/orca-start.ts" --slug s --repo-root "$R" --design-mode plan "$@" 2>&1); rc=$?
-  [[ "$rc" -eq 2 && "$out" == *"$reason"* ]] || bad="$bad [$rc:$out]"
-}
-split_rejected '--split must be on or off' --request-file "$REQ" --objective obj --split maybe
-split_rejected '--split is fixed when the dispatch starts' --resume --split on
-split_rejected '--split is fixed when the dispatch starts' --phase exec --split off
-split_rejected '--split on cannot be combined' --request-file "$REQ" --objective obj --split on --unattended
-split_rejected '--split on cannot be combined' --request-file "$REQ" --objective obj --split on --transport mail \
-  --host-repo owner/repo --base-branch main --worker-orca /bin/orca
-[[ -z "$bad" ]] && ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
-  && ok "ST147 不正な split の組み合わせを拒否" || fail "ST147 $bad"
+# ST147: 古い分割指定は入口から消す。
+setup; out=$(start --split on 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'unknown option: --split'* ]] \
+  && ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "ST147 旧版の分割指定を拒否" || fail "ST147 ($out)"
 teardown
 
-setup; start > /dev/null; SD="$R/.dispatch/s"; cp "$ORCA_STUB_DIR/argv.log" "$ORCA_STUB_DIR/normal"
-rm -rf "$SD"; : > "$ORCA_STUB_DIR/argv.log"
-start --split off > /dev/null; rc=$?
-[[ "$rc" -eq 0 && ! -e "$SD/split-guide.md" ]] && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/argv.log" \
-  && jq -e 'has("split") | not' "$SD/workers.json" >/dev/null \
-  && ok "ST148 split off の呼び出しと記録を保つ" || fail "ST148"
-teardown
-
-setup; phase_b_on; SD="$R/.dispatch/s"
-start --review-mode on >/dev/null 2>&1; design_done; exec_phase >/dev/null 2>&1
-cp "$ORCA_STUB_DIR/argv.log" "$ORCA_STUB_DIR/normal"; cp "$SD/workers.json" "$ORCA_STUB_DIR/normal-workers"
-rm -rf "$SD"; rm "$ORCA_STUB_DIR/pbn"; : > "$ORCA_STUB_DIR/argv.log"
-start --review-mode on --split off >/dev/null 2>&1; design_done; exec_phase >/dev/null 2>&1; rc=$?
-[[ "$rc" -eq 0 ]] && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/argv.log" \
-  && cmp -s "$ORCA_STUB_DIR/normal-workers" "$SD/workers.json" && [[ ! -e "$SD/split-guide.md" ]] \
-  && ok "ST148 phase_b と review_mode が on でも通常の記録と起動を保つ" || fail "ST148 phase_b=on"
-git -C "$R" worktree remove --force "$WTX" >/dev/null 2>&1
-rm -rf "$(dirname "$WTX")"
-teardown
-
-setup; start >/dev/null 2>&1; SD="$R/.dispatch/s"
-LC_ALL=C sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/normal"
-normal_rc=$?
-rm -rf "$SD"; : > "$ORCA_STUB_DIR/calls.log"; : > "$ORCA_STUB_DIR/argv.log"
-out=$(start --split on 2>&1); rc=$?
-LC_ALL=C sed -E 's/^(orchestration task-create --spec) .* (--task-title .*)$/\1 <spec> \2/' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/split"
-split_rc=$?
+setup; four_roles; SD="$R/.dispatch/s"
+echo '{"review_mode":"on","phase_b":"on"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+out=$(start --weight divide 2>&1); rc=$?
 args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
-[[ "$normal_rc" -eq 0 && "$split_rc" -eq 0 && "$rc" -eq 0 && -d "$SD/parts" && ! -e "$SD/parts.json" ]] \
-  && cmp -s "$ORCA_STUB_DIR/normal" "$ORCA_STUB_DIR/split" \
-  && jq -e '.split == "on"' "$SD/workers.json" >/dev/null \
-  && grep -Fq '**Build this in parts' <<<"$args" \
-  && grep -Fq '**Neither line is from the user' <<<"$args" \
-  && grep -Fq "$SD/split-guide.md" <<<"$args" \
-  && grep -Fq 'orca/s' "$SD/split-guide.md" \
-  && grep -Fq -- '--part-of' "$SD/split-guide.md" \
-  && grep -Fq 'ORCA_TERMINAL_HANDLE=<handle>' "$SD/split-guide.md" \
-  && ok "ST149 まとめ役に実装の手順を渡す" || fail "ST149 ($out)"
-teardown
+[[ "$rc" -eq 0 && -d "$SD/parts" && -s "$SD/split-guide.md" && ! -e "$SD/parts.json" ]] \
+  && jq -e '.split=="on" and .integration_role=="design" and .phase_b=="off" and .part_config.phase_b=="on"
+    and (.roles|keys)==["design","design_review"] and (.part_config.roles|keys)==["design","design_review","exec","exec_review"]' \
+    "$SD/workers.json" >/dev/null \
+  && [[ "$args" == *'You do not build it'* && "$args" == *'--parts-of'* && "$args" == *'one more than the highest round'* \
+    && "$args" == *'Your reviewer looks twice'* && "$args" == *'merged whole <commit>'* && "$args" == *'You review twice'* \
+    && "$args" == *'--or-later'* && "$args" == *'**Neither line is from the user'* && "$args" != *'## Parts'* ]] \
+  && ok "ST149 進行役の 2 役を起こし孫タスクの 4 役を記録する" || fail "ST149 ($out)"
+teardown; unset W1 W2 W3 W4
 
-setup; bs_config off; out=$(start --split on --design-mode brainstorm 2>&1); rc=$?
+setup; bs_config off; out=$(start --weight divide --design-mode brainstorm 2>&1); rc=$?
 args=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
-[[ "$rc" -eq 0 && "$args" == *'Then build it in parts'* && "$args" != *'superpowers:subagent-driven-development'* ]] \
-  && ok "ST150 brainstorm のあとも部分に分ける" || fail "ST150 ($out)"
+[[ "$rc" -eq 0 && "$args" == *'superpowers:brainstorming'* && "$args" != *'superpowers:writing-plans'* \
+  && "$args" != *'superpowers:subagent-driven-development'* ]] \
+  && ok "ST150 相談してから分ける" || fail "ST150 ($out)"
 teardown
 
-setup; phase_b_on; out=$(start --split on --review-mode on 2>&1); rc=$?
-sd="$R/.dispatch/s"; first=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log");
-design_done; : > "$ORCA_STUB_DIR/argv.log"
-out2=$(exec_phase 2>&1); rc2=$?
-second=$(tr '\037' '\n' < "$ORCA_STUB_DIR/argv.log")
-[[ "$rc" -eq 0 && "$rc2" -eq 0 && "$first" == *'**This task will be built in parts.**'* \
-  && "$first" == *'Check its `## Parts` section too'* && "$first" != *'--parts-of'* && "$first" == *'--or-later'* \
-  && "$second" == *'**Build this in parts'* && "$second" == *"--parts-of $sd"* && "$second" == *'--or-later'* \
-  && "$second" == *'one more than the highest round'* && "$second" != *'starting at n=1'* \
-  && -f "$sd/split-guide.md" ]] \
-  && ok "ST150b 計画役と実装役の指示を段に合わせて渡す" || fail "ST150b ($out / $out2)"
-git -C "$R" worktree remove --force "$WTX" >/dev/null 2>&1
-rm -rf "$(dirname "$WTX")"
-teardown
-
-setup; out=$(ORCA_FAIL_WRITE_AT=split-guide start --split on 2>&1); rc=$?
+setup; out=$(ORCA_FAIL_WRITE_AT=split-guide start --weight divide 2>&1); rc=$?
 [[ "$rc" -eq 1 ]] && grep -c 'worktree rm --worktree id:wt_1' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ! grep -c 'task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ok "ST151 手順書の書き込みに失敗したら起こさない" || fail "ST151 ($out)"
 teardown
-
 
 source "$P/test/lib/parts-fixture.sh"
 part_setup() {
@@ -2180,25 +2128,35 @@ fixed_start four-plan '5b352fea6f3fe5ad f8ffa9d6e20c9e38 34b83ef465027787 147f3d
 fixed_start four-brainstorm-parent '5b352fea6f3fe5ad 4c4b89ccfbf6514f 34b83ef465027787 22e4e5a53636303e 2ba9ff7a3c318ef5 b8e4c55419aa3868' "$four" --design-mode brainstorm --ask-via parent
 fixed_start four-unattended '5b352fea6f3fe5ad 425a16028469e553 34b83ef465027787 420d6e03d9a83fc4 2ba9ff7a3c318ef5 af6ce48b47de40e1' "$four" --design-mode plan --unattended
 
-for role in design exec; do
-  setup; four_roles; SD="$R/.dispatch/s"; mkdir -p "$SD"
-  printf 'do the thing\n' > "$SD/request.md"
-  jq -cn --arg root "$R" '{run_id:"run_x",parent_handle:"term_p",repo_root:$root}' > "$SD/run.json"
-  jq -cn --arg role "$role"     '{run_id:"run_x",integration_branch:"main",integration_role:$role,integration:"merge",cleanup:"end",ask_via:"terminal",split:"on",roles:{}}' > "$SD/workers.json"
-  if [[ "$role" == design ]]; then
-    printf '%s\n' "$two" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
-    expected='7cc887cad36e4bbd f00fb0d4d9f48d39 078f0f4c4973db25 511b485cc2abdad1 889a6f2f18a29e8e'
-  else
-    expected='7cc887cad36e4bbd 5170a8d3978857b4 66ff9c67a728a6b6 5ff99c9aeab20b3c 04b68a81b3b466be 52fdacba7c5cf41b 8e87327103655f15'
-  fi
-  resume --design-mode plan > "$ORCA_STUB_DIR/out" 2>&1; rc=$?
-  if [[ "$role" == exec ]]; then
-    design_done; exec_phase >> "$ORCA_STUB_DIR/out" 2>&1; rc=$((rc + $?))
-  fi
-  got=$(snapshot "$T/old-$role" "$SD/workers.json" "$SD/split-guide.md" | tr '\n' ' ')
-  [[ "$rc" -eq 0 && "$got" == "$expected " ]] && ok "ST164 old-$role" || fail "ST164 old-$role: $got"
-  for n in 1 2 3 4; do eval "git -C \"$R\" worktree remove --force \"\$W$n\"" >/dev/null 2>&1; done
-  teardown; unset W1 W2 W3 W4
+for variant in answer parts-record child marked off ordinary; do
+  for phase in resume exec; do
+    setup; four_roles; SD="$R/.dispatch/s"; mkdir -p "$SD/roles/design"
+    printf 'do the thing\n' > "$SD/request.md"
+    jq -cn --arg root "$R" '{run_id:"run_x",parent_handle:"term_p",repo_root:$root}' > "$SD/run.json"
+    echo '{"run_id":"run_x","integration_branch":"main","integration_role":"exec","integration":"merge","cleanup":"end","ask_via":"terminal","weight":"configured","phase_b":"on","roles":{"design":{},"exec":{}}}' > "$SD/workers.json"
+    case "$variant" in
+      answer) echo '{"split":"on"}' > "$SD/split.json";;
+      parts-record) echo '{"run_id":"run_n","parent_handle":"term_w"}' > "$SD/parts.json";;
+      child) part "$SD" api running;;
+      marked) jq '.split="on"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+      off) echo '{"split":"off"}' > "$SD/split.json";;
+    esac
+    if [[ "$phase" == resume ]]; then
+      out=$(resume 2>&1); rc=$?
+    else
+      design_done
+      out=$(exec_phase 2>&1); rc=$?
+    fi
+    case "$variant" in
+      off|ordinary)
+        [[ "$rc" -eq 0 ]] && ok "ST164 $variant $phase は通常どおり起きる" || fail "ST164 $variant $phase ($out)";;
+      *)
+        [[ "$rc" -eq 1 && "$out" == *'divided by an older version'* ]] \
+          && ! grep -cE 'worktree create|worker-start' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+          && ok "ST164 $variant $phase は旧版の分割を断る" || fail "ST164 $variant $phase ($out)";;
+    esac
+    teardown; unset W1 W2 W3 W4
+  done
 done
 
 light='{"review_mode":"on","phase_b":"on","roles":{"light":{"agent":"codex","model":"gpt-6.2-sol","effort":"medium"}}}'
@@ -2284,12 +2242,13 @@ jq -e '.review_mode=="on" and (.roles|keys)==["design","design_review"]' "$T/lig
 
 for args in '--weight heavy' '--weight configured --unattended' \
   '--weight configured --transport mail --host-repo owner/repo --base-branch main --worker-orca /bin/orca' \
-  '--weight design-only --phase-b off' '--weight light --phase-b on' '--weight configured --split on' \
-  '--weight light --split off' '--resume --weight light' '--phase exec --weight light'; do
+  '--weight design-only --phase-b off' '--weight light --phase-b on' '--weight divide --unattended' \
+  '--weight divide --transport mail --host-repo owner/repo --base-branch main --worker-orca /bin/orca' \
+  '--resume --weight light' '--resume --weight divide' '--phase exec --weight light'; do
   setup
   read -r -a flags <<<"$args"
   case "$args" in
-    --resume*) out=$(resume --weight light 2>&1); rc=$? ;;
+    --resume*) out=$(resume "${flags[@]:1}" 2>&1); rc=$? ;;
     --phase*) out=$(exec_phase --weight light 2>&1); rc=$? ;;
     *) out=$(start "${flags[@]}" 2>&1); rc=$? ;;
   esac
@@ -2337,86 +2296,29 @@ for review in on off; do
 done
 between() { :; }
 
-without_split_section() { awk '/^\*\*Decide whether this divides/{skip=1} /^(PLAN ONLY\.|Do the work in this worktree)/{skip=0} !skip' "$1"; }
 for weight in configured design-only discuss; do
   mode=plan; [[ "$weight" != discuss ]] || mode=brainstorm
   take "$T/possible" "$four" --weight "$weight"
   take "$T/legacy" "$four" --design-mode "$mode"
-  without_split_section "$T/possible/spec-2" > "$T/trimmed"
-  awk '/^If this plan ends with/{skip=1} !skip; /^$/{skip=0}' "$T/possible/spec-1" > "$T/reviewer"
-  awk 1 "$T/legacy/spec-2" > "$T/design-reference"
-  awk 1 "$T/legacy/spec-1" > "$T/reviewer-reference"
-  cmp -s "$T/trimmed" "$T/design-reference" && cmp -s "$T/reviewer" "$T/reviewer-reference" &&
-    cmp -s "$T/possible/spec-3" "$T/legacy/spec-3" && cmp -s "$T/possible/spec-4" "$T/legacy/spec-4" \
-    && ok "ST173 $weight で新しい節を除くと従来の指示が一致する" || fail "ST173 $weight"
+  equivalent=true
+  for n in 1 2 3 4; do
+    cmp -s "$T/possible/spec-$n" "$T/legacy/spec-$n" || equivalent=false
+  done
+  [[ "$equivalent" == true ]] && ok "ST173 $weight と従来の指示が一致する" || fail "ST173 $weight"
 done
 take "$T/possible-one" '{}' --weight configured
 take "$T/legacy-one" '{}' --design-mode plan
-without_split_section "$T/possible-one/spec-1" > "$T/trimmed"
-awk 1 "$T/legacy-one/spec-1" > "$T/design-reference"
-cmp -s "$T/trimmed" "$T/design-reference" && ok "ST173 review 無しの設計役" || fail "ST173 one"
+cmp -s "$T/possible-one/spec-1" "$T/legacy-one/spec-1" && ok "ST173 review 無しの設計役" || fail "ST173 one"
 
-for via in terminal parent; do
-  take "$T/ask-$via" "$four" --weight configured --ask-via "$via"
-  spec="$T/ask-$via/spec-2"
-  sed -n '/^\*\*Decide whether this divides/,/^PLAN ONLY\./p' "$spec" > "$T/ask-section"
-  ask=$(cat "$T/ask-section")
-  if [[ "$ask" == *'ORCA_BIN=@1@/test/lib/orca-stub.sh node @1@/skills/orca-team-dispatch-task/scripts/record-split.ts --status-dir @0@/.dispatch/s --split on'* &&
-    "$ask" == *'go by it and do not ask again'* &&
-    "$ask" == *'a reviewer for each'* ]]; then
-    if [[ "$via" == parent && "$ask" == *'told: "unanswered"'* && "$ask" == *'--resume <message id>'* &&
-      "$ask" == *'record nothing until a person has answered'* && "$ask" != *awaiting-user.ts* ]] ||
-      [[ "$via" == terminal && "$ask" == *awaiting-user.ts* && "$ask" != *'told: "unanswered"'* ]]; then
-      ok "ST174 $via で尋ねて答えを記録する"
-    else fail "ST174 $via ask"; fi
-  else fail "ST174 $via record"; fi
-done
-
-for variant in one four light; do
-  setup; four_roles; SD="$R/.dispatch/s"; weight=configured
-  case "$variant" in
-    one) cfg=$two ;;
-    four) cfg=$four ;;
-    light) cfg=$light; weight=light ;;
-  esac
-  printf '%s\n' "$cfg" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
-  start --weight "$weight" >/dev/null 2>&1; rc=$?
-  if [[ "$rc" -eq 0 ]] && jq -e 'has("split") | not' "$SD/workers.json" >/dev/null; then
-    snapshot "$T/start-$variant" >/dev/null
-    if [[ "$variant" == one && -d "$SD/parts" && -f "$SD/split-guide.md" ]] &&
-      grep -c -- '--parts-of' "$T/start-one/spec-2" >/dev/null &&
-      grep -c 'one more than the highest round' "$T/start-one/spec-2" >/dev/null &&
-      grep -c -- '--or-later' "$T/start-one/spec-1" >/dev/null ||
-      [[ "$variant" != one && ! -e "$SD/parts" && ! -e "$SD/split-guide.md" ]]; then
-      ok "ST175 起動時の部分の手順 $variant"
-    else fail "ST175 $variant guide"; fi
-  else fail "ST175 $variant start"; fi
-  teardown; unset W1 W2 W3 W4
-done
-
-record_for_start() {
-  node "$P/skills/orca-team-dispatch-task/scripts/record-split.ts" --status-dir "$SD" --split "$1" >/dev/null
-}
-for answer in on off no-parts; do
+for weight in divide configured design-only discuss light; do
   setup; four_roles; SD="$R/.dispatch/s"
-  if start --weight configured >/dev/null 2>&1; then
-    design_done
-    case "$answer" in
-      no-parts) record_for_start off ;;
-      *) printf '\n## Parts\n' >> "$SD/plan.md"; record_for_start "$answer" ;;
-    esac
-    if exec_phase >/dev/null 2>&1; then
-      snapshot "$T/answer-$answer" >/dev/null
-      spec="$T/answer-$answer/spec-4"
-      if { [[ "$answer" == on && -f "$SD/split-guide.md" ]] &&
-        grep -Fc '**Build this in parts' "$spec" >/dev/null && grep -c -- '--parts-of' "$spec" >/dev/null; } ||
-        { [[ "$answer" == off && ! -e "$SD/split-guide.md" ]] &&
-        grep -Fc '**Build it in one piece.**' "$spec" >/dev/null && ! grep -Fc '**Build this in parts' "$spec" >/dev/null; } ||
-        { [[ "$answer" == no-parts ]] && cmp -s "$spec" "$T/legacy/spec-4"; }; then
-        ok "ST176 実装役が答えに従う $answer"
-      else fail "ST176 $answer spec"; fi
-    else fail "ST176 $answer start"; fi
-  else fail "ST176 $answer design"; fi
+  cfg=$four; [[ "$weight" != light ]] || cfg=$light
+  printf '%s\n' "$cfg" > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+  out=$(start --weight "$weight" 2>&1); rc=$?
+  if [[ "$rc" -eq 0 && "$weight" == divide && -d "$SD/parts" && -s "$SD/split-guide.md" ]] ||
+    [[ "$rc" -eq 0 && "$weight" != divide && ! -e "$SD/parts" && ! -e "$SD/split-guide.md" ]]; then
+    ok "ST175 $weight の手順書の有無"
+  else fail "ST175 $weight ($out)"; fi
   teardown; unset W1 W2 W3 W4
 done
 
@@ -2425,39 +2327,37 @@ cmp -s "$T/light-review/spec-1" "$T/light-review-explicit/spec-1" &&
   cmp -s "$T/light-review/spec-2" "$T/light-review-explicit/spec-2" \
   && ok "ST177 軽いタスクの指示文はレビュー付きでも同じ" || fail "ST177"
 
-setup
-out=$(ORCA_FAIL_WRITE_AT=split-guide start --weight configured 2>&1); rc=$?
-[[ "$rc" -eq 1 ]] && grep -c 'worktree rm --worktree id:wt_1' "$ORCA_STUB_DIR/calls.log" >/dev/null &&
-  ! grep -c 'task-create' "$ORCA_STUB_DIR/calls.log" >/dev/null \
-  && ok "ST178 手順を書けなければ worktree を戻す" || fail "ST178 ($out)"
-teardown
+setup; four_roles; SD="$R/.dispatch/s"
+start --weight configured >/dev/null 2>&1; first=$?
+design_done; printf '\n## Parts\n' >> "$SD/plan.md"
+out=$(exec_phase 2>&1); rc=$?
+[[ "$first/$rc" == 0/0 ]] && ok 'ST180 計画の見出しにかかわらず実装を起こす' || fail "ST180 ($out)"
+teardown; unset W1 W2 W3 W4
 
-for variant in absent broken started legacy; do
-  setup; four_roles; SD="$R/.dispatch/s"
-  args=(--weight configured); [[ "$variant" != legacy ]] || args=(--design-mode plan)
-  start "${args[@]}" >/dev/null 2>&1; first=$?
-  design_done; printf '\n## Parts\n' >> "$SD/plan.md"
-  case "$variant" in
-    broken) echo broken > "$SD/split.json" ;;
-    started)
-      echo broken > "$SD/split.json"; echo '{}' > "$SD/building.json"
-      jq '.roles.exec.worktree_id="wt_partial"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json" ;;
-  esac
-  : > "$ORCA_STUB_DIR/calls.log"
-  out=$(exec_phase 2>&1); rc=$?
-  if [[ "$first" -eq 0 && "$variant" == legacy && "$rc" -eq 0 ]]; then
-    ok "ST180 従来の起動では答えを要求しない"
-  elif [[ "$first" -eq 0 && "$rc" -eq 1 && "$out" == *record-split.ts* ]] &&
-    ! grep -c 'worktree create' "$ORCA_STUB_DIR/calls.log" >/dev/null &&
-    { [[ "$variant" == started ]] || [[ ! -e "$SD/building.json" ]]; }; then
-    answer=off; phrase='**Build it in one piece.**'
-    if [[ "$variant" == started ]]; then answer=on; phrase='**Build this in parts'; fi
-    record_for_start "$answer" && exec_phase >/dev/null 2>&1 &&
-      grep -Fc "$phrase" "$ORCA_STUB_DIR/argv.log" >/dev/null \
-      && ok "ST180 答えを記録すると実装を起こす $variant" || fail "ST180 $variant retry"
-  else fail "ST180 $variant ($out)"; fi
-  teardown; unset W1 W2 W3 W4
-done
+take "$T/divide-options" "$four" --weight divide --agent codex --model gpt-6.2-sol --effort high --phase-b off
+jq -e '(.roles.design|[.agent,.model,.effort])==["codex","gpt-6.2-sol","high"] and .phase_b=="off"
+  and .part_config.phase_b=="off" and .part_config.review_mode=="on"
+  and (.part_config.roles|keys)==["design","design_review"] and .part_config.roles.design.agent=="claude"' \
+  "$T/divide-options/workers.json" >/dev/null && ok "ST189 指定の届く先" || fail "ST189"
+take "$T/divide-no-review" "$four" --weight divide --review-mode off
+jq -e '(.roles|keys)==["design"] and (.part_config.roles|keys)==["design","exec"]' "$T/divide-no-review/workers.json" >/dev/null \
+  && ! grep -c 'looks twice' "$T/divide-no-review/spec-1" >/dev/null \
+  && ok "ST189 レビュー無しは両方に効く" || fail "ST189 review"
+
+setup; four_roles; SD="$R/.dispatch/s"; mkdir -p "$SD"
+cp "$REQ" "$SD/request.md"
+jq -cn --arg root "$R" '{run_id:"run_x",parent_handle:"term_p",repo_root:$root}' > "$SD/run.json"
+echo '{"run_id":"run_x","integration_branch":"main","integration_role":"design","integration":"merge","cleanup":"end","ask_via":"terminal","weight":"divide","split":"on","design_mode":"plan","review_mode":"on","phase_b":"off","roles":{},"part_config":{"review_mode":"on","phase_b":"on","setup":"skip","roles":{"design":{"agent":"claude"},"design_review":{"agent":"codex"},"exec":{"agent":"codex"},"exec_review":{"agent":"claude"}}}}' > "$SD/workers.json"
+before=$(jq -c '.part_config' "$SD/workers.json")
+echo '{"phase_b":"off","review_mode":"off","setup":"run"}' > "$ORCA_DISPATCH_CONFIG_HOME/config.json"
+out=$(resume --phase-b off 2>&1); conflict=$?
+out2=$(resume --phase-b on 2>&1); rc=$?
+[[ "$conflict/$rc" == 2/0 && "$out" == *'differs from the recorded value'* && "$before" == "$(jq -c '.part_config' "$SD/workers.json")" ]] \
+  && ok 'ST190 再開は孫タスクの設定を読み直さない' || fail "ST190 ($out / $out2)"
+out=$(exec_phase 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'phase_b is off; there is no exec role to start'* ]] \
+  && ok 'ST191 進行役の実装の段を断る' || fail "ST191 ($out)"
+teardown; unset W1 W2 W3 W4
 
 rm -rf "$T"
 

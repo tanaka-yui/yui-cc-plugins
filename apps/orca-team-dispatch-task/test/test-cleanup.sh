@@ -1352,7 +1352,7 @@ teardown
 
 
 # 起動が残した印を、親の計画が作成不明・発見・削除の順に読み直す。
-part_world
+part_world; divided_task "$SD" off
 git -C "$REPO" worktree add -qb orca/s "$T/coord"
 jq --arg path "$T/coord" '.roles.design += {worktree_path:$path,branch:"orca/s"}' "$SD/workers.json" > "$SD/w"
 mv "$SD/w" "$SD/workers.json"
@@ -1363,7 +1363,7 @@ out=$(ORCA_TERMINAL_HANDLE=term_w ORCA_CREATE_SETTLE_SECS=0 ORCA_DISPATCH_CONFIG
   node "$P/bin/orca-start.ts" --part-of "$SD" --slug api --request-file "$REQ" 2>&1); failed=$?
 AP="$SD/.dispatch/api"
 plan --status-dir "$SD"; blocked="$OUT"
-stamp=$(jq -r '.roles.exec.creates[0].stamp' "$AP/workers.json")
+stamp=$(jq -r '.roles.design.creates[0].stamp' "$AP/workers.json")
 AW="$T/wt/api"; git -C "$REPO" worktree add -qb orca/api "$AW"
 jq -nc --arg path "$AW" --arg stamp "$stamp" '{path:$path,comment:$stamp,id:("r1::"+$path),
   instanceId:"inst_late",identity:{key:"wt2:local:inst_late"}}' > "$ORCA_STUB_DIR/worktrees.jsonl"
@@ -1372,7 +1372,7 @@ plan --status-dir "$AP"; found="$OUT"
 printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_s-design"
 : > "$ORCA_STUB_DIR/worktrees.jsonl"
 plan --status-dir "$SD"
-[[ "$failed" -eq 1 && "$blocked" == *'it is not known whether Orca made a worktree for exec'* \
+[[ "$failed" -eq 1 && "$blocked" == *'it is not known whether Orca made a worktree for design'* \
   && "$found" == *"$AW"*'worktree rm --worktree identity:wt2:local:inst_late'* \
   && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] \
   && ok "CL65 起動結果が不明の間は記録を保ち、印で遅い worktree を見つける" || fail "CL65 ($out / $blocked / $found / $OUT)"
@@ -1477,7 +1477,7 @@ done
 
 
 # 基点の照合で失敗して残った worktree は、存在を説明するだけにする。
-part_world
+part_world; divided_task "$SD" off
 git -C "$REPO" worktree add -qb orca/s "$T/coord"
 git -C "$T/coord" -c user.email=t@e -c user.name=t commit --allow-empty -qm newer
 jq --arg path "$T/coord" '.roles.design += {worktree_path:$path,branch:"orca/s"}' "$SD/workers.json" > "$SD/w"
@@ -1586,11 +1586,11 @@ run --plan "$PLAN_FILE" --approve api:worktree
 unset PARTS_FIXTURE
 teardown
 
-part_world; weighted_split_without_answer "$SD"
+part_world; split_without_mark "$SD"
 part "$SD" api running
 plan --status-dir "$SD"
 [[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer worktree (design)'* &&
-  "$OUT" != *'offer record:'* ]] && ok "CL73 答えを失っても開いている部分を先に片付ける" || fail "CL73 ($OUT / $ERR)"
+  "$OUT" != *'offer record:'* ]] && ok "CL73 印が無くても開いている部分を先に片付ける" || fail "CL73 ($OUT / $ERR)"
 teardown
 
 plan_only_task() {

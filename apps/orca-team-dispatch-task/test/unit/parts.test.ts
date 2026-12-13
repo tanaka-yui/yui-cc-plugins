@@ -8,6 +8,7 @@ import {
   coordinatorHandle,
   coordinatorMail,
   coordinatorTerminal,
+  dividedByOlder,
   holdParts,
   inProgress,
   isSplit,
@@ -18,12 +19,8 @@ import {
   partOf,
   partState,
   partWorktrees,
-  planDivides,
   readParts,
-  SPLIT_FILE,
-  splitOf,
   stopState,
-  taskDivides,
 } from '../../lib/parts.ts'
 import { run } from '../../lib/sys.ts'
 
@@ -408,58 +405,32 @@ test('PT15 実際の checkout が記録のブランチを指すかを読む', (t
   assert.equal(onBranch(dir, 'main'), false)
 })
 
-test('PT16: 重さのあるタスクは答えと開始済みの部分を読む', (t) => {
+test('PT16 旧版の分割の印は再開を断るために読む', (t) => {
   const dir = fixture(t)
-  write(dir, 'workers.json', { split: 'on' })
-  write(dir, SPLIT_FILE, { split: 'off' })
-  assert.equal(splitOf(dir), 'on')
-  write(dir, 'workers.json', { weight: 'configured' })
-  for (const value of ['on', 'off']) {
-    write(dir, SPLIT_FILE, { split: value })
-    assert.equal(splitOf(dir), value)
-    assert.equal(isSplit(dir), value === 'on')
-  }
-  for (const contents of [null, '{"split":"maybe"}', '{broken', '{"split":"off"}']) {
-    if (contents === null) rmSync(join(dir, SPLIT_FILE))
-    else writeFileSync(join(dir, SPLIT_FILE), contents)
-    assert.equal(splitOf(dir), contents === '{"split":"off"}' ? 'off' : '')
-    write(dir, 'parts.json', record)
-    assert.equal(splitOf(dir), 'on')
-    rmSync(join(dir, 'parts.json'))
-    part(dir)
-    assert.equal(splitOf(dir), 'on')
-    rmSync(join(dir, '.dispatch'), { recursive: true })
-  }
-  part(dir)
-  write(dir, 'parts.json', record)
-  write(dir, SPLIT_FILE, { split: 'on' })
   write(dir, 'workers.json', {})
-  assert.equal(splitOf(dir), '')
-})
-
-test('PT17: Parts はコードブロックの外で正確に一致する見出しだけ', (t) => {
-  const yes = [
-    '# P\n\n## Parts\n',
-    '## Parts  \r\n',
-    '```\nx\n```\n## Parts\n',
-    '~~~\n```\n~~~\n## Parts\n',
-    '```a``` b\n## Parts\n',
-  ]
-  const no = [
-    '### Parts',
-    '## Parts list',
-    '> ## Parts',
-    ' ## Parts',
-    '```\n## Parts\n```',
-    '~~~\n```\n## Parts\n~~~',
-    '````\n```\n## Parts\n```\n````',
-    '```\n```js\n## Parts\n```',
-    '```\n## Parts',
-  ]
-  for (const plan of yes) assert.equal(planDivides(plan), true, plan)
-  for (const plan of no) assert.equal(planDivides(plan), false, plan)
-  const dir = fixture(t)
-  assert.equal(taskDivides(dir), false)
-  writeFileSync(join(dir, 'plan.md'), '# Plan\n\n## Parts\n')
-  assert.equal(taskDivides(dir), true)
+  assert.equal(isSplit(dir), false)
+  assert.equal(dividedByOlder(dir), false)
+  write(dir, 'split.json', { split: 'off' })
+  assert.equal(dividedByOlder(dir), false)
+  write(dir, 'split.json', { split: 'on' })
+  assert.equal(isSplit(dir), false)
+  assert.equal(dividedByOlder(dir), true)
+  rmSync(join(dir, 'split.json'))
+  write(dir, 'parts.json', record)
+  assert.equal(isSplit(dir), false)
+  assert.equal(dividedByOlder(dir), true)
+  rmSync(join(dir, 'parts.json'))
+  part(dir)
+  assert.equal(isSplit(dir), true)
+  assert.equal(dividedByOlder(dir), true)
+  rmSync(join(dir, '.dispatch'), { recursive: true })
+  write(dir, 'workers.json', { split: 'on' })
+  assert.equal(isSplit(dir), true)
+  assert.equal(dividedByOlder(dir), true)
+  write(dir, 'workers.json', {
+    split: 'on',
+    part_config: { review_mode: 'off', phase_b: 'off', setup: 'skip', roles: { design: { agent: 'codex' } } },
+  })
+  assert.equal(isSplit(dir), true)
+  assert.equal(dividedByOlder(dir), false)
 })

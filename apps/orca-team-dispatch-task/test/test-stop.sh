@@ -343,12 +343,12 @@ out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
 teardown
 
 setup; split_task "$SD" design; nested_orca
-weighted_split_without_answer "$SD"
+split_without_mark "$SD"
 part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
 echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
 out=$(st --role design 2>&1); rc=$?
 [[ "$rc" -eq 0 ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
-  && ok "SP27 答えを失ってもまとめ役と部分を止める" || fail "SP27 ($out)"
+  && ok "SP27 印が無くてもまとめ役と部分を止める" || fail "SP27 ($out)"
 teardown
 
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

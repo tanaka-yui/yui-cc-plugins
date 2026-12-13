@@ -30,10 +30,9 @@ split_task() {
     '{run_id:"run_x",parent_handle:"term_p",repo_root:$repo,integration_branch:"main"}' > "$dir/run.json"
   echo '{"run_id":"run_n","parent_handle":"term_w"}' > "$dir/parts.json"
 }
-weighted_split_without_answer() {
-  jq 'del(.split) | .weight="configured"' "$1/workers.json" > "$1/workers.tmp"
+split_without_mark() {
+  jq 'del(.split)' "$1/workers.json" > "$1/workers.tmp"
   mv "$1/workers.tmp" "$1/workers.json"
-  echo broken > "$1/split.json"
 }
 divided_task() {
   local dir=$1 review=${2:-on} phase=${3:-on}

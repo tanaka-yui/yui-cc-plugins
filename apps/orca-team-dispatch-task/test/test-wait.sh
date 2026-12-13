@@ -2102,12 +2102,11 @@ out=$(p 2>&1); rc=$?
   && ok "WT189 task だけの役を飛ばし既に起きた役を待つ" || fail "WT189 ($out)"
 teardown
 
-wsetup; split_task "$SD" design; part "$SD" api running
-jq 'del(.split)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+wsetup; split_task "$SD" design; split_without_mark "$SD"; part "$SD" api running
 out=$(w 2>&1); rc=$?
-[[ "$rc" -eq 3 && "$out" == *'accepted design'* ]] \
-  && ! grep -c 'orchestration inbox' "$ORCA_STUB_DIR/calls.log" >/dev/null \
-  && ok "WT190 split が無ければ部分の記録を参照しない" || fail "WT190 ($out)"
+[[ "$rc" -eq 3 ]] && grep -c 'the parts are not finished' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
+  ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+  && ok "WT190 印が無くても孫タスクの決着までは受理しない" || fail "WT190 ($out)"
 teardown
 
 parts_setup; part "$SD" api running
@@ -2235,39 +2234,17 @@ out=$(p 2>&1); rc=$?
   && ok "WT193 同じ未読 ID が続けば失敗を返す" || fail "WT193 ($out)"
 teardown
 
-wsetup; split_task "$SD" design; weighted_split_without_answer "$SD"; part "$SD" api running
-out=$(w 2>&1); rc=$?
-[[ "$rc" -eq 3 ]] && grep -c 'the parts are not finished' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
-  ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
-  && ok "WT205 答えを失っても部分の決着までは受理しない" || fail "WT205 ($out)"
-teardown
-
 set_weight() {
   jq --arg weight "$2" '.weight=$weight' "$1/workers.json" > "$1/w"
   mv "$1/w" "$1/workers.json"
 }
-for variant in absent on off single legacy fenced; do
-  wsetup; planner_only
-  [[ "$variant" == legacy ]] || set_weight "$SD" configured
-  case "$variant" in
-    single) printf '# Plan\n' > "$SD/plan.md" ;;
-    fenced) printf '````md\n```\n## Parts\n```\n````\n' > "$SD/plan.md" ;;
-    *) printf '# Plan\n\n## Parts\n' > "$SD/plan.md" ;;
-  esac
-  case "$variant" in on|off) printf '{"split":"%s"}\n' "$variant" > "$SD/split.json" ;; esac
-  out=$(w 2>&1); rc=$?
-  if [[ "$variant" == absent ]]; then
-    [[ "$rc" -eq 3 ]] && grep -c 'completion-remediation:' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
-      grep -c '## Parts.*record-split.ts' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
-      ! grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
-      && ok "WT195 答えが無ければ計画を差し戻す" || fail "WT195 ($out)"
-  else
-    case "$variant" in on|off) number=196 ;; single) number=197 ;; legacy) number=198 ;; fenced) number=202 ;; esac
-    [[ "$rc" -eq 3 ]] && grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
-      && ok "WT$number 計画を受理する $variant" || fail "WT$number $variant ($out)"
-  fi
-  teardown
-done
+
+wsetup; planner_only; set_weight "$SD" configured
+printf '# Plan\n\n## Parts\n' > "$SD/plan.md"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+  && ok 'WT195 見出しにかかわらず計画を受理する' || fail "WT195 ($out)"
+teardown
 
 setup; design_stage "$SD" d r; set_weight "$SD" design-only; stage_msgs d r
 printf '# Plan\n' > "$SD/plan.md"

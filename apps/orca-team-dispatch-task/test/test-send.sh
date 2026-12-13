@@ -197,23 +197,12 @@ out=$(send --to design_review --subject x --body y 2>&1); rc=$?
 [[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
   && ok "SN19 決着した分割タスクの役に送らない" || fail "SN19 ($out)"
 teardown
-setup
-jq '.weight="configured"' "$WF" > "$WF.tmp"; mv "$WF.tmp" "$WF"
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$ORCA_STUB_DIR" design; split_without_mark "$ORCA_STUB_DIR"; part "$ORCA_STUB_DIR" api running
 echo '{"ok":true,"result":{"dispatch":{"status":"completed"},"worker":{"state":"succeeded"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
-echo '{"split":"on"}' > "$ORCA_STUB_DIR/split.json"
 out=$(send --to design_review --subject x --body y 2>&1); rc=$?
-if [[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null; then
-  echo '{"split":"off"}' > "$ORCA_STUB_DIR/split.json"
-  : > "$ORCA_STUB_DIR/calls.log"
-  send --to design_review --subject x --body y >/dev/null 2>&1
-  grep '^orchestration' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/with-off"
-  : > "$ORCA_STUB_DIR/calls.log"
-  rm "$ORCA_STUB_DIR/split.json"
-  send --to design_review --subject x --body y >/dev/null 2>&1
-  grep '^orchestration' "$ORCA_STUB_DIR/calls.log" > "$ORCA_STUB_DIR/without-answer"
-  cmp -s "$ORCA_STUB_DIR/with-off" "$ORCA_STUB_DIR/without-answer" \
-    && ok "SN20 split.json の答えで送信前の確認を選ぶ" || fail "SN20 off"
-else fail "SN20 on ($out)"; fi
+[[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SN20 印が無くても孫タスクがあれば送信前に確認する" || fail "SN20 ($out)"
 teardown
 
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

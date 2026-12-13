@@ -1,4 +1,4 @@
-import { asksSplit, BUILDING_FILE, droppedPlan, plansOnly, settledPlan, weightOf } from '../../lib/weight.ts'
+import { BUILDING_FILE, droppedPlan, plansOnly, settledPlan, weightOf } from '../../lib/weight.ts'
 
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -12,8 +12,6 @@ test('WG1: 重さを読み、実装の開始前だけ設計だけとして扱う
   const workers = join(dir, 'workers.json')
   const building = join(dir, BUILDING_FILE)
 
-  for (const weight of ['configured', 'discuss', 'design-only'] as const) assert.equal(asksSplit(weight), true)
-  for (const weight of ['', 'light'] as const) assert.equal(asksSplit(weight), false)
   assert.equal(weightOf(dir), '')
   for (const value of ['{"weight":"heavy"}', '{broken']) {
     writeFileSync(workers, value)
