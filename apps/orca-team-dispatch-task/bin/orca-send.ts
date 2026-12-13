@@ -92,7 +92,7 @@ const main = (argv: string[]): number => {
   //   記録できなかったことで配送の成否を覆さない
   const record = join(resolve(dirname(workersFile)), 'sent.json')
   const previous: Json[] = asArray(readJson(record)) ?? []
-  const entry = { to: role, subject, message_id: messageId, at: nowSeconds() }
+  const entry = { to: role, subject, message_id: messageId, at: nowSeconds(), from }
   if (!writeAtomic(record, `${JSON.stringify([...previous, entry])}\n`)) {
     log(NAME, `delivered to role '${role}', but the delivery could not be recorded`)
   }

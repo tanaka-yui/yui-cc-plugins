@@ -4,6 +4,7 @@
 import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get } from '../lib/json.ts'
+import { isSplit, partOf } from '../lib/parts.ts'
 import { run, runNode } from '../lib/sys.ts'
 
 import { readFileSync, statSync } from 'node:fs'
@@ -23,7 +24,7 @@ const nonempty = (file: string): boolean => {
 }
 const persist = (
   file: string,
-  valueToWrite: { merged: boolean; reason?: string; branch?: string; base?: string },
+  valueToWrite: { merged: boolean; reason?: string; branch?: string; base?: string; not_used?: string },
 ): boolean => writeAtomic(file, `${JSON.stringify(valueToWrite)}\n`)
 const stop = (statusDir: string, reason: string): number => {
   persist(join(statusDir, 'integration-result.json'), { merged: false, reason })
@@ -63,14 +64,46 @@ const received = (file: string, task: string, dispatch: string): boolean => {
 //   **worker を差し戻して閉じてはならない** — 「レビューの上限で打ち切り」も「諦めて進む」も
 //   spec が認めた離脱経路であり、そこを塞ぐと worker は永久に差し戻される。だから
 //   **人の承認を経る離散的な一手であるここ**で閉じ、明示の override だけを通す。
+const leftOut = (repo: string, branch: string): { changed: number; missing: string[]; mergedAt: string } | null => {
+  const history = git(repo, 'rev-list', '--first-parent', '--ancestry-path', '--reverse', `${branch}..HEAD`)
+  if (history.rc !== 0) return null
+  const mergedAt = history.stdout.split('\n')[0] ?? ''
+  if (!mergedAt) return { changed: 0, missing: [], mergedAt }
+  const parent = `${mergedAt}^1`
+  const before = git(repo, 'merge-base', '--is-ancestor', branch, parent)
+  if (before.rc === 0) return { changed: 0, missing: [], mergedAt }
+  if (before.rc !== 1) return null
+  const base = git(repo, 'merge-base', parent, branch)
+  if (base.rc !== 0 || !base.stdout.trim()) return null
+  const names = (from: string, to: string): string[] | null => {
+    const result = git(repo, 'diff', '--no-renames', '--name-only', '-z', from, to, '--')
+    return result.rc === 0 ? result.stdout.split('\0').filter(Boolean) : null
+  }
+  const part = names(base.stdout.trim(), branch)
+  const landed = names(parent, 'HEAD')
+  const different = names('HEAD', branch)
+  if (!part || !landed || !different) return null
+  const alreadyChanged = new Set(landed)
+  const remainsDifferent = new Set(different)
+  return {
+    changed: part.length,
+    missing: part.filter((name) => remainsDifferent.has(name) && !alreadyChanged.has(name)),
+    mergedAt,
+  }
+}
+
 const main = (argv: string[]): number => {
   let statusDir = ''
   let allowUnreviewed = false
+  let notUsed: string | undefined
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     if (arg === '--status-dir') {
       if (i + 1 >= argv.length) die(NAME, `${arg} requires a value`)
       statusDir = argv[++i] ?? ''
+    } else if (arg === '--not-used') {
+      notUsed = argv[++i]?.trim()
+      if (!notUsed) return die(NAME, '--not-used requires a reason')
     } else if (arg === '--allow-unreviewed') {
       allowUnreviewed = true
     } else {
@@ -80,6 +113,21 @@ const main = (argv: string[]): number => {
   if (statusDir === '') die(NAME, '--status-dir is required')
   const workersFile = join(statusDir, 'workers.json')
   const runFile = join(statusDir, 'run.json')
+  const part = partOf(statusDir)
+  const resultFile = join(statusDir, 'integration-result.json')
+  if (notUsed !== undefined) {
+    if (!part) return die(NAME, '--not-used is only for a part of a split task')
+    if (get(readJson(resultFile), 'merged') === true) {
+      log(NAME, 'already merged')
+      return 1
+    }
+    const role = value(workersFile, 'integration_role')
+    const branch = value(workersFile, 'roles', role, 'branch')
+    const base = value(workersFile, 'integration_branch')
+    if (persist(resultFile, { merged: false, not_used: notUsed, branch, base })) return 0
+    log(NAME, `could not record why the part was left out in ${resultFile}`)
+    return 1
+  }
   try {
     readFileSync(workersFile)
     readFileSync(runFile)
@@ -123,9 +171,10 @@ const main = (argv: string[]): number => {
   const review = runNode(join(HERE, 'review-state.ts'), ['--status-dir', statusDir, '--role', role])
   const reviewState = review.rc === 0 ? review.stdout.trim() : 'none'
   if (reviewState === 'unreviewed' && !allowUnreviewed) {
+    const scope = part || isSplit(statusDir) ? ' for the last review its current worker asked for' : ''
     return stop(
       statusDir,
-      `a reviewer was started for '${role}' but no delivered verdict exists; read ${statusDir}/roles/${role}/result.md and ${statusDir}/review, then pass --allow-unreviewed to take it anyway`,
+      `a reviewer was started for '${role}' but no delivered verdict exists${scope}; read ${statusDir}/roles/${role}/result.md and ${statusDir}/review, then pass --allow-unreviewed to take it anyway`,
     )
   }
   if (git(repoRoot, 'show-ref', '--quiet', `refs/heads/${branch}`).rc !== 0) {
@@ -147,6 +196,20 @@ const main = (argv: string[]): number => {
   //   integration-result.json が merged:false のまま残り、orca-cleanup.ts plan が worktree も record も offer しない
   //   （3.10.13、logi-app）。ブランチが親ブランチの祖先なら成果はもう入っているので、merge を打たずに記録する
   if (git(repoRoot, 'merge-base', '--is-ancestor', branch, 'HEAD').rc === 0) {
+    if (part) {
+      const missing = leftOut(repoRoot, `refs/heads/${branch}`)
+      if (!missing) return stop(statusDir, `cannot tell whether the changes of ${branch} are in ${current}`)
+      if (missing.missing.length > 0 && missing.missing.length === missing.changed) {
+        return stop(
+          statusDir,
+          `${branch} is in the history of ${current}, but none of its changes are there (merged in ${missing.mergedAt}); bring them in, commit and run this again, or record that this part is not used: node ${join(HERE, 'orca-merge.ts')} --status-dir ${statusDir} --not-used '<why>'`,
+        )
+      }
+      if (missing.missing.length > 0)
+        process.stdout.write(
+          `left out of ${current}: ${missing.missing.join(', ')}; bring them in if that was not meant\n`,
+        )
+    }
     if (!persist(join(statusDir, 'integration-result.json'), { merged: true, branch, base: current })) {
       log(NAME, `${current} already contains ${branch}, but the result cannot be persisted`)
       return 1

@@ -191,4 +191,54 @@ setup; conflicted; out=$(m 2>&1); rc=$?
 [[ "$rc" -eq 1 && "$out" == *'merge conflict'* ]] && jq -e '.merged == false' "$SD/integration-result.json" >/dev/null 2>&1 \
   && ok "MG25 未解決なら記録しない" || fail "MG25 (rc=$rc out=$out)"; teardown
 
+
+psetup() {
+  setup
+  jq '.part_of="/tmp/whole"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+}
+pmerge() { node "$P/bin/orca-merge.ts" --status-dir "$SD" "$@"; }
+psetup; out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'left out'* ]] && in_main && ok "MG26 部分を取り込む" || fail "MG26 ($out)"
+teardown
+
+psetup; echo b > "$WT/b.txt"; git -C "$WT" add b.txt; git -C "$WT" -c user.email=t@e -c user.name=t commit -qm add
+git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+out=$(m 2>&1); rc=$?
+git -C "$R" checkout orca/s -- README.md b.txt
+git -C "$R" -c user.email=t@e -c user.name=t commit -qm restore
+out2=$(m 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'none of its changes are there'* && "$out" == *'--not-used'* && "$rc2" -eq 0 && "$out2" != *'left out'* ]] \
+  && ok "MG27 ours を拒否し、戻したら記録" || fail "MG27 ($out / $out2)"
+teardown
+
+psetup; echo b > "$WT/b.txt"; git -C "$WT" add b.txt; git -C "$WT" -c user.email=t@e -c user.name=t commit -qm add
+git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+git -C "$R" checkout orca/s -- README.md; git -C "$R" -c user.email=t@e -c user.name=t commit -qm restore
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'left out of main: b.txt;'* ]] && ok "MG28 落ちたファイルを表示" || fail "MG28 ($out)"
+teardown
+
+psetup; before=$(git -C "$R" rev-parse HEAD); out=$(pmerge --not-used 'rebuilt by hand' 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$before" == "$(git -C "$R" rev-parse HEAD)" ]] \
+  && jq -e '.merged==false and .not_used=="rebuilt by hand" and .branch=="orca/s" and .base=="main"' "$SD/integration-result.json" >/dev/null \
+  && ok "MG30 使わない理由を記録" || fail "MG30 ($out)"
+pmerge >/dev/null 2>&1
+jq -e '.merged and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG31 使わない記録を後の merge で置き換える" || fail "MG31"
+teardown
+
+psetup; mkdir "$SD/review"
+jq '.roles.design.terminal="term_new" | .roles.design_review={dispatch:"ctx_r"}' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+printf 'VERDICT: approved\n' > "$SD/review/plan-round-1-findings.md"
+echo '[{"from":"term_old","to":"design_review","subject":"review-plan: round 1"},
+{"to":"design","subject":"review-verdict: round 1"},
+{"from":"term_new","to":"design_review","subject":"review-plan: round 2"}]' > "$SD/sent.json"
+out=$(m 2>&1); rc=$?
+printf 'VERDICT: approved\n' > "$SD/review/plan-round-2-findings.md"
+jq '. += [{"to":"design","subject":"review-verdict: round 2"}]' "$SD/sent.json" > "$SD/sent.tmp"; mv "$SD/sent.tmp" "$SD/sent.json"
+out2=$(m 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'for the last review its current worker asked for'* && "$rc2" -eq 0 ]] \
+  && ok "MG32 今の worker の最後の依頼の判定を確かめる" || fail "MG32 ($out / $out2)"
+teardown
 echo "---"; echo "failures: $fails"; exit "$fails"

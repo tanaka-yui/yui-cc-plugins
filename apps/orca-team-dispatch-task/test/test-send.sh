@@ -182,4 +182,11 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP: SN17 zsh が無い"
 fi
+
+setup
+send --from term_x --to design_review --subject x --body y >/dev/null 2>&1
+send --to design_review --subject x --body y >/dev/null 2>&1
+jq -e 'map(.from)==["term_x","term_me"]' "$ORCA_STUB_DIR/sent.json" >/dev/null \
+  && ok "SN18 送り手を記録する" || fail "SN18"
+teardown
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]
