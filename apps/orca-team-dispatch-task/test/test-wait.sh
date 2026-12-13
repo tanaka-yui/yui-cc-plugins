@@ -2096,10 +2096,10 @@ parts_setup; part "$SD" api running; part "$SD" ui running
 ap="$SD/.dispatch/api"
 jq 'del(.roles.exec.dispatch)' "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
 out=$(p 2>&1); rc=$?
-[[ "$rc" -eq 3 && "$out" == *'skipping the incomplete dispatch record for exec'* ]] \
-  && grep -c 'worker-show --dispatch ctx_ui' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+[[ "$rc" -eq 9 && "$out" == *'skipping the incomplete dispatch record for exec'* \
+  && "$out" == *'unstarted_role task=api role=exec state=not_started'* ]] \
   && ! grep -c 'worker-show --dispatch ctx_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
-  && ok "WT189 task だけの役を飛ばし既に起きた役を待つ" || fail "WT189 ($out)"
+  && ok "WT189 task だけの役は起動を続けるよう知らせる" || fail "WT189 ($out)"
 teardown
 
 wsetup; split_task "$SD" design; split_without_mark "$SD"; part "$SD" api running
@@ -2375,5 +2375,57 @@ for building in none new old; do
   [[ $? -eq 0 ]] && ok "WT204 停滞判定 building=$building" || fail "WT204 $building ($rc $out)"
   teardown2
 done
+
+for row in 'on planned exec planned' 'on waiting_code_review exec planned' 'on review_only exec not_started' \
+  'on waiting_review exec not_started' 'off review_only design not_started'; do
+  read -r phase state role want <<< "$row"
+  parts_setup; divided_task "$SD" on "$phase"; full_part "$SD" api "$state"; part "$SD" ui running
+  out=$(p 2>&1); rc=$?
+  [[ "$rc" -eq 9 && "$out" == *"unstarted_role task=api role=$role state=$want"* && "$out" != *'outcome=unknown'* \
+    && "$out" != *'task=task_ui '* ]] \
+    && ok "WT206 ほかが動いていても $role の $want を知らせる" || fail "WT206 $row ($out)"
+  teardown
+done
+parts_setup; divided_task "$SD"; full_part "$SD" ui merged; full_part "$SD" api planned
+echo '{"not_used":"out of scope"}' > "$SD/.dispatch/api/integration-result.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *unstarted_role* ]] && ok "WT207 使わない孫タスクの実装を求めない" || fail "WT207 ($out)"
+teardown
+
+for state in design_failed designing; do
+  parts_setup; divided_task "$SD"; full_part "$SD" api "$state"
+  want=3; [[ "$state" != design_failed ]] || want=5
+  out=$(p 2>&1); rc=$?
+  [[ "$rc" -eq "$want" && "$out" != *unstarted_role* ]] \
+    && ok "WT208 $state の設計は実装の準備ができていない" || fail "WT208 $state ($out)"
+  teardown
+done
+
+for mode in none merged legacy; do
+  wsetup; divided_task "$SD"
+  full_part "$SD" api planned
+  echo '{"not_used":"out of scope"}' > "$SD/.dispatch/api/integration-result.json"
+  case "$mode" in
+    merged) full_part "$SD" ui merged;;
+    legacy) jq 'del(.weight)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+  esac
+  out=$(w 2>&1)
+  if [[ "$mode" == none ]]; then
+    grep -c 'no part has been merged' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok 'WT209 取り込みが 0 件なら差し戻す' || fail "WT209 ($out)"
+  else
+    grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok "WT209 $mode は受理する" || fail "WT209 $mode ($out)"
+  fi
+  teardown
+done
+
+parts_setup; divided_task "$SD"; full_part "$SD" api designing
+mail q210 question term_api_design run:run_n 'Question' '{"taskId":"task_api_design","dispatchId":"ctx_api_design"}' '' 'what to build?'
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 6 && "$out" == *'division.md'* && "$out" == *'ask the user first'* ]] \
+  && ok 'WT210 孫タスクの質問を進行役が受ける' || fail "WT210 ($out)"
+teardown
 
 echo "---"; echo "failures: $fails"; exit "$fails"

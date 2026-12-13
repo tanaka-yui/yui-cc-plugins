@@ -34,6 +34,7 @@ import {
   coordinatorHandle,
   holdParts,
   isSplit,
+  type PartState,
   partDirs,
   partOf,
   partState,
@@ -43,7 +44,7 @@ import {
 import { fetchBranch, remoteHead } from '../lib/remote-branch.ts'
 import { envCount, nowSeconds, runNode, sleepSeconds } from '../lib/sys.ts'
 import { switchCommand } from '../lib/terminals.ts'
-import { BUILDING_FILE, plansOnly } from '../lib/weight.ts'
+import { BUILDING_FILE, plansOnly, weightOf } from '../lib/weight.ts'
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
@@ -378,6 +379,10 @@ const taskGivenUp = (statusDir: string): boolean => {
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **成果を載せる役がまだ起動されていなければ決着していない**（Step 3.5 の飛ばし）
 const taskSettled = (statusDir: string): boolean => {
+  if (partOf(statusDir)) {
+    const part = partState(statusDir)
+    if (part.state !== 'unreadable' && part.notUsed && part.open.length === 0) return true
+  }
   if (!dispatchedRoles(statusDir).every((role) => roleSettled(statusDir, role))) return false
   return taskGivenUp(statusDir) || roleSettled(statusDir, outcomeRoleOf(statusDir))
 }
@@ -512,9 +517,10 @@ const reviewState = (statusDir: string, role: string): string => {
 //
 // ★ **review 役を例外にしない**（spec 10-4）。例外にすると findings の受理時点が
 //   未定義のまま端末が閉じられ、欠落に誰も気づかない。
-const unfinishedParts = (taskDir: string): string => {
+const unfinishedParts = (taskDir: string, requireMerge: boolean): string => {
   const reasons: string[] = []
-  for (const child of partDirs(taskDir).map(partState)) {
+  const parts = partDirs(taskDir).map(partState)
+  for (const child of parts) {
     const roles = object(get(read(child.dir, 'workers.json'), 'roles'))
     const started = Object.values(roles).some((role) => string(get(role, 'task')) || string(get(role, 'dispatch')))
     const reason =
@@ -527,9 +533,9 @@ const unfinishedParts = (taskDir: string): string => {
             : ''
     if (reason) reasons.push(`${child.slug} (${reason})`)
   }
-  return reasons.length
-    ? `the parts are not finished: ${reasons.join(', ')}; finish them as split-guide.md describes, then offer again`
-    : ''
+  if (reasons.length)
+    return `the parts are not finished: ${reasons.join(', ')}; finish them as split-guide.md describes, then offer again`
+  return requireMerge && !parts.some((part) => part.merged) ? 'no part has been merged' : ''
 }
 const verifyRole = (statusDir: string, role: string): string => {
   const roleDir = join(statusDir, 'roles', role)
@@ -564,7 +570,10 @@ const verifyRole = (statusDir: string, role: string): string => {
     }
     if (!found && !nonempty(join(roleDir, 'result.md'))) return 'neither findings nor result.md exist'
   } else if (!nonempty(join(roleDir, 'result.md'))) return 'result.md is missing or empty'
-  return role === integrationRoleOf(statusDir) && isSplit(statusDir) ? unfinishedParts(statusDir) : ''
+  const divides = weightOf(statusDir) === 'divide'
+  return role === integrationRoleOf(statusDir) && (divides || isSplit(statusDir))
+    ? unfinishedParts(statusDir, divides)
+    : ''
 }
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **相 4a / 4b。**受理も差し戻しも **同じ active な Dispatch** へ返す。別の宛先へ送ると
@@ -1580,7 +1589,7 @@ const reloadParts = (state: State): void => {
   const dirs = partDirs(state.parts.taskDir)
   const roles = loadRoles(dirs, state.expected)
   state.expected = roles
-  state.statusDirs = [...new Set(roles.entries.map((entry) => entry.statusDir))]
+  state.statusDirs = dirs
 }
 const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
   reloadParts(state)
@@ -1590,7 +1599,10 @@ const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
     for (const { entry, id, body } of questions) {
       log(NAME, `${entry.role} of ${basename(entry.statusDir)} is asking:`)
       log(NAME, `  ${body}`)
-      log(NAME, 'you coordinate this part: answer it yourself from the plan and the code, with:')
+      log(
+        NAME,
+        'you coordinate this part. Answer from division.md and the code. If only the user can decide, ask the user first. Use the reply command below.',
+      )
       const { parent, run } = state.expected
       log(
         NAME,
@@ -1646,8 +1658,17 @@ const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
 // ★ **全役が決着したのに集約できない理由は、1 回だけ言う。**黙って回ると、待っているのか詰まっているのかを
 //   外から見分けられない
 type Outcome = 'succeeded' | 'failed' | 'unstarted'
-const settleDir = (state: State, statusDir: string, onlyPlan: boolean): { outcome: Outcome | null; reason: string } => {
+const settleDir = (
+  state: State,
+  statusDir: string,
+  onlyPlan: boolean,
+  part: PartState | null,
+): { outcome: Outcome | null; reason: string } => {
   const pending = { outcome: null, reason: '' }
+  if (part?.notUsed && part.open.length === 0) return { outcome: 'succeeded', reason: '' }
+  // 設計役が未起動か計画が済んでいれば、相方を待つレビュー役の決着より先に次の起動を促す。
+  if (part && !part.notUsed && (part.state === 'planned' || part.state === 'not_started'))
+    return { outcome: 'unstarted', reason: '' }
   const mine = state.expected.entries.filter((entry) => entry.statusDir === statusDir)
   if (mine.some((entry) => (roleOutcome(entry.statusDir, entry.role) ?? '') === '')) return pending
   if (taskGivenUp(statusDir)) return { outcome: 'failed', reason: '' }
@@ -1655,7 +1676,7 @@ const settleDir = (state: State, statusDir: string, onlyPlan: boolean): { outcom
   const role = outcomeRoleOf(statusDir, onlyPlan)
   const dispatch = string(get(read(statusDir, 'workers.json'), 'roles', role, 'dispatch'))
   if (dispatch === '') {
-    if (!dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
+    if (part || !dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
     // design は Step 2 が起こす役で、Step 3.5 の段ではない。段の終わりとは言わず、理由だけを残して待つ
     if (role === 'design') {
       return {
@@ -1681,20 +1702,21 @@ const settleDir = (state: State, statusDir: string, onlyPlan: boolean): { outcom
   }
   return { outcome: final, reason: '' }
 }
-type Settlement = { outcome: Outcome; planned: string[]; unstarted: string[] }
+type Settlement = { outcome: Outcome; planned: string[]; unstarted: { dir: string; part: PartState | null }[] }
 const aggregate = (state: State): Settlement | null => {
-  if (state.parts && partDirs(state.parts.taskDir).some((dir) => partState(dir).state === 'unreadable')) return null
   const verdicts = state.statusDirs.map((dir) => {
     const onlyPlan = plansOnly(dir)
-    return { dir, onlyPlan, ...settleDir(state, dir, onlyPlan) }
+    const part = state.parts ? partState(dir) : null
+    return { dir, onlyPlan, part, ...settleDir(state, dir, onlyPlan, part) }
   })
+  if (verdicts.some(({ part }) => part?.state === 'unreadable')) return null
   for (const { reason } of verdicts) {
     if (reason === '' || state.noted.has(reason)) continue
     state.noted.add(reason)
     log(NAME, reason)
   }
-  if (verdicts.some((verdict) => verdict.outcome === null)) return null
-  const unstarted = verdicts.filter((verdict) => verdict.outcome === 'unstarted').map(({ dir }) => dir)
+  const unstarted = verdicts.filter((verdict) => verdict.outcome === 'unstarted')
+  if ((!state.parts || unstarted.length === 0) && verdicts.some((verdict) => verdict.outcome === null)) return null
   const outcome =
     unstarted.length > 0
       ? 'unstarted'
@@ -1712,6 +1734,7 @@ const finish = (state: State): number | null => {
   if (!ready) return null
   const lines: string[] = []
   for (const entry of state.expected.entries) {
+    if (state.parts && !roleSettled(entry.statusDir, entry.role)) continue
     // worker_done 後は healthy() の対象外になる。空の端末 ID は決着時にも Orca から補う
     if (string(get(read(entry.statusDir, 'workers.json'), 'roles', entry.role, 'terminal')) === '') {
       const shown = runOrca(['orchestration', 'worker-show', '--dispatch', entry.dispatch, '--json'])
@@ -1731,8 +1754,12 @@ const finish = (state: State): number | null => {
     lines.push(`planned_task task=${basename(statusDir)} plan=${join(statusDir, 'plan.md')}`)
   }
   if (outcome === 'unstarted') {
-    for (const statusDir of unstarted) {
-      lines.push(`unstarted_role task=${basename(statusDir)} role=${integrationRoleOf(statusDir)}`)
+    for (const { dir, part } of unstarted) {
+      lines.push(
+        part
+          ? `unstarted_role task=${part.slug} role=${part.role} state=${part.state}`
+          : `unstarted_role task=${basename(dir)} role=${integrationRoleOf(dir)}`,
+      )
     }
   } else {
     for (const statusDir of state.statusDirs) {
@@ -1958,7 +1985,7 @@ const main = (argv: string[]): number => {
       return 4
     }
     expected = loadRoles(dirs, { run: record.run_id, parent: owner.handle })
-    statusDirs.push(...new Set(expected.entries.map((entry) => entry.statusDir)))
+    statusDirs.push(...dirs)
     parts = { taskDir, rows: [] }
   } else expected = loadRoles(statusDirs)
   const state: State = {
