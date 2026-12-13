@@ -1930,4 +1930,61 @@ last=$(node --input-type=module -e "import { workerLastChange } from '$P/lib/awa
 [[ "$last" -gt 1 ]] && ok 'WT177 commits' || fail "WT177 commits $last"
 multi_teardown
 
+
+source "$P/test/lib/parts-fixture.sh"
+parts_setup() { setup; nested_orca; split_task "$SD" design; }
+p() { ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits "${1:-1}" --timeout-ms 1; }
+
+parts_setup; part "$SD" api running; part "$SD" ui merged
+echo '{"status":"done"}' > "$SD/.dispatch/ui/roles/exec/status.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'inbox --run run_n' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c 'check --terminal term_w --run run_n --json' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c -- '--ack' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "WT178 部分の Run の既読メールを読む" || fail "WT178 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+out=$(node "$P/bin/orca-wait.ts" --status-dir "$SD/.dispatch/api" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'wait for all parts'* && ! -f "$ORCA_STUB_DIR/calls.log" ]] \
+  && ok "WT179 部分の単独待機を拒否" || fail "WT179 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+echo '{"status":"done"}' > "$SD/.dispatch/api/roles/exec/status.json"
+mail accepted status term_p run:run_n 'completion-accepted: n'
+mail review status term_r run:run_n 'review-verdict: round 2'
+mail done worker_done term_api run:run_n 'done' '{"taskId":"task_api","dispatchId":"ctx_api","outcome":"succeeded"}'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'outcome=succeeded'* && "$out" == *'left accepted'* ]] \
+  && jq -e '. == ["accepted","review","done"]' "$SD/parts-seen.json" >/dev/null \
+  && ok "WT180 既読の完了を取り込み、親とレビュー役からの返事を残す" || fail "WT180 ($out)"
+teardown
+
+parts_setup; part "$SD" api running; part "$SD" db running
+mail q1 question term_api run:run_n 'Question' '{"taskId":"task_api","dispatchId":"ctx_api"}'
+mail q2 question term_db run:run_n 'Question' '{"taskId":"task_db","dispatchId":"ctx_db"}'
+mail timeout status run:run_n dispatch:ctx_api 'Re: Question' null q1
+jq -c 'if .id == "timeout" then .body="Your coordinator stopped without answering your question and has no worker running for it." else . end' \
+  "$ORCA_STUB_DIR/inbox.jsonl" > "$ORCA_STUB_DIR/inbox.tmp"
+mv "$ORCA_STUB_DIR/inbox.tmp" "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(p 2>&1); rc=$?
+mail a1 status run:run_n dispatch:ctx_api 'Re: Question' null q1
+out2=$(p 2>&1); rc2=$?
+[[ "$rc" -eq 6 && "$rc2" -eq 6 && "$out" == *'--id q1'* && "$out" == *'--id q2'* \
+  && "$out2" != *'--id q1'* && "$out2" == *'--id q2'* && ! -f "$SD/.dispatch/api/questions.json" ]] \
+  && ok "WT182 答えが届くまで全質問を表示" || fail "WT182 ($out / $out2)"
+teardown
+
+parts_setup; part "$SD" api stopping; mkdir "$ORCA_STUB_DIR/worker"
+echo 'stop_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(p 2>&1); rc=$?
+echo 'stop_unknown failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out2=$(p 2 2>&1); rc2=$?
+[[ "$rc" -eq 3 && "$out" == *'Orca does not say that its worker ended'* && "$rc2" -eq 5 \
+  && "$out2" == *'outcome=failed'* ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "WT192 停止を確認するまで待つ" || fail "WT192 ($out / $out2)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

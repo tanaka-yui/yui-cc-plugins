@@ -14,8 +14,8 @@ mail() {
   touch "$ORCA_STUB_DIR/inbox.jsonl"
   sequence=$(($(wc -l < "$ORCA_STUB_DIR/inbox.jsonl") + 1))
   jq -cn --arg id "$1" --arg type "$2" --arg from "$3" --arg to "$4" --arg subject "$5" \
-    --argjson payload "${6:-null}" --arg thread "${7:-}" --argjson sequence "$sequence" \
-    '{id:$id,type:$type,from_handle:$from,to_handle:$to,subject:$subject,payload:$payload,thread_id:$thread,sequence:$sequence,read:0}' \
+    --argjson payload "${6:-null}" --arg thread "${7:-}" --arg body "${8:-}" --argjson sequence "$sequence" \
+    '{id:$id,type:$type,from_handle:$from,to_handle:$to,subject:$subject,body:$body,payload:$payload,thread_id:$thread,sequence:$sequence,read:0}' \
     >> "$ORCA_STUB_DIR/inbox.jsonl"
 }
 split_task() {
@@ -107,7 +107,7 @@ case "$key" in
   orchestration_inbox|orchestration_check)
     touch "$dir/inbox.jsonl"
     selector=$terminal
-    [[ -z "$run" ]] || selector="run:$run"
+    if [[ -n "$run" && "$key" == orchestration_check ]]; then selector="run:$run"; fi
     if [[ "$key" == orchestration_check && -z "$run" ]]; then
       case "$selector" in
         term_w|term_new) selector="run:run_n";;
