@@ -1512,8 +1512,7 @@ run --plan "$PLAN_FILE" --approve api:worktree
 unset PARTS_FIXTURE
 teardown
 
-world; task s true; SD=$(sd s); split_task "$SD" design "$REPO"; nested_orca
-weighted_split_without_answer "$SD"
+part_world; weighted_split_without_answer "$SD"
 part "$SD" api running
 plan --status-dir "$SD"
 [[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer worktree (design)'* &&
