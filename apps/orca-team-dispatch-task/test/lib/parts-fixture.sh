@@ -35,6 +35,79 @@ weighted_split_without_answer() {
   mv "$1/workers.tmp" "$1/workers.json"
   echo broken > "$1/split.json"
 }
+divided_task() {
+  local dir=$1 review=${2:-on} phase=${3:-on}
+  split_task "$dir" design
+  jq --arg review "$review" --arg phase "$phase" '
+    .weight="divide" | .phase_b="off" | .review_mode=$review | .design_mode="plan" |
+    .part_config={review_mode:$review,phase_b:$phase,setup:"skip",roles:(
+      {design:{agent:"claude"}} +
+      (if $review=="on" then {design_review:{agent:"codex"}} else {} end) +
+      (if $phase=="on" then {exec:{agent:"codex"}} else {} end) +
+      (if $review=="on" and $phase=="on" then {exec_review:{agent:"claude"}} else {} end)
+    )}' "$dir/workers.json" > "$dir/workers.tmp"
+  mv "$dir/workers.tmp" "$dir/workers.json"
+  echo 'Division' > "$dir/division.md"
+  echo '{"approved_at":1,"at_once":4,"parts":["api","ui","db"],"added":{}}' > "$dir/division.json"
+}
+full_part() {
+  local parent=$1 slug=$2 state=$3 trees=${4:-} dir="$1/.dispatch/$2"
+  local role repo task dispatch terminal branch wt outcome status roles
+  mkdir -p "$dir"
+  repo=$(jq -r '.repo_root' "$parent/run.json")
+  [[ -f "$parent/parts.json" ]] || echo '{"run_id":"run_n","parent_handle":"term_w"}' > "$parent/parts.json"
+  jq -cn --arg repo "$repo" '{run_id:"run_n",parent_handle:"term_w",repo_root:$repo}' > "$dir/run.json"
+  jq --arg parent "$parent" '.part_config | {
+    part_of:$parent,integration:"merge",cleanup:"end",ask_via:"coordinator",review_mode,phase_b,
+    integration_role:(if .phase_b=="on" then "exec" else "design" end),roles:(.roles|map_values(.+{retained:false}))
+  }' "$parent/workers.json" > "$dir/workers.json"
+  printf 'Request for %s\n' "$slug" > "$dir/request.md"
+  : > "$dir/receipts"
+  roles=$(jq -r '.roles | keys[]' "$dir/workers.json")
+  for role in $roles; do
+    mkdir -p "$dir/roles/$role"
+    outcome=""
+    case "$state:$role" in
+      review_only:design_review|design_failed:design_review|planned:design*|waiting_code_review:design*|building:design*|succeeded:*|merged:*) outcome=succeeded;;
+      design_failed:design) outcome=failed;;
+      waiting_review:design_review|designing:design*|waiting_code_review:exec_review|building:exec*) ;;
+      *) continue;;
+    esac
+    task="task_${slug}_${role}"
+    dispatch="ctx_${slug}_${role}"
+    terminal="term_${slug}_${role}"
+    branch="orca/${slug}-${role}"
+    wt=""
+    if [[ -n "$trees" ]]; then
+      wt="$trees/${slug}-${role}"
+      git -C "$repo" worktree add -q -b "$branch" "$wt"
+      jq -cn --arg wt "$wt" --arg branch "$branch" --arg key "${slug}_${role}" '{
+        id:("r1::"+$wt),path:$wt,branch:("refs/heads/"+$branch),comment:("stamp_"+$key),
+        instanceId:("inst_"+$key),identity:{key:("wt2:local:inst_"+$key)}
+      }' >> "$ORCA_STUB_DIR/worktrees.jsonl"
+    fi
+    jq --arg r "$role" --arg t "$task" --arg d "$dispatch" --arg h "$terminal" --arg b "$branch" \
+      --arg wt "$wt" --arg key "${slug}_${role}" '
+      .roles[$r]+={task:$t,dispatch:$d,terminal:$h,branch:$b} |
+      if $wt=="" then . else .roles[$r]+={worktree_id:("r1::"+$wt),worktree_path:$wt,
+        worktree_created_by_this_run:true,worktree_terminals:[$h],creates:[{stamp:("stamp_"+$key),answer:("inst_"+$key)}]}
+      end' "$dir/workers.json" > "$dir/workers.tmp"
+    mv "$dir/workers.tmp" "$dir/workers.json"
+    if [[ -n "$outcome" ]]; then
+      status=done; [[ "$outcome" != failed ]] || status=error
+      printf 'worker_done|%s|%s|%s\n' "$task" "$dispatch" "$outcome" >> "$dir/receipts"
+      jq -cn --arg status "$status" '{status:$status}' > "$dir/roles/$role/status.json"
+    else
+      echo '{"status":"executing"}' > "$dir/roles/$role/status.json"
+    fi
+  done
+  jq -Rn '[inputs]' "$dir/receipts" > "$dir/received.json"
+  rm "$dir/receipts"
+  case "$state" in
+    planned|waiting_code_review|building|succeeded|merged) echo PLAN > "$dir/plan.md";;
+  esac
+  [[ "$state" != merged ]] || echo '{"merged":true}' > "$dir/integration-result.json"
+}
 part() {
   local dir="$1/.dispatch/$2" slug=$2 state=$3 wt=${4:-} task="" dispatch="" terminal="" repo
   mkdir -p "$dir/roles/exec"

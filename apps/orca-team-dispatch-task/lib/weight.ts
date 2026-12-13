@@ -37,7 +37,7 @@ export const splitUnanswered = (statusDir: string): boolean =>
 export const settledPlan = (statusDir: string): boolean => {
   if (!plansOnly(statusDir)) return false
   const state = partState(statusDir)
-  return state.state === 'not_started' && state.open.length === 0
+  return state.state !== 'unreadable' && state.open.length === 0
 }
 
 export const droppedPlan = (statusDir: string): string =>

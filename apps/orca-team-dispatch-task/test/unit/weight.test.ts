@@ -41,6 +41,7 @@ test('不採用は記録を読める決着済みの計画だけに効く', (t) =
     join(dir, 'workers.json'),
     JSON.stringify({
       weight: 'design-only',
+      integration_role: 'exec',
       roles: { design: { task: 'task_d', dispatch: 'ctx_d' }, exec: { agent: 'codex' } },
     }),
   )

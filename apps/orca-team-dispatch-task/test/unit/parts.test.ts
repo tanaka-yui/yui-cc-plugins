@@ -8,9 +8,11 @@ import {
   coordinatorMail,
   coordinatorTerminal,
   holdParts,
+  inProgress,
   isSplit,
   listWorktrees,
   onBranch,
+  partConfig,
   partDirs,
   partOf,
   partRoles,
@@ -43,10 +45,10 @@ const ok = (result: Json) => ({ rc: 0, stdout: '', json: { ok: true, result } })
 const fail = { rc: 1, stdout: '', json: null }
 const record = { run_id: 'run_n', parent_handle: 'term_w' }
 const exec = { task: 'task_x', dispatch: 'ctx_x', terminal: 'term_w', agent: 'codex', branch: 'orca/x' }
-const part = (dir: string, slug = 'api', roles: Json = { exec }) => {
+const part = (dir: string, slug = 'api', roles: Json = { exec }, role = 'exec') => {
   const child = join(dir, '.dispatch', slug)
   mkdirSync(join(child, 'roles', 'exec'), { recursive: true })
-  write(child, 'workers.json', { part_of: dir, roles })
+  write(child, 'workers.json', { part_of: dir, integration_role: role, roles })
   write(child, 'run.json', record)
   return child
 }
@@ -83,7 +85,7 @@ test('PT2 receipt、停止、起動途中、壊れた記録から部分の状態
   write(child, 'received.json', ['worker_done|task_x|ctx_x|failed'])
   assert.equal(partState(child).state, 'failed')
   write(child, 'received.json', [])
-  write(child, 'workers.json', { part_of: dir, roles: { exec: { task: 'task_x' } } })
+  write(child, 'workers.json', { part_of: dir, integration_role: 'exec', roles: { exec: { task: 'task_x' } } })
   assert.equal(partState(child).state, 'not_started')
   assert.deepEqual(partState(child).open, ['exec'])
   write(child, 'roles/exec/stopped.json', {})
@@ -97,6 +99,60 @@ test('PT2 receipt、停止、起動途中、壊れた記録から部分の状態
   write(child, 'received.json', [])
   write(child, 'run.json', {})
   assert.equal(partState(child).state, 'unreadable')
+})
+
+test('PT18 成果の役が起きていなければ、設計の役から状態を決める', (t) => {
+  const dir = fixture(t)
+  const tuple = { agent: 'codex' }
+  const started = (role: string) => ({
+    ...tuple,
+    task: `task_${role}`,
+    dispatch: `ctx_${role}`,
+    branch: `orca/${role}`,
+  })
+  const done = (role: string, outcome = 'succeeded') => `worker_done|task_${role}|ctx_${role}|${outcome}`
+  const check = (roles: Json, received: string[], state: string, open: string[], role = 'exec') => {
+    const child = part(dir, 'api', roles, role)
+    write(child, 'received.json', received)
+    const got = partState(child)
+    assert.deepEqual([got.state, got.open, got.role], [state, open, role])
+    return got
+  }
+  const design = started('design')
+  assert.equal(inProgress(check({ design: tuple, exec: tuple }, [], 'not_started', [])), true)
+  check({ design: tuple, design_review: started('design_review'), exec: tuple }, [], 'not_started', ['design_review'])
+  check({ design, exec: tuple }, [], 'running', ['design'])
+  check({ design, exec: tuple }, [done('design', 'failed')], 'failed', [])
+  const planned = check({ design, exec: tuple }, [done('design')], 'planned', [])
+  assert.equal(inProgress(planned), true)
+  assert.equal(inProgress({ ...planned, notUsed: 'why' }), false)
+  check({ design, exec: { ...tuple, task: 'task_exec' } }, [done('design')], 'planned', ['exec'])
+  check({ design, exec: started('exec') }, [done('design')], 'running', ['exec'])
+  const built = check({ design, exec: started('exec') }, [done('design'), done('exec')], 'succeeded', [])
+  assert.deepEqual([built.branch, inProgress(built)], ['orca/exec', false])
+  assert.equal(check({ design }, [done('design')], 'succeeded', [], 'design').branch, 'orca/design')
+  const child = part(dir, 'api', { design, exec: tuple })
+  write(child, 'received.json', [])
+  mkdirSync(join(child, 'roles', 'design'))
+  write(child, 'roles/design/stopped.json', {})
+  check({ design, exec: tuple }, [], 'stopping', ['design'])
+  write(child, 'roles/design/stopped.json', { confirmed_at: 1 })
+  check({ design, exec: tuple }, [], 'stopped', [])
+  write(child, 'workers.json', { part_of: dir, roles: { design, exec: tuple } })
+  const unreadable = partState(child)
+  assert.deepEqual([unreadable.state, unreadable.role], ['unreadable', ''])
+})
+
+test('PT19 孫タスクの設定は全部の役に agent があるときだけ読める', (t) => {
+  const dir = fixture(t)
+  const tuple = { agent: 'codex' }
+  const roles = { design: tuple, design_review: tuple, exec: tuple, exec_review: tuple }
+  const config = { review_mode: 'on', phase_b: 'on', setup: 'skip', roles }
+  assert.equal(partConfig(dir), null)
+  write(dir, 'workers.json', { part_config: config })
+  assert.deepEqual(partConfig(dir), config)
+  write(dir, 'workers.json', { part_config: { ...config, roles: { ...roles, exec: {} } } })
+  assert.equal(partConfig(dir), null)
 })
 
 test('PT3 新規 Run は一度だけ作る', (t) => {
@@ -220,7 +276,7 @@ test('PT10 task だけの記録から起動結果を復元する', (t) => {
   )
   assert.equal(field('task'), '')
   for (const state of ['active', 'start_unknown']) {
-    write(child, 'workers.json', { part_of: dir, roles: { exec: { task: 'task_x' } } })
+    write(child, 'workers.json', { part_of: dir, integration_role: 'exec', roles: { exec: { task: 'task_x' } } })
     assert.equal(
       adoptStart(child, 'exec', (args) =>
         args[1] === 'dispatch-show'

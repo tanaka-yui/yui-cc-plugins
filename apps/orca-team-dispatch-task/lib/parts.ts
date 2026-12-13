@@ -1,4 +1,5 @@
 import { log } from './cli.ts'
+import { roleNames } from './config.ts'
 import { readJson, writeAtomic } from './fs.ts'
 import { asArray, asObject, asString, get } from './json.ts'
 import {
@@ -31,8 +32,9 @@ export type PartsRecord = { run_id: string; parent_handle: string }
 export type PartState = {
   slug: string
   dir: string
+  role: string
   branch: string
-  state: 'not_started' | 'running' | 'succeeded' | 'failed' | 'stopping' | 'stopped' | 'unreadable'
+  state: 'not_started' | 'running' | 'planned' | 'succeeded' | 'failed' | 'stopping' | 'stopped' | 'unreadable'
   merged: boolean
   notUsed: string
   open: string[]
@@ -111,12 +113,15 @@ export const stopState = (statusDir: string, role: string): '' | 'stopping' | 's
 }
 
 export const partState = (partDir: string): PartState => {
-  const roles = asObject(get(workersOf(partDir), 'roles'))
+  const workers = workersOf(partDir)
+  const integrationName = integrationRole(workers)
+  const roles = asObject(get(workers, 'roles'))
   const integration = read(partDir, 'integration-result.json')
   const state: PartState = {
     slug: basename(partDir),
     dir: partDir,
-    branch: string(get(roles, 'exec', 'branch')),
+    role: integrationName,
+    branch: string(get(roles, integrationName, 'branch')),
     state: 'unreadable',
     merged: get(integration, 'merged') === true,
     notUsed: string(get(integration, 'not_used')),
@@ -124,7 +129,14 @@ export const partState = (partDir: string): PartState => {
   }
   const file = join(partDir, 'received.json')
   const receipts = existsSync(file) ? asArray(readJson(file)) : []
-  if (!roles || !asObject(roles.exec) || !string(get(read(partDir, 'run.json'), 'run_id')) || !receipts) return state
+  if (
+    !roles ||
+    !integrationName ||
+    !asObject(roles[integrationName]) ||
+    !string(get(read(partDir, 'run.json'), 'run_id')) ||
+    !receipts
+  )
+    return state
   const outcomes = new Map<string, 'succeeded' | 'failed'>()
   for (const receipt of receipts) {
     const fields = string(receipt).split('|')
@@ -141,15 +153,35 @@ export const partState = (partDir: string): PartState => {
       return state
     outcomes.set(key, outcome)
   }
+  let designState: PartState['state'] = 'not_started'
   for (const [role, data] of Object.entries(roles)) {
     const task = string(get(data, 'task'))
     const dispatch = string(get(data, 'dispatch'))
     const outcome = outcomes.get(`${task}|${dispatch}`)
     const stop = stopState(partDir, role)
     if ((task || dispatch) && !outcome && stop !== 'stopped') state.open.push(role)
-    if (role === 'exec') state.state = outcome || stop || (dispatch ? 'running' : 'not_started')
+    const roleState = outcome || stop || (dispatch ? 'running' : 'not_started')
+    if (role === 'design') designState = roleState
+    if (role === integrationName) state.state = roleState
   }
+  if (integrationName === 'exec' && state.state === 'not_started')
+    state.state = designState === 'succeeded' ? 'planned' : designState
   return state
+}
+
+export const inProgress = (part: PartState): boolean =>
+  part.open.length > 0 || (!part.notUsed && (part.state === 'planned' || part.state === 'not_started'))
+
+export type PartConfig = { review_mode: string; phase_b: string; setup: string; roles: JsonObject }
+
+export const partConfig = (taskDir: string): PartConfig | null => {
+  const config = get(workersOf(taskDir), 'part_config')
+  const review_mode = string(get(config, 'review_mode'))
+  const phase_b = string(get(config, 'phase_b'))
+  const setup = string(get(config, 'setup'))
+  const roles = asObject(get(config, 'roles'))
+  if (!roles || roleNames(review_mode, phase_b).some((role) => !string(get(roles, role, 'agent')))) return null
+  return { review_mode, phase_b, setup, roles }
 }
 
 const agentSettings = (role: Json | undefined): JsonObject => {
