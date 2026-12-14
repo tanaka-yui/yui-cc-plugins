@@ -2120,13 +2120,13 @@ fixed_start() {
   [[ "$rc" -eq 0 && "$got" == "$expected " ]] && ok "ST164 $scene" || fail "ST164 $scene: $got"
 }
 fixed_start direct '89b9e61f1bc8fa6d 218c1647aa2c3979 0ee98c7d9722219b' '{}'
-fixed_start plan '5b352fea6f3fe5ad 028bee2da2f8d7d0 074c7590f0c297d5 f84ce1ca9b78c10a' "$two" --design-mode plan
-fixed_start plan-parent '5b352fea6f3fe5ad eb18fe8b827ce3d4 074c7590f0c297d5 9ae6a75b49984011' "$two" --design-mode plan --ask-via parent
-fixed_start brainstorm '5b352fea6f3fe5ad a5861d8390842071 074c7590f0c297d5 f84ce1ca9b78c10a' "$two" --design-mode brainstorm
-fixed_start brainstorm-parent '5b352fea6f3fe5ad 58a899979410cd0c 074c7590f0c297d5 9ae6a75b49984011' "$two" --design-mode brainstorm --ask-via parent
-fixed_start four-plan '5b352fea6f3fe5ad f8ffa9d6e20c9e38 34b83ef465027787 147f3d1e8be083f3 2ba9ff7a3c318ef5 3681a61f075d1557' "$four" --design-mode plan
-fixed_start four-brainstorm-parent '5b352fea6f3fe5ad 4c4b89ccfbf6514f 34b83ef465027787 22e4e5a53636303e 2ba9ff7a3c318ef5 b8e4c55419aa3868' "$four" --design-mode brainstorm --ask-via parent
-fixed_start four-unattended '5b352fea6f3fe5ad 425a16028469e553 34b83ef465027787 420d6e03d9a83fc4 2ba9ff7a3c318ef5 af6ce48b47de40e1' "$four" --design-mode plan --unattended
+fixed_start plan '5b352fea6f3fe5ad 028bee2da2f8d7d0 c2421ed50408f77a b06b833aeee89285' "$two" --design-mode plan
+fixed_start plan-parent '5b352fea6f3fe5ad eb18fe8b827ce3d4 c2421ed50408f77a 69394674ca589055' "$two" --design-mode plan --ask-via parent
+fixed_start brainstorm '5b352fea6f3fe5ad a5861d8390842071 c2421ed50408f77a b06b833aeee89285' "$two" --design-mode brainstorm
+fixed_start brainstorm-parent '5b352fea6f3fe5ad 58a899979410cd0c c2421ed50408f77a 69394674ca589055' "$two" --design-mode brainstorm --ask-via parent
+fixed_start four-plan '5b352fea6f3fe5ad f8ffa9d6e20c9e38 34b83ef465027787 147f3d1e8be083f3 1532a00e09c50fbb a50b43faf0f5de86' "$four" --design-mode plan
+fixed_start four-brainstorm-parent '5b352fea6f3fe5ad 4c4b89ccfbf6514f 34b83ef465027787 22e4e5a53636303e 1532a00e09c50fbb b237d5cb253e3d29' "$four" --design-mode brainstorm --ask-via parent
+fixed_start four-unattended '5b352fea6f3fe5ad 425a16028469e553 34b83ef465027787 420d6e03d9a83fc4 1532a00e09c50fbb 16ad31a160b23d4b' "$four" --design-mode plan --unattended
 
 for variant in answer parts-record child marked off ordinary; do
   for phase in resume exec; do

@@ -138,7 +138,7 @@ for c in wait-stamp design-status integration mailbox; do st "$c" --status-dir "
 setup
 RR=$(mktemp -d); SD2="$RR/.dispatch/issue-12-fix-login"; mkdir -p "$SD2/roles/design" "$RR/.dispatch-issue"
 printf '{"issues":{"12":{"slug":"issue-12-fix-login","status":"claimed"}}}\n' > "$RR/.dispatch-issue/state.json"
-printf '{"roles":{"design":{"agent":"claude","model":"opus","terminal":"term_d"},"design_review":{"agent":"codex","model":"gpt-6.2-astra","terminal":"term_r","environment":"m2max"},"exec":{"agent":"codex"}}}\n' > "$SD2/workers.json"
+printf '{"roles":{"design":{"agent":"claude","model":"opus","terminal":"term_d"},"design_review":{"agent":"codex","model":"gpt-6.3-astra","terminal":"term_r","environment":"m2max"},"exec":{"agent":"codex"}}}\n' > "$SD2/workers.json"
 printf '{"status":"working"}\n' > "$SD2/roles/design/status.json"
 before=$(find "$RR" -type f -exec cksum {} + | sort)
 out=$(st terminals --status-dir "$SD2"); rc=$?
