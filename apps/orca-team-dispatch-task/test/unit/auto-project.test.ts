@@ -157,9 +157,13 @@ const { readFileSync, writeFileSync, rmSync } = require('node:fs')
 const { join } = require('node:path')
 const args = process.argv.slice(2)
 const write = args.some((a) => a.includes('updateProjectV2ItemFieldValue'))
+const add = args.some((a) => a.includes('addProjectV2ItemById'))
 Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, write ? ${writeDelayMs} : ${readDelayMs})
 const target = join(process.env.GH_STUB_DIR, 'api_graphql')
-if (write) {
+if (add) {
+  writeFileSync(target, JSON.stringify({data:{addProjectV2ItemById:{item:{id:'PVTI_added'}}}}))
+  writeFileSync(target + '.rc', String(${writeRc}))
+} else if (write) {
   writeFileSync(target, JSON.stringify({data:{updateProjectV2ItemFieldValue:{projectV2Item:{id:(args.find((a) => a.startsWith('item=')) || '').slice(5)}}}}))
   writeFileSync(target + '.rc', String(${writeRc}))
 } else {
@@ -222,6 +226,8 @@ test('AU128 readProject reads items, labels and times', () => {
           statusAt: '2026-11-17T01:55:41Z',
         },
       ],
+      // 載っている Issue は、管理の印の無い #2 とアーカイブ済みの #3 も含む（足し直さないため）
+      present: new Set(['acme/app#1', 'acme/app#2', 'acme/app#3']),
     })
     const call = f.calls().split('\n')[0] ?? ''
     assert.ok(call.startsWith('api graphql --raw-field'))
@@ -729,4 +735,78 @@ test('AU129d syncProjects stops before the next page when the budget runs out', 
     else process.env.ORCA_AUTO_CALL_CAP_MS = old
     f.cleanup()
   }
+})
+
+test('AU209 syncProjects adds tracked Issues missing from the Project, then sets the Status from the label', () => {
+  const f = fixture()
+  try {
+    const { ctx, lines } = context(f)
+    f.respond(
+      'issue_list',
+      [5, 6, 7, 9].map((number) => ({ number, title: '題', labels: [], updatedAt: '2026-01-01' })),
+    )
+    const source = ctx.sources[0]
+    if (!source) throw new Error('source')
+    syncIssues(ctx.state, [source])
+    f.respond('issue_list', [])
+    for (const n of [5, 6, 7, 9]) assert.ok(ctx.state.issues[`acme/app#${n}`], `#${n}`)
+    // #7 は前に Project で見た（人が外した）。#9 はアーカイブ済みで載っている。#6 は閉じている
+    ctx.state.projectSync['acme/app#7'] = { status: 'Ready', label: 'Ready' }
+    f.hook(
+      'issue_view',
+      `n=$3; state=OPEN; [ "$n" = 6 ] && state=CLOSED; printf '{"id":"I_%s","state":"%s"}' "$n" "$state" > "$GH_STUB_DIR/issue_view"`,
+    )
+    const { pagesFile } = projectStub(f, [page([item({ number: 9, archived: true })])])
+    syncProjects(ctx)
+    const adds = () =>
+      f
+        .calls()
+        .split('\n')
+        .filter((s) => s.includes('addProjectV2ItemById'))
+    assert.equal(adds().length, 1, f.calls())
+    assert.ok(adds()[0]?.includes('content=I_5') && adds()[0]?.includes('project=PVT_1'))
+    assert.deepEqual(ctx.state.projectSync['acme/app#5'], { status: '', label: '', added: true })
+    assert.deepEqual(ctx.state.projectSync['acme/app#6'], { status: '', label: '' })
+    assert.ok(!ctx.state.projectSync['acme/app#9'])
+    assert.deepEqual(lines, ['Project に足しました: acme/app#5'])
+    // 同じ tick の 2 回目は足し直さない
+    syncProjects(ctx)
+    assert.equal(adds().length, 1)
+    // 次の tick: 組み込みの workflow が追加の時に Backlog を書いていても、ラベル（Ready）に揃える
+    ctx.touched.clear()
+    f.put(pagesFile, [
+      page([
+        item({
+          id: 'PVTI_added',
+          number: 5,
+          status: 'Backlog',
+          statusAt: '2026-11-17T02:00:00Z',
+          timeline: [{ name: 'Ready', at: '2026-11-17T01:00:00Z' }],
+        }),
+        item({ number: 9, archived: true }),
+      ]),
+    ])
+    syncProjects(ctx)
+    assert.ok(f.calls().includes('option=opt_ready'), f.calls())
+    assert.ok(!f.calls().includes('issue edit'))
+    assert.deepEqual(ctx.state.projectSync['acme/app#5'], { status: 'Ready', label: 'Ready' })
+    assert.equal(adds().length, 1)
+  } finally {
+    f.cleanup()
+  }
+})
+test('AU209b decideProjectSync follows the label once for an item the tick has just added', () => {
+  const added = { status: '', label: '', added: true }
+  assert.deepEqual(decideProjectSync(added, snapshot({ status: 'Done', label: 'Ready' })), {
+    action: 'setStatus',
+    pair: { status: 'Ready', label: 'Ready' },
+  })
+  assert.deepEqual(decideProjectSync(added, snapshot({ status: 'Ready', label: 'Ready' })), {
+    action: 'record',
+    pair: { status: 'Ready', label: 'Ready' },
+  })
+  assert.deepEqual(decideProjectSync(added, snapshot({ status: 'Backlog', label: '' })), {
+    action: 'record',
+    pair: { status: 'Backlog', label: '' },
+  })
 })
