@@ -282,8 +282,12 @@ const main = (argv: string[]): number => {
         limits: { defaultMinutes: config.limits.defaultMinutes, maxMinutes: config.limits.maxMinutes },
         decisionsFile: decisionsFile(name),
       }
-      state.judgingSince = autoNow()
-      save()
+      // 判定も振り返りも無ければ判定役は judge-apply を呼ばずに終える（auto-judge.md）。そこでリースを取ると
+      // 20 分外れず、その間に判定待ちになった Issue を tick が判定役に回さない。無いときは今のリースに触らない
+      if (output.issues.length || output.reflect.length) {
+        state.judgingSince = autoNow()
+        save()
+      }
       mkdirSync(join(autoDir(name), 'judge'), { recursive: true })
       mkdirSync(dirname(decisionsFile(name)), { recursive: true })
       if (!writeAtomic(join(autoDir(name), AUTO_FILES.pending), JSON.stringify(output)))

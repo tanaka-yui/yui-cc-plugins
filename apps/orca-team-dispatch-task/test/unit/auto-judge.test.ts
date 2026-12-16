@@ -52,6 +52,27 @@ test('AU23 judge-list leases and publishes pending with exact decisions path', (
     f.cleanup()
   }
 })
+// precheck を通らない手動の実行で判定役が起きても、判定も振り返りも無ければリースを取らない。
+// 取ると judge-apply が呼ばれないまま 20 分残り、その間に判定待ちになった Issue を tick が判定役に回さない
+// （2026-12-12、piamy。手動の run のあとに Ready へ戻した 2 件の判定が止まった）
+test('AU208 judge-list with nothing to judge or reflect keeps the lease untouched', () => {
+  const f = fixture()
+  try {
+    const result = f.cli('judge-list')
+    assert.equal(result.status, 0, result.stderr)
+    const out = JSON.parse(result.stdout)
+    assert.deepEqual(out.issues, [])
+    assert.deepEqual(out.reflect, [])
+    assert.equal(readState('main').judgingSince, null)
+    const held = readState('main')
+    held.judgingSince = '2026-11-13T05:20:00Z'
+    writeState('main', held)
+    assert.equal(f.cli('judge-list').status, 0)
+    assert.equal(readState('main').judgingSince, '2026-11-13T05:20:00Z')
+  } finally {
+    f.cleanup()
+  }
+})
 test('AU24 auto queues without comments or labels; AU27 invalid rows are rejected', () => {
   const f = setup()
   try {
