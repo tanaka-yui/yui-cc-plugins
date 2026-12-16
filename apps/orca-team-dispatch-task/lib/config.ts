@@ -12,6 +12,9 @@ import { homedir } from 'node:os'
 export const ALL_ROLES = ['design', 'design_review', 'exec', 'exec_review'] as const
 export type Role = (typeof ALL_ROLES)[number]
 export const isRole = (value: string): value is Role => ALL_ROLES.some((role) => role === value)
+export const LIGHT = 'light'
+export type TupleKey = Role | typeof LIGHT
+export const isTupleKey = (value: string): value is TupleKey => value === LIGHT || isRole(value)
 
 export const configHome = (): string =>
   process.env.ORCA_DISPATCH_CONFIG_HOME || `${homedir()}/.claude/config/orca-team-dispatch-task`
@@ -111,10 +114,11 @@ export const OPUS_MODEL = 'claude-opus-5-5[1m]'
 export type Tuple = { agent: string; model: string; effort: string }
 export const DEFAULT_TUPLES: { [role in Role]: Tuple } = {
   design: { agent: 'claude', model: OPUS_MODEL, effort: 'max' },
-  design_review: { agent: 'codex', model: 'gpt-6.2-astra', effort: 'xhigh' },
+  design_review: { agent: 'codex', model: 'gpt-6.3-astra', effort: 'xhigh' },
   exec: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
   exec_review: { agent: 'claude', model: OPUS_MODEL, effort: 'max' },
 }
+export const defaultTuple = (key: TupleKey): Tuple | null => (key === LIGHT ? null : DEFAULT_TUPLES[key])
 
 // ★ **層をまたいだ agent と model の食い違いを塞ぐ。**綴りから所属 agent が分かるものだけを答え、
 //   分からない綴りには null（allowlist ではないので、知らない model 名は通す）
@@ -128,7 +132,7 @@ export const modelAgent = (model: string): string | null => {
 // 2026-09-24 の時点で呼び出し元は無い）
 export const AGENT_CHOICES = ['claude', 'codex']
 export const MODEL_CHOICES: { [agent: string]: string[] } = {
-  codex: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna'],
+  codex: ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna'],
   claude: [OPUS_MODEL, 'sonnet'],
 }
 export const EFFORT_CHOICES: { [agent: string]: string[] } = {

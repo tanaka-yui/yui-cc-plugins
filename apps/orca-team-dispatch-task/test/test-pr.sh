@@ -257,4 +257,36 @@ out=$(pr --repo acme/web 2>&1); rc=$?
 teardown
 
 
+
+source "$P/test/lib/parts-fixture.sh"
+for mode in division stale current override legacy; do
+  setup; divided_task "$SD"
+  jq '.integration="pr"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+  head=$(git -C "$WTW" rev-parse HEAD); options=(--repo o/r)
+  case "$mode" in
+    division|legacy) divided_review "$SD" 2;;
+    *) divided_review "$SD" 2 "$head";;
+  esac
+  case "$mode" in
+    stale|current|override) git -C "$WTW" -c user.email=t@e -c user.name=t commit --allow-empty -qm correction;;
+  esac
+  case "$mode" in
+    current) divided_review "$SD" 3 "$(git -C "$WTW" rev-parse HEAD)";;
+    override) options+=(--allow-unreviewed);;
+    legacy) jq 'del(.weight,.split,.part_config)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"; rm "$SD/sent.json";;
+  esac
+  out=$(pr "${options[@]}" 2>&1); rc=$?
+  case "$mode" in
+    division|stale)
+      [[ "$rc" -eq 1 && "$out" == *'merged whole'* && ! -s "$GH_STUB_DIR/calls.log" ]] \
+        && ! git -C "$REMOTE_DIR" show-ref --verify --quiet refs/heads/work \
+        && ok "PR20 $mode のレビューでは push しない" || fail "PR20 $mode ($out)";;
+    *)
+      [[ "$rc" -eq 0 && "$out" == *https://github.com/o/r/pull/1* ]] \
+        && git -C "$REMOTE_DIR" show-ref --verify --quiet refs/heads/work \
+        && ok "PR20 $mode の PR を作る" || fail "PR20 $mode ($out)";;
+  esac
+  teardown
+done
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

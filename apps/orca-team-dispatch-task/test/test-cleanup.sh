@@ -12,12 +12,17 @@ BASE_PATH="$PATH"
 # --- stub の世界 -------------------------------------------------------------------------
 # Orca の状態は 1 件 1 ファイルで持ち、hook が呼び出しごとに応答を組み立てる。
 #   workers/<dispatch>        その worker の releaseState（terminalState も同じ値にする）
+#                             moved = 端末が followUp に移った元の dispatch の行（terminalState / resource が null で
+#                             projection.resource.state が transferred。Orca 1.4.306 の worker-list --full の実測の形）。
+#                             blank = state を何も持たない行（transferred とも言わない）
+#   workers/<dispatch>.took   「元の dispatch 端末の handle」。その行の resource に priorOwnerDispatchIds と terminalHandle を足す
 #   workers/<dispatch>.reason retainedReason / .fail = release が失敗する
 #   workers/<dispatch>.owner  ownershipState（無ければ null）。user_owned = ユーザーが操作した端末
 #   workers/<dispatch>.after-owner  release のあとの ownershipState
 #   workers/<dispatch>.after  release のあとの状態「state [retainedReason]」（無ければ released）。
 #                             gone = 一覧から消える / listfail = 次の読み直し 1 回だけ一覧が読めない
 #   terminals/<handle>        その端末が居る worktree id（無ければ端末は閉じている）/ .stale = show が rc 0 の ok:false
+#   terminals/<handle>.closed 閉じたあとも Orca が覚えている端末: show は ok:true の connected:false、list には出ない
 #   lists/<wt>.stale          terminal list が rc 0 の ok:false
 #   worktrees/<wt>.fail       worktree rm が失敗する
 #   list-retained.fail / list-all.fail  worker-list（--terminal-state retained 付き / 無し）が rc 7 の ok:false
@@ -38,12 +43,20 @@ rm -f "$out.rc"; rows='[]'
 for f in "$d"/workers/*; do
   [[ -f "$f" && "$(basename "$f")" != *.* ]] || continue
   st=$(cat "$f"); [[ -z "$filter" || "$st" == "$filter" ]] || continue
+  if [[ "$st" == moved || "$st" == blank ]]; then
+    rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" \
+      '. + [{dispatchId:$id,agentTerminalHandle:null,terminalState:null,resource:null}
+            + (if $st == "moved" then {projection:{resource:{state:"transferred"}}} else {} end)]' <<<"$rows")
+    continue
+  fi
   rs=""; [[ -f "$f.reason" ]] && rs=$(cat "$f.reason")
   ow=""; [[ -f "$f.owner" ]] && ow=$(cat "$f.owner")
-  rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" --arg rs "$rs" --arg ow "$ow" \
+  from=""; tm=""; [[ -f "$f.took" ]] && read -r from tm < "$f.took"
+  rows=$(jq -c --arg id "$(basename "$f")" --arg st "$st" --arg rs "$rs" --arg ow "$ow" --arg from "$from" --arg tm "$tm" \
     '. + [{dispatchId:$id,terminalState:$st,
-           resource:{releaseState:$st,retainedReason:(if $rs == "" then null else $rs end),
-                     ownershipState:(if $ow == "" then null else $ow end)}}]' <<<"$rows")
+           resource:({releaseState:$st,retainedReason:(if $rs == "" then null else $rs end),
+                      ownershipState:(if $ow == "" then null else $ow end)}
+                     + (if $from == "" then {} else {priorOwnerDispatchIds:[$from],terminalHandle:$tm} end))}]' <<<"$rows")
 done
 jq -nc --argjson w "$rows" '{ok:true,result:{workers:$w,counts:{}}}' > "$out"
 HOOK
@@ -61,6 +74,9 @@ if [[ -e "$d/terminals/$h.stale" ]]; then
   # 失敗 receipt に古い成功 state が残っている形。ok を見ずに result だけ読むと通ってしまう
   printf '{"ok":false,"error":"stale","result":{"terminal":{"handle":"%s","worktreeId":"%s"}}}\n' \
     "$h" "$(cat "$d/terminals/$h")" > "$out"
+elif [[ -e "$d/terminals/$h.closed" ]]; then
+  printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"%s","connected":false,"orphaned":true}}}\n' \
+    "$h" "$(cat "$d/terminals/$h")" > "$out"
 elif [[ -f "$d/terminals/$h" ]]; then
   printf '{"ok":true,"result":{"terminal":{"handle":"%s","worktreeId":"%s"}}}\n' "$h" "$(cat "$d/terminals/$h")" > "$out"
 else
@@ -73,7 +89,7 @@ d="$ORCA_STUB_DIR"; out="$d/terminal_list"; w=""; prev=""
 for a in "$@"; do [[ "$prev" == --worktree ]] && w="${a#id:}"; prev="$a"; done
 rows='[]'
 for f in "$d"/terminals/*; do
-  [[ -f "$f" && "$f" != *.stale && "$(cat "$f")" == "$w" ]] || continue
+  [[ -f "$f" && "$f" != *.stale && ! -e "$f.closed" && "$(cat "$f")" == "$w" ]] || continue
   rows=$(jq -c --arg h "$(basename "$f")" '. + [{handle:$h}]' <<<"$rows")
 done
 if [[ -e "$d/lists/$w.stale" ]]; then
@@ -811,6 +827,64 @@ plan --status-dir "$(sd a)"
   && ok "CL27b followUp の保持は [C7] を止めず、記録を残す" || fail "CL27b (before=$before rc=$RC out=$OUT)"
 teardown
 
+# CL27c: ★ **followUp に端末が移った役は、その端末を持つ followUp の行から state を読む**（3.33.2。2026-12-13 の
+#       weight-and-split-ask の Run）。終わった design に mail が届いて Orca が followUp を起こすと、worker-list の元の
+#       dispatch の行は resource を失って transferred になり、followUp の行が同じ端末を持つ。followUp が released なら
+#       端末は閉じている: 止めずに worktree と記録を提示し、run はそれを片付ける。3.33.1 までは元の行だけを読んで
+#       「could not read the release state」で止まり、そのタスクは何も片付けられなかった
+# moved <slug> <followUp の state> — design の端末を ctx_fu が引き継いだ形（orca-wait は ctx_fu を follow_ups に記録している）
+moved() {
+  printf 'moved\n' > "$ORCA_STUB_DIR/workers/ctx_$1-design"
+  printf '%s\n' "$2" > "$ORCA_STUB_DIR/workers/ctx_fu"; printf 'ctx_%s-design term_%s-design\n' "$1" "$1" > "$ORCA_STUB_DIR/workers/ctx_fu.took"
+  edit "$1" '.roles.design.follow_ups = ["ctx_fu"]'
+}
+world; task a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+plan --status-dir "$(sd a)"; planned="$RC $(pj '[.tasks[0].stopped, (.tasks[0].offers | [.terminal, .worktree, .record] | map(length))]')"
+kept=$(pj '[.tasks[0].kept[] | select(.kind == "terminal") | .reasons[0]] | first')
+run --plan "$PLAN_FILE" --approve a:worktree --approve a:record
+[[ "$planned" == '0 [null,[0,1,1]]' && "$kept" == *'Orca already closed the design terminal'* \
+   && "$RC" -eq 0 && ! -e "$(sd a)" && "$(mutations | grep -c 'worker-release')" -eq 0 \
+   && "$(mutations | grep -c 'worktree rm')" -eq 1 ]] \
+  && ok "CL27c followUp に移って閉じた端末の役は、worktree と記録を片付けられる" \
+  || fail "CL27c (planned=$planned kept=$kept rc=$RC out=$OUT err=$ERR)"
+teardown
+# CL27d: ★ followUp がその端末をまだ持っている間は、今までどおりそのタスクの何も閉じない・消さない。理由はその dispatch を名指しする
+#       （元の dispatch への worker-release は released にならない。2026-11-16 の実測）
+world; task a; moved a retained
+plan --status-dir "$(sd a)"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].offers | [.terminal, .worktree, .record] | map(length)')" == '[0,0,0]' \
+   && "$(pj '.tasks[0].stopped.reasons[0]')" == *'design: Orca moved its terminal to dispatch ctx_fu, which still holds it (releaseState: retained); do not close anything'* \
+   && -z "$(mutations)" ]] \
+  && ok "CL27d followUp が端末を持っている間は何も提示しない" || fail "CL27d (rc=$RC out=$OUT)"
+teardown
+# CL27e: ★ **誰がその端末を持っているかを 1 行に決められなければ、読めない扱いのまま止まる。**引き継いだと言う行が無い・
+#       別の dispatch から引き継いだ行・別の端末を持つ行・同じ端末を引き継いだ行が 2 つ・元の行が transferred と言わない、
+#       のどれも証拠にしない（follow_ups の記録だけ、released の行が在るだけ、では読まない）
+bad=""
+for how in no-owner other-dispatch other-terminal two not-transferred; do
+  world; task a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+  case "$how" in
+    no-owner) rm -f "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    other-dispatch) printf 'ctx_other term_a-design\n' > "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    other-terminal) printf 'ctx_a-design term_other\n' > "$ORCA_STUB_DIR/workers/ctx_fu.took" ;;
+    two) printf 'released\n' > "$ORCA_STUB_DIR/workers/ctx_fu2"; printf 'ctx_a-design term_a-design\n' > "$ORCA_STUB_DIR/workers/ctx_fu2.took"
+         edit a '.roles.design.follow_ups = ["ctx_fu", "ctx_fu2"]' ;;
+    not-transferred) printf 'blank\n' > "$ORCA_STUB_DIR/workers/ctx_a-design" ;;
+  esac
+  plan --status-dir "$(sd a)"
+  [[ "$RC" -eq 0 && "$(pj '.tasks[0].stopped.reasons')" == '["design: could not read the release state; do not close anything"]' \
+     && "$(pj '.tasks[0].offers | [.terminal, .worktree, .record] | map(length)')" == '[0,0,0]' ]] || bad="$bad [$how:$RC:$OUT]"
+  teardown
+done
+[[ -z "$bad" ]] && ok "CL27e 端末の持ち主を 1 行に決められなければ止まる" || fail "CL27e:$bad"
+# CL27f: ★ PR で持ち帰ったタスクも同じ行から読む。閉じた端末を「残っている」と数えて記録を残さない
+world; prtask a; moved a released; : > "$ORCA_STUB_DIR/terminals/term_a-design.closed"
+plan --status-dir "$(sd a)" --pr-saved "$(sd a)"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].stopped')" == null && "$(pj '.tasks[0].offers.worktree | length')" == 1 \
+   && "$(pj '.tasks[0].offers.record[0].path')" == "\"$(sd a)\"" && "$OUT" != *'part of this task stays'* ]] \
+  && ok "CL27f PR のタスクでも、followUp に移って閉じた端末を残りに数えない" || fail "CL27f (rc=$RC out=$OUT err=$ERR)"
+teardown
+
 # CL15c: ★ 衝突のあと親が手で merge したタスクは、記録が merged:false のままなので offer しない（record を消す根拠は
 #        orca-merge.ts の記録だけ）。ただしブランチが親ブランチに入っていれば、記録の仕方を理由に添える（3.10.13、logi-app）
 world; task a false
@@ -1190,5 +1264,494 @@ auto --status-dir "$(sd a)"
    && "$OUT" == *'the branch has commits that are not on origin'* ]] || bad="$bad [auto:$RC:$OUT:$ERR]"
 teardown
 [[ -z "$bad" ]] && ok "CL57 plan --pr-saved と auto は head を読まない" || fail "CL57:$bad"
+
+
+source "$P/test/lib/parts-fixture.sh"
+part_world() {
+  world; task s; gitrepo
+  SD=$(sd s); split_task "$SD" design "$REPO"; nested_orca
+  rm "$ORCA_STUB_DIR/terminals/term_s-design"
+  edit s '.roles.design.worktree_terminals=["term_w"]'
+  echo wt_s-design > "$ORCA_STUB_DIR/terminals/term_w"
+}
+part_checkout() {
+  AP="$SD/.dispatch/api"; AW="$T/wt/api"
+  git -C "$REPO" worktree add -qb orca/api "$AW"
+  part "$SD" api "$1" "$AW"
+  echo retained > "$ORCA_STUB_DIR/workers/ctx_api"
+  printf 'r1::%s\n' "$AW" > "$ORCA_STUB_DIR/terminals/term_api"
+}
+part_reviewer() {
+  local dir="$SD/.dispatch/api-review"
+  RW="$T/wt/api-review"; git -C "$REPO" worktree add -qb orca/api-review "$RW"
+  part "$SD" api-review merged "$RW"
+  jq --slurpfile reviewer "$dir/workers.json" '.roles.exec_review=$reviewer[0].roles.exec' "$AP/workers.json" > "$AP/w"
+  mv "$AP/w" "$AP/workers.json"
+  jq -sc 'add' "$AP/received.json" "$dir/received.json" > "$AP/receipts"; mv "$AP/receipts" "$AP/received.json"
+  rm -rf "$dir"
+  echo retained > "$ORCA_STUB_DIR/workers/ctx_api-review"
+  printf 'r1::%s\n' "$RW" > "$ORCA_STUB_DIR/terminals/term_api-review"
+}
+part_world; part_checkout not_used
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && "$OUT" == *'nothing was cleaned up'* && -z "$(mutations)" ]] \
+  && ok "CL58 merge していない部分は自動で片付けない" || fail "CL58 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; part_reviewer; part "$SD" ui running
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_ui"
+# この Run の worker-list には親の役が含まれない。
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && ! -d "$AW" && ! -d "$RW" && -d "$AP" && -d "$SD/.dispatch/ui" ]] \
+  && [[ "$(grep -c '^worktree rm --worktree identity:wt2:local:inst_api' "$ORCA_STUB_DIR/calls.log")" -eq 2 ]] \
+  && ! grep -c '^worktree rm .*--force' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c 'worker-release.*ctx_ui' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL59 merge 済みの部分の端末と worktree だけ消す" || fail "CL59 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; part_reviewer; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+echo user_owned > "$ORCA_STUB_DIR/workers/ctx_api.owner"
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && -d "$AW" && ! -d "$RW" && "$OUT" == *'the user operated'* ]] \
+  && ! grep -cx 'worktree rm --worktree identity:wt2:local:inst_api --json ' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL60 人が引き継いだ部分を残す" || fail "CL60 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"
+before="$OUT"
+jq -c '.instanceId="different" | .identity.key="wt2:local:different"' "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/worktrees.tmp"
+mv "$ORCA_STUB_DIR/worktrees.tmp" "$ORCA_STUB_DIR/worktrees.jsonl"
+run --plan "$PLAN_FILE" --approve api:worktree
+[[ "$RC" -eq 1 && "$before" == *'offer worktree (exec)'* && "$OUT" == *'is not listed any more'* && -d "$AW" ]] \
+  && ! grep -c 'worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL61 承認前に入れ替わった worktree を消さない" || fail "CL61 ($before / $OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api stopping
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer record:'* && "$OUT" != *'offer worktree (design)'* ]] \
+  && ok "CL62 部分が開いている間はまとめ役の worktree と記録を残す" || fail "CL62 ($OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api merged
+plan --status-dir "$SD"
+before="$OUT"; rm "$SD/.dispatch/api/received.json"
+run --plan "$PLAN_FILE" --approve s:worktree --approve s:record
+[[ "$RC" -eq 1 && "$before" == *'offer worktree (design)'* && "$OUT" == *'api (still open: exec)'* && -d "$SD" ]] \
+  && ok "CL63 計画のあとにも部分の状態を調べる" || fail "CL63 ($before / $OUT / $ERR)"
+teardown
+
+part_world; part "$SD" api merged
+printf broken > "$SD/.dispatch/api/workers.json"
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (its record cannot be read)'* && "$OUT" != *'offer record:'* ]] \
+  && ok "CL64 部分の記録が壊れていれば親の記録を残す" || fail "CL64 ($OUT / $ERR)"
+teardown
+
+
+# 起動が残した印を、親の計画が作成不明・発見・削除の順に読み直す。
+part_world; divided_task "$SD" off
+git -C "$REPO" worktree add -qb orca/s "$T/coord"
+jq --arg path "$T/coord" '.roles.design += {worktree_path:$path,branch:"orca/s"}' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+REQ="$T/brief"; echo 'build api' > "$REQ"
+echo '{"ok":true,"result":{"runtime":{"reachable":true}}}' > "$ORCA_STUB_DIR/status"
+echo runtime_unavailable > "$ORCA_STUB_DIR/create.fail"
+out=$(ORCA_TERMINAL_HANDLE=term_w ORCA_CREATE_SETTLE_SECS=0 ORCA_DISPATCH_CONFIG_HOME="$T/config" \
+  node "$P/bin/orca-start.ts" --part-of "$SD" --slug api --request-file "$REQ" 2>&1); failed=$?
+AP="$SD/.dispatch/api"
+plan --status-dir "$SD"; blocked="$OUT"
+stamp=$(jq -r '.roles.design.creates[0].stamp' "$AP/workers.json")
+AW="$T/wt/api"; git -C "$REPO" worktree add -qb orca/api "$AW"
+jq -nc --arg path "$AW" --arg stamp "$stamp" '{path:$path,comment:$stamp,id:("r1::"+$path),
+  instanceId:"inst_late",identity:{key:"wt2:local:inst_late"}}' > "$ORCA_STUB_DIR/worktrees.jsonl"
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"; found="$OUT"
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_s-design"
+: > "$ORCA_STUB_DIR/worktrees.jsonl"
+plan --status-dir "$SD"
+[[ "$failed" -eq 1 && "$blocked" == *'it is not known whether Orca made a worktree for design'* \
+  && "$found" == *"$AW"*'worktree rm --worktree identity:wt2:local:inst_late'* \
+  && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] \
+  && ok "CL65 起動結果が不明の間は記録を保ち、印で遅い worktree を見つける" || fail "CL65 ($out / $blocked / $found / $OUT)"
+teardown
+
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+export ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND=wsl PARTS_FIXTURE="$P/test/lib/parts-fixture.sh"
+cat > "$T/bin/wslpath" <<'HOOK'
+#!/usr/bin/env bash
+prefix='\\wsl.localhost\Test'
+case "$1" in
+  -w) printf '%s%s\n' "$prefix" "$2";;
+  -u) [[ "$2" == "$prefix"* ]] && printf '%s\n' "${2#"$prefix"}";;
+esac
+HOOK
+rm "$ORCA_STUB_DIR/worktree_list.hook"
+cat > "$ORCA_STUB_DIR/worktree_list.hook" <<'HOOK'
+#!/usr/bin/env bash
+prefix='\\wsl.localhost\Test'
+args=()
+prev=""
+for arg in "$@"; do
+  if [[ "$prev" == --repo ]]; then
+    if [[ "$arg" != "path:$prefix"* ]]; then
+      echo '{"ok":false,"error":{"code":"repo_not_found"}}' > "$ORCA_STUB_DIR/worktree_list"
+      echo 1 > "$ORCA_STUB_DIR/worktree_list.rc"
+      exit 0
+    fi
+    arg="path:$(wslpath -u "${arg#path:}")"
+  fi
+  args+=("$arg"); prev="$arg"
+done
+bash "$PARTS_FIXTURE" "${args[@]}"
+jq -c --arg prefix "$prefix" '.result.worktrees |= map(.path = ($prefix + .path))' \
+  "$ORCA_STUB_DIR/worktree_list" > "$ORCA_STUB_DIR/list.tmp"
+mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktree_list"
+HOOK
+chmod +x "$T/bin/wslpath" "$ORCA_STUB_DIR/worktree_list.hook"
+path=$(node --input-type=module -e 'const [module, sd, part] = process.argv.slice(1)
+  const { listWorktrees, partWorktrees } = await import(module)
+  const all = listWorktrees(sd)
+  if (all) console.log(partWorktrees(part, all).listed[0]?.path ?? "")' "$P/lib/parts.ts" "$SD" "$AP")
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && "$path" == "$AW" && ! -e "$AW" ]] \
+  && grep -c 'worktree rm --worktree identity:wt2:local:inst_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL66 WSL2 で worktree の一覧とパスを変換して片付ける" || fail "CL66 ($path / $OUT / $ERR)"
+unset ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND PARTS_FIXTURE
+teardown
+
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+jq '.roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' "$AP/workers.json" > "$AP/w"
+mv "$AP/w" "$AP/workers.json"
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_r"
+auto --status-dir "$AP"
+[[ "$RC" -eq 0 && "$OUT" == *'still has open roles (exec_review)'* && -d "$AW" && -z "$(mutations)" ]] \
+  && ok "CL58 reviewer が決着するまで自動片付けを延期" || fail "CL58 ($OUT / $ERR)"
+teardown
+
+for mode in other_instance branch plan_branch; do
+  part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+  if [[ "$mode" != plan_branch ]]; then plan --status-dir "$AP"; fi
+  case "$mode" in
+    other_instance)
+      jq -c '.instanceId="other"' "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/list.tmp"
+      mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl";;
+    *) git -C "$AW" checkout -qb unrelated;;
+  esac
+  case "$mode" in
+    plan_branch)
+      plan --status-dir "$AP"
+      [[ "$RC" -eq 0 && "$OUT" == *'is not on orca/api'* && "$OUT" != *'offer worktree'* ]] ;;
+    *)
+      run --plan "$PLAN_FILE" --approve api:worktree
+      [[ "$RC" -eq 1 && "$OUT" == *'nothing was removed'* ]] ;;
+  esac
+  safe=$?
+  [[ "$safe" -eq 0 && -d "$AW" ]] && ! grep -c '^worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "CL61 $mode を検出して worktree を保持" || fail "CL61 $mode ($OUT / $ERR)"
+  teardown
+done
+
+for mode in unrecorded worktree unlisted truncated; do
+  part_world
+  case "$mode" in
+    unrecorded) part "$SD" api succeeded; why='neither merged nor recorded as not used';;
+    worktree) part_checkout merged; why='its worktree is still there';;
+    unlisted) part "$SD" api merged; touch "$ORCA_STUB_DIR/worktree_list.fail"; why='its worktrees cannot be listed';;
+    truncated)
+      part "$SD" api merged
+      rm "$ORCA_STUB_DIR/worktree_list.hook"
+      echo '{"ok":true,"result":{"worktrees":[],"truncated":true}}' > "$ORCA_STUB_DIR/worktree_list"
+      why='its worktrees cannot be listed';;
+  esac
+  if [[ "$mode" == worktree ]]; then rm "$ORCA_STUB_DIR/workers/ctx_api"; fi
+  plan --status-dir "$SD"
+  [[ "$RC" -eq 0 && "$OUT" == *"$why"* && "$OUT" != *'offer worktree (design)'* && "$OUT" != *'offer record:'* ]] \
+    && ok "CL62・CL64 $mode ではタスクの worktree と記録を保持" || fail "CL62・CL64 $mode ($OUT / $ERR)"
+  teardown
+done
+
+
+# 基点の照合で失敗して残った worktree は、存在を説明するだけにする。
+part_world; divided_task "$SD" off
+git -C "$REPO" worktree add -qb orca/s "$T/coord"
+git -C "$T/coord" -c user.email=t@e -c user.name=t commit --allow-empty -qm newer
+jq --arg path "$T/coord" '.roles.design += {worktree_path:$path,branch:"orca/s"}' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+REQ="$T/brief"; echo 'build api' > "$REQ"
+echo '{"ok":true,"result":{"runtime":{"reachable":true}}}' > "$ORCA_STUB_DIR/status"
+git -C "$REPO" rev-parse HEAD > "$ORCA_STUB_DIR/create.base"
+out=$(ORCA_TERMINAL_HANDLE=term_w ORCA_DISPATCH_CONFIG_HOME="$T/config" \
+  node "$P/bin/orca-start.ts" --part-of "$SD" --slug api --request-file "$REQ" 2>&1); failed=$?
+AP="$SD/.dispatch/api"
+plan --status-dir "$SD"; blocked="$OUT"
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"; found="$OUT"
+printf 'retained\n' > "$ORCA_STUB_DIR/workers/ctx_s-design"
+jq -c '.instanceId="other" | .identity.key="wt2:local:other"' "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/list.tmp"
+mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl"
+plan --status-dir "$SD"
+[[ "$failed" -eq 1 && "$out" == *'it is left as it is'* && "$blocked" == *'api (its worktree is still there)'* \
+  && "$found" == *'a start that failed made a worktree'*'worktree rm --worktree identity:'* \
+  && "$found" != *'offer worktree'* && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] \
+  && ok "CL65 基点不一致で残った worktree を案内し、同じ場所の別の worktree は数えない" \
+  || fail "CL65 ($out / $blocked / $found / $OUT)"
+teardown
+
+
+part_world; part_checkout not_used; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"
+[[ "$RC" -eq 0 && "$OUT" == *'not used: out of scope'* && "$OUT" == *'offer worktree (exec)'* && "$OUT" != *'offer record:'* ]] \
+  && ok "CL61 使わない部分を理由とともに片付け候補にする" || fail "CL61 ($OUT)"
+rm "$AP/integration-result.json"
+plan --status-dir "$AP"
+[[ "$RC" -eq 0 && "$OUT" == *'--not-used'* && "$OUT" != *'offer worktree'* ]] \
+  && ok "CL61 取り込みが未決定の部分は候補にしない" || fail "CL61 ($OUT)"
+teardown
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"
+jq 'del(.tasks[0].offers.worktree[0].identity)' "$PLAN_FILE" > "$PLAN_FILE.tmp"
+mv "$PLAN_FILE.tmp" "$PLAN_FILE"
+run --plan "$PLAN_FILE" --approve api:worktree
+[[ "$RC" -eq 1 && "$ERR" == *'nothing was run'* && -z "$(mutations)" ]] \
+  && ok "CL61 承認時に identity が欠けた計画を拒否" || fail "CL61 ($OUT / $ERR)"
+teardown
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+mv "$ORCA_STUB_DIR/orchestration_worker-release.hook" "$ORCA_STUB_DIR/release.original"
+cat > "$ORCA_STUB_DIR/orchestration_worker-release.hook" <<'HOOK'
+#!/usr/bin/env bash
+"$ORCA_STUB_DIR/release.original" "$@"
+jq -c '.instanceId="swapped" | .identity.key="wt2:local:swapped"' \
+  "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/list.tmp"
+mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-release.hook"
+auto --status-dir "$AP"
+[[ "$RC" -eq 1 && "$OUT" == *'is not listed any more'* && -d "$AW" ]] \
+  && ! grep -c '^worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL61 自動片付け中の端末解放後にも identity を確認" || fail "CL61 ($OUT / $ERR)"
+teardown
+
+part_world; role s design_review; part "$SD" api merged
+plan --status-dir "$SD"
+rm "$SD/.dispatch/api/received.json"
+rm "$ORCA_STUB_DIR/worktree_rm.hook"; hooks
+run --plan "$PLAN_FILE" --approve s:worktree --approve s:record
+[[ "$RC" -eq 1 && "$OUT" == *'failed: design worktree'* && "$OUT" == *'removed: design_review worktree'* \
+  && -d "$SD" ]] && ok "CL63 まとめ役が保留でも別の役の承認を実行" || fail "CL63 ($OUT / $ERR)"
+teardown
+
+world; prtask s; SD=$(sd s); split_task "$SD" design "$REPO"; nested_orca
+rm "$ORCA_STUB_DIR/terminals/term_s-design"
+edit s '.roles.design.worktree_terminals=["term_w"]'
+echo wt_s-design > "$ORCA_STUB_DIR/terminals/term_w"
+part "$SD" api merged; AP="$SD/.dispatch/api"
+touch "$ORCA_STUB_DIR/worktree_list.fail"
+auto --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'its worktrees cannot be listed'* && -d "$SD" ]] \
+  && ! grep -c '^worktree rm' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "CL64 PR 作成時の自動片付けも部分の一覧を要求" || fail "CL64 ($OUT / $ERR)"
+jq '.cleanup="pr_merged"' "$AP/workers.json" > "$AP/w"; mv "$AP/w" "$AP/workers.json"
+echo '{"pr_url":"https://github.com/o/r/pull/api"}' > "$AP/integration-result.json"
+echo MERGED > "$GH_STUB_DIR/state-api"
+sweep
+[[ "$RC" -eq 0 && "$OUT" == 'sweep: nothing to clean up' && ! -s "$GH_STUB_DIR/calls.log" ]] \
+  && ok "CL64 sweep は部分を独立したタスクとして拾わない" || fail "CL64 ($OUT / $ERR)"
+teardown
+
+
+part_world; part_checkout merged; rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$AP"
+export PARTS_FIXTURE="$P/test/lib/parts-fixture.sh"
+rm "$ORCA_STUB_DIR/worktree_list.hook"
+cat > "$ORCA_STUB_DIR/worktree_list.hook" <<'HOOK'
+#!/usr/bin/env bash
+bash "$PARTS_FIXTURE" "$@"
+jq -c '.instanceId="after_read" | .identity.key="wt2:local:after_read"' \
+  "$ORCA_STUB_DIR/worktrees.jsonl" > "$ORCA_STUB_DIR/list.tmp"
+mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl"
+HOOK
+chmod +x "$ORCA_STUB_DIR/worktree_list.hook"
+run --plan "$PLAN_FILE" --approve api:worktree
+[[ "$RC" -eq 1 && "$OUT" == *'selector_not_found'* && -d "$AW" ]] \
+  && [[ "$(grep -c '^worktree rm --worktree identity:wt2:local:inst_api ' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && jq -e '.instanceId=="after_read"' "$ORCA_STUB_DIR/worktrees.jsonl" >/dev/null \
+  && ok "CL61 最後の照会直後に差し替わっても元の identity だけを削除対象にする" || fail "CL61 ($OUT / $ERR)"
+unset PARTS_FIXTURE
+teardown
+
+part_world; split_without_mark "$SD"
+part "$SD" api running
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" == *'api (still open: exec)'* && "$OUT" != *'offer worktree (design)'* &&
+  "$OUT" != *'offer record:'* ]] && ok "CL73 印が無くても開いている部分を先に片付ける" || fail "CL73 ($OUT / $ERR)"
+teardown
+
+plan_only_task() {
+  task p false
+  edit p '.weight="design-only" | .integration_role="exec" | .roles.design.task="task_p" | .roles.exec={agent:"codex"}'
+  PD=$(sd p)
+  mkdir -p "$PD/roles/design"
+  echo '["worker_done|task_p|ctx_p-design|succeeded"]' > "$PD/received.json"
+  echo '{"status":"done"}' > "$PD/roles/design/status.json"
+  printf '# Plan\n' > "$PD/plan.md"
+}
+ignore_plan() {
+  node "$P/bin/orca-merge.ts" --status-dir "$PD" --not-used 'too big'
+}
+own() { echo user_owned > "$ORCA_STUB_DIR/workers/ctx_$1-design.owner"; }
+
+world; plan_only_task
+plan --status-dir "$PD"
+base_offer=$(pj '.tasks[0].offers')
+[[ "$RC" -eq 0 && "$OUT" == *'Step 3.5'* && "$OUT" == *'--not-used'* &&
+  "$OUT" != *'the work is not merged yet, so this is the only copy'* &&
+  "$(pj '[.tasks[0].offers.terminal|length]')" == '[1]' &&
+  "$(pj '[.tasks[0].offers.worktree,.tasks[0].offers.record]')" == '[[],[]]' ]] \
+  && ok "CL67 計画だけなら端末だけを提示する" || fail "CL67 ($OUT / $ERR)"
+plan --status-dir "$PD" --pr-saved "$PD"
+[[ "$RC" -eq 0 && "$(pj '.tasks[0].offers')" == "$base_offer" ]] \
+  && ok "CL67 PR の指定でも計画を保持する" || fail "CL67 pr-saved ($OUT / $ERR)"
+for status in failed stopped; do
+  if [[ "$status" == failed ]]; then
+    echo '{"status":"error"}' > "$PD/roles/design/status.json"
+    echo '["worker_done|task_p|ctx_p-design|failed"]' > "$PD/received.json"
+  else
+    echo '{}' > "$PD/roles/design/stopped.json"
+    echo '[]' > "$PD/received.json"
+  fi
+  plan --status-dir "$PD"
+  [[ "$RC" -eq 0 && "$OUT" == *'--not-used'* && "$OUT" != *'Step 3.5'* ]] \
+    && ok "CL67 $status の計画を実装へ案内しない" || fail "CL67 $status ($OUT / $ERR)"
+done
+teardown
+
+for status in done failed; do
+  world; plan_only_task
+  if [[ "$status" == failed ]]; then
+    echo '{"status":"error"}' > "$PD/roles/design/status.json"
+    echo '["worker_done|task_p|ctx_p-design|failed"]' > "$PD/received.json"
+    id=CL70
+  else id=CL68; fi
+  if ignore_plan 2>"$T/drop.err"; then
+    plan --status-dir "$PD"
+    [[ "$RC" -eq 0 && "$OUT" == *'not used: too big'* &&
+      "$OUT" == *'offer terminal (design)'* && "$OUT" == *'offer worktree (design)'* && "$OUT" == *'offer record:'* ]] &&
+      { run --plan "$PLAN_FILE" --approve p:terminal --approve p:worktree --approve p:record
+        [[ "$RC" -eq 0 && ! -e "$PD" ]]; } \
+      && ok "$id 使わないと決めた設計を片付ける" || fail "$id ($OUT / $ERR)"
+  else fail "$id ($(cat "$T/drop.err"))"; fi
+  teardown
+done
+
+world; plan_only_task
+echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+plan --status-dir "$PD"
+echo '{}' > "$PD/building.json"
+run --plan "$PLAN_FILE" --approve p:terminal
+[[ "$RC" -eq 1 && "$ERR" == *'could not read the cleanup plan'* && -z "$(mutations)" ]] \
+  && ok "CL69 実装開始後は以前の片付け計画を実行しない" || fail "CL69 ($OUT / $ERR)"
+for state in worktree overwritten; do
+  if [[ "$state" == worktree ]]; then edit p '.roles.exec.worktree_id="wt_partial"'
+  else edit p 'del(.roles.exec.worktree_id)'; fi
+  plan --status-dir "$PD"
+  [[ "$RC" -eq 0 && "$OUT" != *'offer worktree'* && "$OUT" != *'offer record:'* ]] \
+    && ok "CL69b 実装起動の途中は以前の不採用記録を使わない $state" || fail "CL69b $state ($OUT / $ERR)"
+done
+teardown
+
+for first in a p legacy; do
+  world; task a; own a; plan_only_task
+  case "$first" in
+    p)
+      echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+      own p; removed=p; remaining=a ;;
+    legacy) edit p 'del(.weight)'; removed=a; remaining=p ;;
+    *) removed=a; remaining=p ;;
+  esac
+  plan --status-dir "$(sd a)" --status-dir "$PD"
+  run --plan "$PLAN_FILE" --approve "$removed:worktree" --approve "$removed:record"
+  first_rc=$RC; ledger="$REPO/.dispatch/cleared-run_x.txt"
+  plan --status-dir "$(sd "$remaining")"
+  if [[ "$first_rc" -eq 0 && "$first" == legacy && "$RC" -eq 1 && ! -e "$ledger" && "$ERR" == *ctx_a-design* ]] ||
+    [[ "$first_rc" -eq 0 && "$first" != legacy && "$RC" -eq 0 && "$(sed '/^$/d' "$ledger" 2>/dev/null)" == "ctx_$removed-design" ]]; then
+    ok "CL71 同じ Run の残りを片付ける $first"
+  else fail "CL71 $first ($first_rc/$RC $OUT / $ERR)"; fi
+  teardown
+done
+
+world; task a; task b; plan_only_task
+echo '{"merged":false,"not_used":"too big"}' > "$PD/integration-result.json"
+for slug in p a b; do own "$slug"; done
+plan --status-dir "$PD" --status-dir "$(sd a)" --status-dir "$(sd b)"
+run --plan "$PLAN_FILE" --approve p:worktree --approve p:record
+p_rc=$RC
+plan --status-dir "$(sd a)" --status-dir "$(sd b)"
+run --plan "$PLAN_FILE" --approve a:worktree --approve a:record
+a_rc=$RC
+plan --status-dir "$(sd b)"
+ledger="$REPO/.dispatch/cleared-run_x.txt"
+[[ "$p_rc/$a_rc/$RC" == 0/0/0 && "$(sed '/^$/d' "$ledger" 2>/dev/null | paste -sd ' ' -)" == 'ctx_p-design ctx_a-design' ]] \
+  && ok "CL71b 設計だけを先に片付けても控えを継続する" || fail "CL71b ($p_rc/$a_rc/$RC $OUT / $ERR)"
+teardown
+
+world; task a; task b; plan_only_task; own a; own b
+plan --status-dir "$(sd a)" --status-dir "$(sd b)" --status-dir "$PD"
+for slug in a b; do jq --arg slug "$slug" '.tasks |= map(select(.slug==$slug))' "$PLAN_FILE" > "$T/plan-$slug.json"; done
+(node "$CLEANUP" run --plan "$T/plan-a.json" --approve a:record > "$T/a.out" 2>&1) & child_a=$!
+(node "$CLEANUP" run --plan "$T/plan-b.json" --approve b:record > "$T/b.out" 2>&1) & child_b=$!
+wait "$child_a"; a_rc=$?; wait "$child_b"; b_rc=$?
+ledger="$REPO/.dispatch/cleared-run_x.txt"
+[[ "$a_rc/$b_rc" == 0/0 && "$(sed '/^$/d' "$ledger" 2>/dev/null | sort | paste -sd ' ' -)" == 'ctx_a-design ctx_b-design' ]] \
+  && ok "CL71c 同時に記録を消しても両方を控える" || fail "CL71c ($a_rc/$b_rc $(cat "$T/a.out" "$T/b.out"))"
+teardown
+
+world; task a; plan_only_task
+mkdir "$REPO/.dispatch/cleared-run_x.txt"
+plan --status-dir "$(sd a)" --status-dir "$PD"
+run --plan "$PLAN_FILE" --approve a:record
+[[ "$RC" -eq 1 && -d "$(sd a)" && "$OUT" == *'failed: dispatch record'* && "$OUT" == *'nothing was removed'* ]] \
+  && ok "CL72 控えが書けなければ記録を残す" || fail "CL72 ($OUT / $ERR)"
+teardown
+
+
+part_world; divided_task "$SD"; full_part "$SD" api merged "$T/wt"
+ap="$SD/.dispatch/api"
+git -C "$REPO" worktree add -qb orca/s "$T/coord"
+jq --arg path "$T/coord" '.roles.design.worktree_path=$path' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+for name in design design_review exec exec_review; do
+  echo retained > "$ORCA_STUB_DIR/workers/ctx_api_$name"
+  printf 'r1::%s\n' "$T/wt/api-$name" > "$ORCA_STUB_DIR/terminals/term_api_$name"
+done
+auto --status-dir "$ap"
+clean=true
+for name in design design_review exec exec_review; do
+  [[ ! -e "$T/wt/api-$name" && "$(cat "$ORCA_STUB_DIR/workers/ctx_api_$name")" == released ]] || clean=false
+done
+[[ "$RC" -eq 0 && "$clean" == true && -d "$T/coord" && -e "$ORCA_STUB_DIR/terminals/term_w" ]] \
+  && [[ "$(grep -c '^worktree rm --worktree identity:wt2:local:inst_api_' "$ORCA_STUB_DIR/calls.log")" -eq 4 ]] \
+  && ok 'CL74 孫タスクの 4 役を片付ける' || fail "CL74 ($OUT / $ERR)"
+teardown
+
+part_world; divided_task "$SD"; full_part "$SD" api planned
+ap="$SD/.dispatch/api"
+node "$P/bin/orca-merge.ts" --status-dir "$ap" --not-used 'out of scope' >/dev/null
+rm "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$ap"
+[[ "$RC" -eq 0 && "$OUT" == *'not used: out of scope'* ]] \
+  && ok 'CL75 計画済みの孫タスクを使わない理由を表示する' || fail "CL75 ($OUT / $ERR)"
+echo retained > "$ORCA_STUB_DIR/workers/ctx_s-design"
+plan --status-dir "$SD"
+[[ "$RC" -eq 0 && "$OUT" != *'parts of this task are in the way'* && "$OUT" == *'offer record:'* ]] \
+  && ok 'CL75 使わない孫タスクが親の片付けを止めない' || fail "CL75 parent ($OUT / $ERR)"
+teardown
 
 echo "---"; echo "failures: $fails"; exit "$fails"

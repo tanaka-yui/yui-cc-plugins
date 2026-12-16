@@ -191,4 +191,210 @@ setup; conflicted; out=$(m 2>&1); rc=$?
 [[ "$rc" -eq 1 && "$out" == *'merge conflict'* ]] && jq -e '.merged == false' "$SD/integration-result.json" >/dev/null 2>&1 \
   && ok "MG25 未解決なら記録しない" || fail "MG25 (rc=$rc out=$out)"; teardown
 
+
+psetup() {
+  setup
+  jq '.part_of="/tmp/whole"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+}
+pmerge() { node "$P/bin/orca-merge.ts" --status-dir "$SD" "$@"; }
+psetup; out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'left out'* ]] && in_main && ok "MG26 部分を取り込む" || fail "MG26 ($out)"
+teardown
+
+psetup; echo b > "$WT/b.txt"; git -C "$WT" add b.txt; git -C "$WT" -c user.email=t@e -c user.name=t commit -qm add
+git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+out=$(m 2>&1); rc=$?
+git -C "$R" checkout orca/s -- README.md b.txt
+git -C "$R" -c user.email=t@e -c user.name=t commit -qm restore
+out2=$(m 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'none of its changes are there'* && "$out" == *'--not-used'* && "$rc2" -eq 0 && "$out2" != *'left out'* ]] \
+  && ok "MG27 ours を拒否し、戻したら記録" || fail "MG27 ($out / $out2)"
+teardown
+
+psetup; echo b > "$WT/b.txt"; git -C "$WT" add b.txt; git -C "$WT" -c user.email=t@e -c user.name=t commit -qm add
+git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+git -C "$R" checkout orca/s -- README.md; git -C "$R" -c user.email=t@e -c user.name=t commit -qm restore
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'left out of main: b.txt;'* ]] && ok "MG28 落ちたファイルを表示" || fail "MG28 ($out)"
+teardown
+
+psetup; before=$(git -C "$R" rev-parse HEAD); out=$(pmerge --not-used 'rebuilt by hand' 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$before" == "$(git -C "$R" rev-parse HEAD)" ]] \
+  && jq -e '.merged==false and .not_used=="rebuilt by hand" and .branch=="orca/s" and .base=="main"' "$SD/integration-result.json" >/dev/null \
+  && ok "MG30 使わない理由を記録" || fail "MG30 ($out)"
+pmerge >/dev/null 2>&1
+jq -e '.merged and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG31 使わない記録を後の merge で置き換える" || fail "MG31"
+teardown
+
+psetup; mkdir "$SD/review"
+jq '.roles.design.terminal="term_new" | .roles.design_review={dispatch:"ctx_r"}' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+printf 'VERDICT: approved\n' > "$SD/review/plan-round-1-findings.md"
+echo '[{"from":"term_old","to":"design_review","subject":"review-plan: round 1"},
+{"to":"design","subject":"review-verdict: round 1"},
+{"from":"term_new","to":"design_review","subject":"review-plan: round 2"}]' > "$SD/sent.json"
+out=$(m 2>&1); rc=$?
+printf 'VERDICT: approved\n' > "$SD/review/plan-round-2-findings.md"
+jq '. += [{"to":"design","subject":"review-verdict: round 2"}]' "$SD/sent.json" > "$SD/sent.tmp"; mv "$SD/sent.tmp" "$SD/sent.json"
+out2=$(m 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'for the last review its current worker asked for'* && "$rc2" -eq 0 ]] \
+  && ok "MG32 今の worker の最後の依頼の判定を確かめる" || fail "MG32 ($out / $out2)"
+teardown
+
+psetup; git -C "$R" merge -q --ff-only orca/s
+git -C "$R" -c user.email=t@e -c user.name=t commit --allow-empty -qm after
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'left out'* ]] && ok "MG29 fast-forward 済みの部分の成果を確認" || fail "MG29 ($out)"
+teardown
+
+
+setup; git -C "$R" -c user.email=t@e -c user.name=t merge -q -s ours --no-edit orca/s
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *'none of its changes'* ]] \
+  && ok "MG27 通常のタスクは手動 merge の確認を保つ" || fail "MG27 ($out)"
+teardown
+
+setup; out=$(pmerge --not-used reason 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'only for a part'* ]] && ok "MG30 部分以外の --not-used を拒否" || fail "MG30 ($out)"
+teardown
+psetup; pmerge >/dev/null 2>&1
+out=$(pmerge --not-used reason 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'already merged'* ]] \
+  && jq -e '.merged==true and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG30 merge 済みは使わない扱いに変えない" || fail "MG30 ($out)"
+teardown
+
+for mode in manual same reverted; do
+  psetup
+  case "$mode" in
+    same) git -C "$R" checkout orca/s -- README.md;;
+  esac
+  git -C "$R" -c user.email=t@e -c user.name=t commit --allow-empty -qm on-main
+  git -C "$R" -c user.email=t@e -c user.name=t merge -q --no-edit orca/s
+  expected=0
+  if [[ "$mode" == reverted ]]; then
+    git -C "$R" -c user.email=t@e -c user.name=t revert --no-edit -m 1 HEAD >/dev/null
+    expected=1
+  fi
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq "$expected" ]] \
+    && { [[ "$expected" -ne 0 ]] || [[ "$out" != *'left out'* ]]; } \
+    && ok "MG29 $mode の手動取り込みを照合" || fail "MG29 $mode ($out)"
+  teardown
+done
+
+for mode in split undelivered no_request no_terminal; do
+  psetup; mkdir "$SD/review"
+  jq --arg mode "$mode" '
+    .roles.design.terminal="term_new" | .roles.design_review={dispatch:"ctx_r"} |
+    if $mode=="split" then del(.part_of) | .split="on"
+    elif $mode=="no_terminal" then del(.roles.design.terminal) else . end' "$SD/workers.json" > "$SD/w"
+  mv "$SD/w" "$SD/workers.json"
+  printf 'VERDICT: approved\n' > "$SD/review/plan-round-1-findings.md"
+  printf 'VERDICT: approved\n' > "$SD/review/plan-round-2-findings.md"
+  jq -cn --arg mode "$mode" '
+    [{from:"term_old",to:"design_review",subject:"review-plan: round 1"},{to:"design",subject:"review-verdict: round 1"}] |
+    if $mode=="no_request" then . else .+[{from:"term_new",to:"design_review",subject:"review-plan: round 2"}] end |
+    if $mode=="no_terminal" then .+[{to:"design",subject:"review-verdict: round 2"}] else . end' > "$SD/sent.json"
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *'for the last review its current worker asked for'* ]] \
+    && ok "MG32 $mode で過去のレビューを数えない" || fail "MG32 $mode ($out)"
+  if [[ "$mode" == split ]]; then
+    out=$(pmerge --allow-unreviewed 2>&1); rc=$?
+    [[ "$rc" -eq 0 ]] && in_main && ok "MG32 明示した場合だけ未レビューでも取り込む" || fail "MG32 ($out)"
+  fi
+  teardown
+done
+
+
+psetup; pmerge --not-used reason >/dev/null 2>&1
+echo local >> "$R/README.md"
+git -C "$R" add README.md; git -C "$R" -c user.email=t@e -c user.name=t commit -qm local
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'merge conflict'* && -d "$WT" ]] \
+  && jq -e '.merged==false and (has("not_used")|not) and (.reason|length>0)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG26・MG31 衝突では worktree を保ち、以前の不採用記録を更新" || fail "MG26・MG31 ($out)"
+teardown
+
+plan_merge_setup() {
+  setup
+  jq --arg integration "${1:-merge}" '.weight="design-only" | .integration_role="exec" |
+    .roles.exec={agent:"codex"} | .integration=$integration' "$SD/workers.json" > "$SD/w"
+  mv "$SD/w" "$SD/workers.json"
+  printf '# Plan\n' > "$SD/plan.md"
+}
+unused_plan() { node "$P/bin/orca-merge.ts" --status-dir "$SD" --not-used 'too big'; }
+
+for integration in merge pr; do
+  plan_merge_setup "$integration"
+  head_before=$(git -C "$R" rev-parse HEAD)
+  out=$(unused_plan 2>&1); rc=$?
+  [[ "$rc" -eq 0 && "$head_before" == "$(git -C "$R" rev-parse HEAD)" ]] &&
+    jq -e '.merged==false and .not_used=="too big" and .branch=="orca/s" and .base=="main"' "$SD/integration-result.json" >/dev/null \
+    && ok "MG33 設計だけを使わないと記録する $integration" || fail "MG33 $integration ($out)"
+  teardown
+done
+
+for variant in open unreadable; do
+  plan_merge_setup
+  if [[ "$variant" == open ]]; then
+    jq '.roles.design_review={task:"task_r",dispatch:"ctx_r"}' "$SD/workers.json" > "$SD/w"
+    mv "$SD/w" "$SD/workers.json"
+    why=design_review
+  else echo broken > "$SD/received.json"; why='cannot read the dispatch state'; fi
+  out=$(unused_plan 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *"$why"* && ! -e "$SD/integration-result.json" ]] \
+    && ok "MG34 計画段階が決着するまで不採用を記録しない $variant" || fail "MG34 $variant ($out)"
+  teardown
+done
+
+plan_merge_setup; echo '{}' > "$SD/building.json"
+out=$(unused_plan 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'only for a part'* && ! -e "$SD/integration-result.json" ]] \
+  && ok "MG35 実装開始後は計画の不採用を記録しない" || fail "MG35 ($out)"
+teardown
+
+plan_merge_setup
+echo '{"merged":false,"not_used":"too big","branch":"orca/s","base":"main"}' > "$SD/integration-result.json"
+echo '{}' > "$SD/building.json"
+jq '.roles.exec=.roles.design | .roles.exec.task="task_e" | .roles.exec.dispatch="ctx_e"' "$SD/workers.json" > "$SD/w"
+mv "$SD/w" "$SD/workers.json"
+cp -R "$SD/roles/design" "$SD/roles/exec"
+echo '["worker_done|task_x|ctx_x|succeeded","worker_done|task_e|ctx_e|succeeded"]' > "$SD/received.json"
+out=$(m 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && in_main && jq -e '.merged==true and (has("not_used")|not)' "$SD/integration-result.json" >/dev/null \
+  && ok "MG36 実装を始めた後の merge は不採用記録を書き換える" || fail "MG36 ($out)"
+teardown
+
+
+source "$P/test/lib/parts-fixture.sh"
+setup; divided_task "$SD"; divided_review "$SD" 2
+first=$(m 2>&1); first_rc=$?
+divided_review "$SD" 2 "$(git -C "$WT" rev-parse HEAD)"
+same_round=$(node "$P/bin/review-state.ts" --status-dir "$SD" --role design)
+git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm correction
+stale=$(m 2>&1); stale_rc=$?
+if [[ "$first_rc/$stale_rc" == 1/1 && "$same_round" == reviewed && "$first" == *'merged whole'* && "$stale" == *'merged whole'* ]] && ! in_main; then
+  divided_review "$SD" 3 "$(git -C "$WT" rev-parse HEAD)"
+  out=$(m 2>&1); rc=$?
+  [[ "$rc" -eq 0 ]] && in_main && ok 'MG37 現在のコミットの全体レビューで取り込む' || fail "MG37 ($out)"
+else fail "MG37 ($first / $stale)"; fi
+teardown
+
+setup; divided_task "$SD"; divided_review "$SD" 2 "$(git -C "$WT" rev-parse HEAD)"
+git -C "$WT" -c user.email=t@e -c user.name=t commit --allow-empty -qm correction
+out=$(node "$P/bin/orca-merge.ts" --status-dir "$SD" --allow-unreviewed 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && in_main && ok 'MG37 明示した場合は古い判定でも取り込む' || fail "MG37 override ($out)"
+teardown
+
+for state in planned design_failed; do
+  setup; divided_task "$SD"; full_part "$SD" api "$state"
+  ap="$SD/.dispatch/api"
+  out=$(node "$P/bin/orca-merge.ts" --status-dir "$ap" --not-used why 2>&1); rc=$?
+  [[ "$rc" -eq 0 ]] && jq -e '.not_used=="why" and .merged==false' "$ap/integration-result.json" >/dev/null \
+    && ok "MG38 $state を使わないと記録する" || fail "MG38 $state ($out)"
+  teardown
+done
+
 echo "---"; echo "failures: $fails"; exit "$fails"

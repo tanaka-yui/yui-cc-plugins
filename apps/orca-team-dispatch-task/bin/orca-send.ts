@@ -10,7 +10,8 @@
 import { die, log } from '../lib/cli.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asString, get, type Json } from '../lib/json.ts'
-import { receiptOk, runOrca } from '../lib/orca.ts'
+import { receiptOk, runOrca, workerEnded } from '../lib/orca.ts'
+import { isSplit } from '../lib/parts.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
 
 import { accessSync, constants } from 'node:fs'
@@ -59,6 +60,17 @@ const main = (argv: string[]): number => {
     log(NAME, `role '${role}' has no dispatch recorded in ${workersFile}; nothing was sent`)
     return 1
   }
+  const workers = readJson(workersFile)
+  if (isSplit(resolve(dirname(workersFile))) || asString(get(workers, 'part_of'))) {
+    const shown = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+    if (!receiptOk(shown) || workerEnded(shown.json)) {
+      log(
+        NAME,
+        `role '${role}' ${receiptOk(shown) ? 'already ended' : 'has an unreadable worker state'}; nothing was sent`,
+      )
+      return 1
+    }
+  }
   const sent = runOrca([
     'orchestration',
     'send',
@@ -92,7 +104,7 @@ const main = (argv: string[]): number => {
   //   記録できなかったことで配送の成否を覆さない
   const record = join(resolve(dirname(workersFile)), 'sent.json')
   const previous: Json[] = asArray(readJson(record)) ?? []
-  const entry = { to: role, subject, message_id: messageId, at: nowSeconds() }
+  const entry = { to: role, subject, message_id: messageId, at: nowSeconds(), from }
   if (!writeAtomic(record, `${JSON.stringify([...previous, entry])}\n`)) {
     log(NAME, `delivered to role '${role}', but the delivery could not be recorded`)
   }

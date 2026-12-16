@@ -16,11 +16,12 @@
 //   旧 generation の accepted は照合で落ちる。
 import { die, log } from '../../../lib/cli.ts'
 import { readJson, writeAtomic } from '../../../lib/fs.ts'
-import { asObject, asString, type Json, type JsonObject, parseJson } from '../../../lib/json.ts'
+import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson } from '../../../lib/json.ts'
 import { waitForSubject } from '../../../lib/mail-wait.ts'
+import { coordinatorMail } from '../../../lib/parts.ts'
 
 import { randomUUID } from 'node:crypto'
-import { join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 const NAME = 'completion'
 const SUBCOMMANDS = ['prepare', 'sent', 'await', 'accept', 'settle', 'reconcile', 'phase', 'nonce']
@@ -55,6 +56,9 @@ const main = (argv: string[]): number => {
   const file = join(roleDir, 'completion.json')
   const record = (): JsonObject => asObject(readJson(file)) ?? {}
   const field = (name: string): string => asString(record()[name]) ?? ''
+  const ids = (name: string): string[] =>
+    (asArray(record()[name]) ?? []).filter((id): id is string => typeof id === 'string')
+  const save = (fields: JsonObject): boolean => writeAtomic(file, `${JSON.stringify({ ...record(), ...fields })}\n`)
   // 相を 1 つ進める。ほかのフィールドは保つ（jq の `.phase = "..."` と同じ）
   const advance = (phase: string): boolean => writeAtomic(file, `${JSON.stringify({ ...record(), phase })}\n`)
   const cannotWrite = (): number => {
@@ -85,7 +89,12 @@ const main = (argv: string[]): number => {
   }
 
   if (sub === 'sent') {
-    if (['merge_ready_sent', 'accepted', 'settled'].includes(current)) return 0 // 前進済み。戻さない
+    if (['accepted', 'settled'].includes(current)) return 0
+    if (current === 'merge_ready_sent') {
+      const given = ids('given')
+      if (given.length === 0) return 0
+      return save({ given: [], handled: [...new Set([...ids('handled'), ...given])] }) ? 0 : cannotWrite()
+    }
     if (current !== 'prepared') {
       log(NAME, `cannot move to merge_ready_sent from '${current || 'none'}'`)
       return 1
@@ -123,7 +132,11 @@ const main = (argv: string[]): number => {
     //   関係の無い型（heartbeat / review-verdict）も黙って読み飛ばす
     const accepted = `completion-accepted: ${nonce}`
     const remediation = `completion-remediation: ${nonce}`
-    const result = waitForSubject(terminal, [accepted, remediation])
+    const absoluteRole = resolve(roleDir)
+    const taskDir = dirname(dirname(absoluteRole))
+    const workers = readJson(join(taskDir, 'workers.json'))
+    const boxes = get(workers, 'integration_role') === basename(absoluteRole) ? coordinatorMail(taskDir) : []
+    const result = waitForSubject(terminal, [accepted, remediation], { boxes, skip: ids('handled'), prefer: accepted })
     // ★ transport の障害を「返事が無い」と混ぜない
     if (result.kind === 'error') {
       log(NAME, `could not read the mailbox (rc=${result.rc})`)
@@ -134,6 +147,7 @@ const main = (argv: string[]): number => {
     const subject = result.subject
     if (subject.startsWith(accepted)) return advance('accepted') ? print('accepted') : cannotWrite()
     // ★ **差し戻しは相を進めない。**C からのやり直しであって、受理ではない
+    if (result.id && !save({ given: [...new Set([...ids('given'), result.id])] })) cannotWrite()
     return print(`remediation ${result.body}`)
   }
 

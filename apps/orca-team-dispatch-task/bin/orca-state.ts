@@ -16,15 +16,17 @@ import { validToggle } from '../lib/config.ts'
 import { readJson } from '../lib/fs.ts'
 import { asArray, asObject, asString, get, type JsonObject } from '../lib/json.ts'
 import { failureDetail, receiptOk, runOrca } from '../lib/orca.ts'
+import { isSplit, partDirs, partState } from '../lib/parts.ts'
 import { currentBranch, run } from '../lib/sys.ts'
 import { issueOfSlug, terminalRows, terminalTable } from '../lib/terminals.ts'
+import { plansOnly } from '../lib/weight.ts'
 
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const NAME = 'orca-state'
 const USAGE =
-  'usage: orca-state.ts <wait-stamp|design-status|integration|mailbox> --status-dir <dir> | orca-state.ts accounts | orca-state.ts terminals --status-dir <dir> [--status-dir <dir> ...] | orca-state.ts current-branch [--repo-root <dir>]'
+  'usage: orca-state.ts <wait-stamp|design-status|integration|mailbox|parts> --status-dir <dir> | orca-state.ts accounts | orca-state.ts terminals --status-dir <dir> [--status-dir <dir> ...] | orca-state.ts current-branch [--repo-root <dir>]'
 
 const statusDirOf = (args: string[]): string => {
   const { values } = parseFlags(NAME, {
@@ -59,7 +61,7 @@ const designStatus = (statusDir: string): number => {
   const status = existsSync(join(roleDir, 'stopped.json'))
     ? 'stopped'
     : asString(get(readJson(join(roleDir, 'status.json')), 'status')) || 'missing'
-  process.stdout.write(`${status}\n`)
+  process.stdout.write(`${status === 'done' && plansOnly(statusDir) ? 'design-only' : status}\n`)
   return 0
 }
 
@@ -172,6 +174,21 @@ const currentBranchOf = (args: string[]): number => {
   return 0
 }
 
+const parts = (statusDir: string): number => {
+  if (!isSplit(statusDir)) {
+    log(NAME, `${statusDir} is not being built in parts`)
+    return 1
+  }
+  const rows = partDirs(statusDir)
+    .map(partState)
+    .map(
+      (part) =>
+        `part=${part.slug} state=${part.state} merged=${part.merged ? 'yes' : part.notUsed ? 'not-used' : 'no'} open=${part.open.join(',') || '-'} branch=${part.branch || '-'} status_dir=${part.dir}`,
+    )
+  process.stdout.write(rows.length ? `${rows.join('\n')}\n` : 'no parts\n')
+  return 0
+}
+
 const main = (argv: string[]): number => {
   const [command, ...rest] = argv
   if (command === 'wait-stamp') return waitStamp(statusDirOf(rest))
@@ -179,6 +196,7 @@ const main = (argv: string[]): number => {
   if (command === 'integration') return integration(statusDirOf(rest))
   if (command === 'mailbox') return mailbox(statusDirOf(rest))
   if (command === 'accounts') return accounts(rest)
+  if (command === 'parts') return parts(statusDirOf(rest))
   if (command === 'terminals') return terminals(rest)
   if (command === 'current-branch') return currentBranchOf(rest)
   return die(NAME, USAGE)

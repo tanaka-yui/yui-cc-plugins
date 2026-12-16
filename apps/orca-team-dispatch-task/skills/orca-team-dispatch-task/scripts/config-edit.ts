@@ -10,8 +10,8 @@
 //
 // 扱えるキー:
 //   review_mode / phase_b / integration / setup / design_mode / ask_via / cleanup   set / unset
-//   roles.<role>.agent | .model | .effort                          set / unset
-//   roles.<role> / roles                                           unset 専用
+//   roles.<role|light>.agent | .model | .effort                          set / unset
+//   roles.<role|light> / roles                                           unset 専用
 //
 // 複数の変更は 1 回の置き換え（同じディレクトリの一時ファイル + rename）で反映する。
 // **未知の第三者キーは保持する。**
@@ -20,15 +20,15 @@
 //   要る agent は「同一バッチの agent → 既存 config の agent → 既定」の順で必ず決まる
 
 import {
-  DEFAULT_TUPLES,
+  defaultTuple,
   globalConfigFile,
-  isRole,
   isToggle,
+  isTupleKey,
   knownAgent,
   normalizeEffort,
   projectConfigFile,
-  type Role,
   type Toggle,
+  type TupleKey,
   validAgent,
   validEffort,
   validModel,
@@ -62,8 +62,8 @@ type Op = { op: 'set' | 'unset'; key: string; value: string }
 
 type Key =
   | { kind: 'toggle'; toggle: Toggle }
-  | { kind: 'field'; role: Role; field: 'agent' | 'model' | 'effort' }
-  | { kind: 'role'; role: Role }
+  | { kind: 'field'; role: TupleKey; field: 'agent' | 'model' | 'effort' }
+  | { kind: 'role'; role: TupleKey }
   | { kind: 'roles' }
 
 // `roles.<role>.<field>` / `roles.<role>` / `roles` / トグル名。それ以外は null（未知のキー）
@@ -73,7 +73,7 @@ const parseKey = (key: string): Key | null => {
   if (!key.startsWith('roles.')) return null
   const parts = key.slice('roles.'.length).split('.')
   const role = parts[0] ?? ''
-  if (!isRole(role)) return null
+  if (!isTupleKey(role)) return null
   if (parts.length === 1) return { kind: 'role', role }
   const field = parts[1]
   if (parts.length !== 2 || (field !== 'agent' && field !== 'model' && field !== 'effort')) return null
@@ -221,7 +221,7 @@ const main = (argv: string[]): number => {
   if (existing === null) return fail(unreadable)
 
   // 第 1 巡: キーと値を検証し、同一バッチの agent を覚える
-  const batchAgents = new Map<Role, string>()
+  const batchAgents = new Map<TupleKey, string>()
   const keys: Key[] = []
   for (const { op, key, value } of ops) {
     const parsed = parseKey(key)
@@ -244,11 +244,14 @@ const main = (argv: string[]): number => {
   const values = ops.map(({ value }) => value)
   for (const [index, { op, key, value }] of ops.entries()) {
     const parsed = keys[index]
-    if (op !== 'set' || parsed === undefined || parsed.kind !== 'field' || parsed.field !== 'effort') continue
+    if (op !== 'set' || parsed === undefined || parsed.kind !== 'field' || parsed.field === 'agent') continue
     const agent =
       batchAgents.get(parsed.role) ||
       asString(get(existing, 'roles', parsed.role, 'agent')) ||
-      DEFAULT_TUPLES[parsed.role].agent
+      defaultTuple(parsed.role)?.agent ||
+      ''
+    if (agent === '') return dieUsage('set roles.light.agent before setting its model or effort')
+    if (parsed.field !== 'effort') continue
     const effort = normalizeEffort(value)
     if (knownAgent(agent)) {
       if (!validEffort(effort, agent)) return dieUsage(`invalid value for ${key}: ${value}`)

@@ -138,7 +138,7 @@ for c in wait-stamp design-status integration mailbox; do st "$c" --status-dir "
 setup
 RR=$(mktemp -d); SD2="$RR/.dispatch/issue-12-fix-login"; mkdir -p "$SD2/roles/design" "$RR/.dispatch-issue"
 printf '{"issues":{"12":{"slug":"issue-12-fix-login","status":"claimed"}}}\n' > "$RR/.dispatch-issue/state.json"
-printf '{"roles":{"design":{"agent":"claude","model":"opus","terminal":"term_d"},"design_review":{"agent":"codex","model":"gpt-6.2-astra","terminal":"term_r","environment":"m2max"},"exec":{"agent":"codex"}}}\n' > "$SD2/workers.json"
+printf '{"roles":{"design":{"agent":"claude","model":"opus","terminal":"term_d"},"design_review":{"agent":"codex","model":"gpt-6.3-astra","terminal":"term_r","environment":"m2max"},"exec":{"agent":"codex"}}}\n' > "$SD2/workers.json"
 printf '{"status":"working"}\n' > "$SD2/roles/design/status.json"
 before=$(find "$RR" -type f -exec cksum {} + | sort)
 out=$(st terminals --status-dir "$SD2"); rc=$?
@@ -183,4 +183,94 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP: OS10 zsh が無い"
 fi
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design
+part "$SD" api running; part "$SD" ui merged; part "$SD" db not_used; part "$SD" web stopping
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=running merged=no open=exec'* && "$out" == *'part=ui state=succeeded merged=yes open=-'* \
+  && "$out" == *'part=db state=succeeded merged=not-used open=-'* && "$out" == *'part=web state=stopping merged=no open=exec'* \
+  && ! -s "$ORCA_STUB_DIR/calls.log" ]] && ok 'OS13 部分の状態を表示' || fail "OS13 ($out)"
+teardown
+setup; st parts --status-dir "$SD" >/dev/null 2>&1; rc=$?; st parts >/dev/null 2>&1; missing=$?
+[[ "$rc" -eq 1 && "$missing" -eq 2 ]] && ok 'OS14 分けていないタスクを拒否' || fail "OS14 ($rc/$missing)"
+teardown
+weighted_plan() {
+  echo '{"weight":"configured","integration_role":"exec","roles":{"design":{"dispatch":"ctx_d"},"exec":{"agent":"codex"}}}' > "$SD/workers.json"
+  printf '# Plan\n\n## Parts\n' > "$SD/plan.md"
+}
+
+setup; split_task "$SD" design; split_without_mark "$SD"; part "$SD" api running
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=running'* ]] \
+  && ok 'OS19 印が無くても部分を表示する' || fail "OS19 ($out)"
+teardown
+
+setup; weighted_plan
+jq '.weight="design-only"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+echo '{"status":"done"}' > "$SD/roles/design/status.json"
+a=$(st design-status --status-dir "$SD")
+echo '{}' > "$SD/building.json"
+b=$(st design-status --status-dir "$SD")
+echo '{}' > "$SD/roles/design/stopped.json"
+c=$(st design-status --status-dir "$SD")
+rm "$SD/building.json" "$SD/roles/design/stopped.json"; weighted_plan
+d=$(st design-status --status-dir "$SD")
+[[ "$a/$b/$c/$d" == design-only/done/stopped/done ]] \
+  && ok "OS18 設計だけの状態を表示する" || fail "OS18 ($a/$b/$c/$d)"
+teardown
+
+record_division() { node "$P/skills/orca-team-dispatch-task/scripts/record-division.ts" --status-dir "$SD" "$@" 2>&1; }
+setup; divided_task "$SD"; rm "$SD/division.json"
+out=$(record_division --parts api,ui --at-once 2); rc=$?
+out2=$(record_division --parts api,ui); rc2=$?
+out3=$(record_division --add api-2 --why 'redo of api'); rc3=$?
+added=$(jq -c '[.at_once,.parts,.added,(.approved_at|type)]' "$SD/division.json")
+record_division --parts api >/dev/null
+last=$(jq -c '[.at_once,.parts,.added]' "$SD/division.json")
+[[ "$rc/$rc2/$rc3" == 0/0/0 && "$out" == 'approved=yes at_once=2 parts=api,ui' && "$out2" == "$out" && "$out3" == 'added=api-2' \
+  && "$added" == '[2,["api","ui"],{"api-2":"redo of api"},"number"]' && "$last" == '[2,["api"],{}]' ]] \
+  && ok 'OS20 最後に OK をもらった一覧だけを有効にする' || fail "OS20 ($out / $out2 / $out3 / $added / $last)"
+teardown
+
+for mode in both neither no-reason with-limit high decimal invalid duplicate directory unreadable unmarked unconfigured part missing empty no-approval; do
+  setup; divided_task "$SD"
+  args=(--parts api); expected=2; reason=""
+  case "$mode" in
+    both) args+=(--add ui --why why);;
+    neither) args=(--status-dir "$SD");;
+    no-reason) args=(--add ui);;
+    with-limit) args=(--add ui --why why --at-once 2);;
+    high) args+=(--at-once 5);;
+    decimal) args+=(--at-once 1.5);;
+    invalid) args=(--parts api,../ui);;
+    duplicate) args=(--parts api,api);;
+    directory) args+=(--status-dir "$SD/division.md");;
+    unreadable) echo bad > "$SD/workers.json";;
+    unmarked) jq 'del(.split)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    unconfigured) jq 'del(.part_config)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    part) jq '.part_of="/tmp/parent"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+    missing) rm "$SD/division.md";;
+    empty) : > "$SD/division.md";;
+    no-approval) args=(--add ui --why why); echo bad > "$SD/division.json";;
+  esac
+  case "$mode" in
+    unreadable|unmarked|unconfigured|part) expected=1; reason='is not a divided task';;
+    missing|empty) expected=1; reason='division.md is missing or empty';;
+    no-approval) expected=1; reason='the user has not agreed to a division yet';;
+  esac
+  cp "$SD/division.json" "$SD/before"
+  out=$(record_division "${args[@]}"); rc=$?
+  [[ "$rc" -eq "$expected" && "$out" == *"$reason"* ]] && cmp -s "$SD/division.json" "$SD/before" \
+    && ok "OS20 $mode は記録を変えない" || fail "OS20 $mode ($out)"
+  teardown
+done
+
+
+setup; divided_task "$SD"; full_part "$SD" api planned
+out=$(st parts --status-dir "$SD" 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'part=api state=planned merged=no open=-'* ]] \
+  && ok 'OS21 実装を待っている計画を表示する' || fail "OS21 ($out)"
+teardown
+
 echo "---"; echo "failures: $fails"; exit "$fails"

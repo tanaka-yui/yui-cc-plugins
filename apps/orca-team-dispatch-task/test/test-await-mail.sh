@@ -93,4 +93,66 @@ setup; rm -f "$ORCA_STUB_DIR/orchestration_check.hook"; echo 1 > "$ORCA_STUB_DIR
 verdict 1 >/dev/null 2>&1; rc=$?
 [[ "$rc" -eq 1 ]] && ok "AM8 transport 障害は 1" || fail "AM8 (rc=$rc)"; teardown
 
+
+# shellcheck source=test/lib/parts-fixture.sh
+source "$P/test/lib/parts-fixture.sh"
+setup; nested_orca; SD="$ORCA_STUB_DIR/task"; split_task "$SD" exec
+split_await() { node "$A" --terminal "${1:-term_w}" --subject "review-verdict: round $2" --subject 'review-skipped:' --parts-of "$SD"; }
+mail sibling status term_api_review dispatch:ctx_api 'review-verdict: round 1'
+out=$(split_await term_w 1 2>/dev/null)
+mail old status term_r run:run_n 'review-verdict: round 1'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+got=$(split_await term_w 1 2>/dev/null)
+[[ "$out" == waiting && "$got" == 'review-verdict: round 1' ]] && ok "AM9 まとめ役に来た既読の判定だけ読む" || fail "AM9 ($out/$got)"
+out=$(split_await term_new 2 2>/dev/null)
+mail new status term_r run:run_n 'review-verdict: round 2'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+got=$(split_await term_new 2 2>/dev/null)
+jq -c 'if .id=="new" then .sequence=1 else . end' "$ORCA_STUB_DIR/inbox.jsonl" > "$ORCA_STUB_DIR/inbox.tmp"
+mv "$ORCA_STUB_DIR/inbox.tmp" "$ORCA_STUB_DIR/inbox.jsonl"
+early=$(split_await term_new 2 2>/dev/null)
+[[ "$out" == waiting && "$got" == 'review-verdict: round 2' && "$early" == "$got" ]] \
+  && ok "AM10 判定の到着順に関係なく前の子の判定を飛ばす" || fail "AM10 ($out/$got/$early)"
+rm "$SD/parts.json"; : > "$ORCA_STUB_DIR/calls.log"
+mail early status term_r dispatch:ctx_x 'review-verdict: round 3'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(split_await term_w 3 2>/dev/null)
+[[ "$out" == 'review-verdict: round 3' ]] && grep -c -- 'inbox --terminal dispatch:ctx_x' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c -- 'inbox --terminal run:' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "AM11 Run ができる前の既読を読む" || fail "AM11 ($out)"
+mail skip status term_p dispatch:ctx_x 'review-skipped: round 4'
+mail later status term_r dispatch:ctx_x 'review-verdict: round 4'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(split_await term_w 4 2>/dev/null)
+[[ "$out" == 'review-skipped: round 4' ]] && ok "AM12 先に届いた知らせを返す" || fail "AM12 ($out)"
+teardown
+
+setup; msgs 'review-plan: round 1' 'review-plan: round 3' 'review-plan: round 10' > "$ORCA_STUB_DIR/peek.json"
+out=$(node "$A" --terminal term_r --subject 'review-plan: round 2' --subject 'abort-reviewer:' --or-later 2>/dev/null)
+[[ "$(head -1 <<<"$out")" == 'review-plan: round 10' ]] && ok "AM13 新しい番号を待てる" || fail "AM13 ($out)"
+teardown
+
+for mode in earlier abort exact; do
+  setup
+  flags=(--or-later)
+  expected=waiting
+  case "$mode" in
+    earlier) msgs 'review-plan: round 1' > "$ORCA_STUB_DIR/peek.json";;
+    abort) msgs 'abort-reviewer: done' > "$ORCA_STUB_DIR/peek.json"; expected='abort-reviewer: done';;
+    exact) msgs 'review-plan: round 3' > "$ORCA_STUB_DIR/peek.json"; flags=();;
+  esac
+  out=$(node "$A" --terminal term_r --subject 'review-plan: round 2' --subject 'abort-reviewer:' "${flags[@]+"${flags[@]}"}" 2>/dev/null); rc=$?
+  [[ "$rc" -eq 0 && "$(head -1 <<<"$out")" == "$expected" ]] \
+    && ok "AM13 $mode の応答を判定" || fail "AM13 $mode ($out)"
+  teardown
+done
+
+
+setup; msgs 'review-skipped: round 1' 'review-verdict: round 1' > "$ORCA_STUB_DIR/peek.json"
+out=$(node "$A" --terminal term_r --subject 'review-verdict: round 1' --subject 'review-skipped:' 2>/dev/null)
+[[ "$(head -1 <<<"$out")" == 'review-skipped: round 1' ]] \
+  && ! grep -c '^orchestration inbox' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "AM11・AM12 従来の受信箱と到着順を保つ" || fail "AM11・AM12 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

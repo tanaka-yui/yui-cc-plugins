@@ -11,25 +11,43 @@ import { awaitingSince, fileMtime, workerLastChange } from '../lib/awaiting.ts'
 import { die, log } from '../lib/cli.ts'
 import { startIncomplete } from '../lib/dispatch.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
+import { allMail } from '../lib/inbox.ts'
 import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson } from '../lib/json.ts'
 import { materialize, parseEnvelope } from '../lib/mail-artifacts.ts'
 import { MAIL_ENVELOPE_MAX_BYTES } from '../lib/mail-spec.ts'
 import { repoTargets, roleWorktrees } from '../lib/multi-repo.ts'
 import {
   dispatchSettled,
+  failureDetail,
+  type OrcaResult,
   orcaBin,
+  receiptArray,
   receiptOk,
   runOrca,
+  workerEnded,
   workerState,
   workerStateClass,
   workerTerminal,
 } from '../lib/orca.ts'
+import {
+  confirmStop,
+  coordinatorHandle,
+  holdParts,
+  isSplit,
+  type PartState,
+  partDirs,
+  partOf,
+  partState,
+  SEEN_FILE,
+  stopState,
+} from '../lib/parts.ts'
 import { fetchBranch, remoteHead } from '../lib/remote-branch.ts'
 import { envCount, nowSeconds, runNode, sleepSeconds } from '../lib/sys.ts'
 import { switchCommand } from '../lib/terminals.ts'
+import { BUILDING_FILE, plansOnly, weightOf } from '../lib/weight.ts'
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const NAME = 'orca-wait'
@@ -60,6 +78,7 @@ type State = {
   noted: Set<string>
   unknown: { type: string; task: string; dispatch: string; batch: string }
   held: string
+  parts: { taskDir: string; rows: Json[] } | null
 }
 const string = (value: Json | undefined): string => asString(value) ?? ''
 const object = (value: Json | undefined): JsonObject => asObject(value) ?? {}
@@ -100,16 +119,27 @@ const nonempty = (file: string): boolean => {
 //   1 つの dir の 2 役でも同じ事故である）。idx_of は先頭しか返さない
 //   ので、batch は 1 つ目だけに記録されたまま ack される。2 つ目は永久に settle せず
 //   receipt も残らない。他の identity 不一致と同じく **開始時に閉じる**
-const loadRoles = (statusDirs: string[]): Expected => {
-  let parent = ''
-  let run = ''
+const loadRoles = (statusDirs: string[], parts?: { run: string; parent: string }): Expected => {
+  let parent = parts?.parent ?? ''
+  let run = parts?.run ?? ''
   const entries: Entry[] = []
   for (const statusDir of statusDirs) {
     if (!readable(join(statusDir, 'run.json')) || !readable(join(statusDir, 'workers.json'))) {
-      die(NAME, `cannot read the dispatch state in ${statusDir}`)
+      if (!parts) die(NAME, `cannot read the dispatch state in ${statusDir}`)
+      log(NAME, `skipping unreadable part record in ${statusDir}`)
+      continue
     }
     const currentParent = string(get(read(statusDir, 'run.json'), 'parent_handle'))
     const currentRun = string(get(read(statusDir, 'run.json'), 'run_id'))
+    if (
+      parts &&
+      (currentParent !== parts.parent ||
+        currentRun !== parts.run ||
+        !asObject(get(read(statusDir, 'workers.json'), 'roles')))
+    ) {
+      log(NAME, `skipping unreadable part record in ${statusDir}`)
+      continue
+    }
     if (currentParent === '' || currentRun === '') die(NAME, `the dispatch identity is incomplete in ${statusDir}`)
     if (parent !== '' && parent !== currentParent) die(NAME, 'the status dirs do not share one parent terminal')
     if (run !== '' && run !== currentRun) die(NAME, 'the status dirs do not share one Run')
@@ -119,15 +149,18 @@ const loadRoles = (statusDirs: string[]): Expected => {
       const task = string(get(roles[role], 'task'))
       const dispatch = string(get(roles[role], 'dispatch'))
       if (task === '' && dispatch === '') continue
-      if (task === '' || dispatch === '')
-        die(NAME, `the dispatch identity is incomplete for role '${role}' in ${statusDir}`)
+      if (task === '' || dispatch === '') {
+        if (!parts) die(NAME, `the dispatch identity is incomplete for role '${role}' in ${statusDir}`)
+        log(NAME, `skipping the incomplete dispatch record for ${role} in ${statusDir}`)
+        continue
+      }
       if (entries.some((entry) => entry.task === task && entry.dispatch === dispatch)) {
         die(NAME, `the same dispatch is named twice (task '${task}' dispatch '${dispatch}')`)
       }
       entries.push({ statusDir, role, task, dispatch })
       found = true
     }
-    if (!found) die(NAME, `no dispatched role is recorded in ${statusDir}`)
+    if (!found && !parts) die(NAME, `no dispatched role is recorded in ${statusDir}`)
     parent = currentParent
     run = currentRun
   }
@@ -262,8 +295,7 @@ const storedOutcome = (statusDir: string, role: string): string | null => {
   }
   return matches.length === 0 ? '' : (String(matches[0]).split('|')[3] ?? '')
 }
-const isStopped = (statusDir: string, role: string): boolean =>
-  existsSync(join(statusDir, 'roles', role, 'stopped.json'))
+const isStopped = (statusDir: string, role: string): boolean => stopState(statusDir, role) === 'stopped'
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **ユーザーが止めた役は決着済みとして扱う**（`orca-stop.ts`）。止めた端末は閉じてあり、
 //   worker_done は二度と来ない。**receipt が在ればそれが優先する**（閉じる直前に送られた場合）。
@@ -273,7 +305,11 @@ const roleOutcome = (statusDir: string, role: string): string | null => {
 }
 // 停滞の時計の起点。人とのやりとり（human.json）は親が書くが、4-2 の例外として数える
 const taskLastChange = (statusDir: string): number =>
-  Math.max(workerLastChange(statusDir), fileMtime(join(statusDir, 'human.json')))
+  Math.max(
+    workerLastChange(statusDir),
+    fileMtime(join(statusDir, 'human.json')),
+    fileMtime(join(statusDir, BUILDING_FILE)),
+  )
 // 端末で人の答えを待つ役のうち最も新しく尋ねたもの（判定は lib/awaiting.ts の awaitingSince）
 const awaitingUser = (statusDir: string): { role: string; at: number } | null => {
   let roles: string[] = []
@@ -327,6 +363,8 @@ const dispatchedRoles = (statusDir: string): string[] =>
     .map(([role]) => role)
 const integrationRoleOf = (statusDir: string): string =>
   string(get(read(statusDir, 'workers.json'), 'integration_role')) || 'design'
+const outcomeRoleOf = (statusDir: string, onlyPlan = plansOnly(statusDir)): string =>
+  onlyPlan ? 'design' : integrationRoleOf(statusDir)
 const roleSettled = (statusDir: string, role: string): boolean => (roleOutcome(statusDir, role) ?? '') !== ''
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **成果が載る見込みの無くなったタスクは失敗で決着する。**作る役（design / exec）を
@@ -341,8 +379,12 @@ const taskGivenUp = (statusDir: string): boolean => {
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **成果を載せる役がまだ起動されていなければ決着していない**（Step 3.5 の飛ばし）
 const taskSettled = (statusDir: string): boolean => {
+  if (partOf(statusDir)) {
+    const part = partState(statusDir)
+    if (part.state !== 'unreadable' && part.notUsed && part.open.length === 0) return true
+  }
   if (!dispatchedRoles(statusDir).every((role) => roleSettled(statusDir, role))) return false
-  return taskGivenUp(statusDir) || roleSettled(statusDir, integrationRoleOf(statusDir))
+  return taskGivenUp(statusDir) || roleSettled(statusDir, outcomeRoleOf(statusDir))
 }
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ 依頼側がまだ待っている = dispatch が在り、receipt も stopped.json も無い（orca-stop.ts の waiting と同じ問い）
@@ -356,8 +398,7 @@ const roleWaiting = (statusDir: string, role: string): boolean =>
 //
 // ★ 起動されていない成果の役を知らせるのは、起動済みの役が全部決着してから（計画役がまだ
 //   働いている間に Step 3.5 へ送らない）
-const stallLines = (statusDir: string, idleMin: number): string[] => {
-  const slug = basename(statusDir)
+const stallLines = (statusDir: string, idleMin: number, slug = basename(statusDir)): string[] => {
   const lines = [`stalled task=${slug} status_dir=${statusDir} idle_min=${idleMin}`]
   let open = false
   for (const role of dispatchedRoles(statusDir)) {
@@ -374,7 +415,7 @@ const stallLines = (statusDir: string, idleMin: number): string[] => {
     lines.push(`stalled_role task=${slug} role=${role} phase=${phase} terminal=${terminal}`)
   }
   if (!open) {
-    const integrationRole = integrationRoleOf(statusDir)
+    const integrationRole = outcomeRoleOf(statusDir)
     if (
       string(get(read(statusDir, 'workers.json'), 'roles', integrationRole, 'dispatch')) === '' &&
       !taskGivenUp(statusDir)
@@ -400,6 +441,11 @@ const checkStall = (state: State): boolean => {
     const current = object(read(statusDir, 'stall.json'))
     const snoozed = typeof current.snoozed_at === 'number' ? current.snoozed_at : 0
     if (snoozed > last) last = snoozed
+    const parts = isSplit(statusDir) ? partDirs(statusDir).map(partState) : []
+    for (const child of parts) {
+      const snoozed = get(read(child.dir, 'stall.json'), 'snoozed_at')
+      last = Math.max(last, taskLastChange(child.dir), typeof snoozed === 'number' ? snoozed : 0)
+    }
     if (now - last < state.stallSeconds) {
       if (Object.hasOwn(current, 'detected_at')) {
         const next = { ...current }
@@ -410,13 +456,19 @@ const checkStall = (state: State): boolean => {
       continue
     }
     const idle = Math.floor((now - last) / 60)
+    const lines = () => [
+      ...stallLines(statusDir, idle),
+      ...parts.flatMap((child) =>
+        child.open.length > 0 ? stallLines(child.dir, idle, `${basename(statusDir)}/${child.slug}`) : [],
+      ),
+    ]
     if (state.onStall === 'ask') {
-      process.stdout.write(`${stallLines(statusDir, idle).join('\n')}\n`)
+      process.stdout.write(`${lines().join('\n')}\n`)
       found = true
       continue
     }
     if (Object.hasOwn(current, 'detected_at')) continue
-    for (const line of stallLines(statusDir, idle)) log(NAME, line)
+    for (const line of lines()) log(NAME, line)
     if (!write(statusDir, 'stall.json', { ...current, detected_at: now, idle_min: idle })) {
       log(NAME, `could not record the stall in ${statusDir}/stall.json`)
     }
@@ -465,6 +517,26 @@ const reviewState = (statusDir: string, role: string): string => {
 //
 // ★ **review 役を例外にしない**（spec 10-4）。例外にすると findings の受理時点が
 //   未定義のまま端末が閉じられ、欠落に誰も気づかない。
+const unfinishedParts = (taskDir: string, requireMerge: boolean): string => {
+  const reasons: string[] = []
+  const parts = partDirs(taskDir).map(partState)
+  for (const child of parts) {
+    const roles = object(get(read(child.dir, 'workers.json'), 'roles'))
+    const started = Object.values(roles).some((role) => string(get(role, 'task')) || string(get(role, 'dispatch')))
+    const reason =
+      child.state === 'unreadable'
+        ? 'its record cannot be read'
+        : child.open.length > 0
+          ? `still open: ${child.open.join(', ')}`
+          : started && !child.merged && !child.notUsed
+            ? `${child.state}, neither merged nor recorded as not used`
+            : ''
+    if (reason) reasons.push(`${child.slug} (${reason})`)
+  }
+  if (reasons.length)
+    return `the parts are not finished: ${reasons.join(', ')}; finish them as split-guide.md describes, then offer again`
+  return requireMerge && !parts.some((part) => part.merged) ? 'no part has been merged' : ''
+}
 const verifyRole = (statusDir: string, role: string): string => {
   const roleDir = join(statusDir, 'roles', role)
   if (role === 'design') {
@@ -498,7 +570,10 @@ const verifyRole = (statusDir: string, role: string): string => {
     }
     if (!found && !nonempty(join(roleDir, 'result.md'))) return 'neither findings nor result.md exist'
   } else if (!nonempty(join(roleDir, 'result.md'))) return 'result.md is missing or empty'
-  return ''
+  const divides = weightOf(statusDir) === 'divide'
+  return role === integrationRoleOf(statusDir) && (divides || isSplit(statusDir))
+    ? unfinishedParts(statusDir, divides)
+    : ''
 }
 // 移植元の理由（bin/orca-wait.sh）:
 // ★ **相 4a / 4b。**受理も差し戻しも **同じ active な Dispatch** へ返す。別の宛先へ送ると
@@ -578,6 +653,7 @@ const wakeRole = (statusDir: string, role: string): void => {
 const rewakeStalled = (state: State): void => {
   for (const entry of state.expected.entries) {
     if ((roleOutcome(entry.statusDir, entry.role) ?? '') !== '') continue
+    if (stopState(entry.statusDir, entry.role) === 'stopping') continue
     if (string(get(read(entry.statusDir, `roles/${entry.role}/completion.json`), 'phase')) !== 'merge_ready_sent')
       continue
     let last = 0
@@ -609,6 +685,11 @@ const deliveredNormally = (messages: Json[], task: string, dispatch: string): bo
   })
 // 受信箱全体（後ろの batch を含む）を --peek で覗く。cursor は動かさない。覗けなければ null
 const queuedNormally = (state: State, task: string, dispatch: string): boolean | null => {
+  if (state.parts) {
+    const rows = allMail(['--run', state.expected.run])
+    const messages = rows && unreadPartRows(state, rows)
+    return messages === null ? null : deliveredNormally(messages, task, dispatch)
+  }
   const peeked = runOrca([
     'orchestration',
     'check',
@@ -684,6 +765,34 @@ const queuedNormally = (state: State, task: string, dispatch: string): boolean |
 //   batch は処理する前に各 status dir の pending-batch.json へ残し、最後まで処理し切ってから消す。次の drain
 //   （起動し直した待機も）は Orca より先にそれを読む — 止まった batch がもう一度読まれる、という元の挙動に戻る
 const PENDING = 'pending-batch.json'
+// ★ **親端末が入れ替わったことを、rc だけの診断で終わらせない。**親の会話が再開されて端末の handle が変わると、記録した
+//   handle への check を Orca は `stable_pane_required`（閉じた端末）か `consumer_fenced`（別の端末が Run を引き継いだ）で
+//   断る。2026-12-13 の weight-and-split-ask では「check --wait failed (rc=1)」としか出ず、原因を Orca に手で尋ねて
+//   初めて分かった。この 3 つの code のときだけ、理由と引き継ぎの入口（orca-rebind.ts）を言う
+const REBIND = join(HERE, 'orca-rebind.ts')
+const PARENT_GONE = ['stable_pane_required', 'terminal_handle_stale', 'consumer_fenced']
+const sayParentGone = (state: State, failed: OrcaResult): void => {
+  if (!PARENT_GONE.includes(string(get(failed.json, 'error', 'code')))) return
+  log(
+    NAME,
+    `Orca refuses the parent terminal ${state.expected.parent} recorded in run.json (${failureDetail(failed)}); it was closed or replaced`,
+  )
+  log(
+    NAME,
+    `  to carry on from the Orca terminal you are in, run: node ${REBIND} ${state.statusDirs.map((dir) => `--status-dir ${dir}`).join(' ')}`,
+  )
+}
+// ★ **Run を引き継ぐ前に受け取った batch は、もう ack できない。**`run-use` は Run の consumer generation を上げ、
+//   Orca は前の generation の Delivery への ack を `consumer_fenced` で断り続ける（Orca 1.4.306 の実装と、2026-12-13 の
+//   実機: 引き継いだあとの待機が、置き換え済みの dispatch の escalation 3 件だけの batch で exit 4 を繰り返した）。
+//   その batch は受け取った時点で既読になっていて、中身はここまでで処理し切っている。ack は要らないので、
+//   **この待機の親端末が今の coordinator だと Orca が言うときだけ**捨てて進む。coordinator が別の端末なら、fence されて
+//   いるのはこの待機のほうなので進まない
+const ackFenced = (state: State, ack: OrcaResult): boolean => {
+  if (string(get(ack.json, 'error', 'code')) !== 'consumer_fenced') return false
+  const shown = runOrca(['orchestration', 'run-show', '--id', state.expected.run, '--json'])
+  return receiptOk(shown) && string(get(shown.json, 'result', 'run', 'coordinator_handle')) === state.expected.parent
+}
 const pendingBatch = (state: State): JsonObject | null => {
   for (const statusDir of state.statusDirs) {
     const saved = asObject(read(statusDir, PENDING))
@@ -713,7 +822,7 @@ const settleEntry = (entry: Entry, outcome: string): 0 | 1 | 2 => {
     const recorded = recordOutcome(entry.statusDir, entry.task, entry.dispatch, outcome)
     if (recorded !== 0) return recorded
   }
-  if (isStopped(entry.statusDir, entry.role)) return 0
+  if (stopState(entry.statusDir, entry.role) !== '') return 0
   const retained = runOrca(['orchestration', 'worker-retain', '--dispatch', entry.dispatch, '--json'])
   if (get(retained.json, 'ok') !== true) {
     log(NAME, `worker-retain receipt was not ok for dispatch '${entry.dispatch}'; the batch is not acknowledged`)
@@ -749,6 +858,10 @@ const settleEntry = (entry: Entry, outcome: string): 0 | 1 | 2 => {
 // 止まった batch の調べ方。pending-batch.json と、既読も含めた Run のメールボックス
 //   （`--peek` は未読しか返さないので、待機が受け取った batch はもう見えない）
 const inspectBatch = (state: State): void => {
+  if (state.parts) {
+    log(NAME, `inspect: ${orcaBin()} orchestration inbox --run ${state.expected.run} --json`)
+    return
+  }
   log(NAME, `it is kept in ${PENDING} of each status dir and is read again by the next wait. Inspect with:`)
   log(NAME, `  cat ${join(state.statusDirs[0] ?? '', PENDING)}`)
   log(NAME, `  ${orcaBin()} orchestration inbox --terminal run:${state.expected.run} --limit 20 --full --json`)
@@ -926,9 +1039,116 @@ const relayReview = (state: State, sender: Entry, message: JsonObject): boolean 
   mkdirSync(join(sender.statusDir, 'roles', sender.role), { recursive: true })
   return write(sender.statusDir, file, [...done, id])
 }
+const seenIds = (taskDir: string): string[] | null => {
+  if (!existsSync(join(taskDir, SEEN_FILE))) return []
+  const rows = array(read(taskDir, SEEN_FILE))
+  if (!rows?.every((id): id is string => typeof id === 'string' && id !== '')) return null
+  return rows
+}
+const unreadPartRows = (state: State, rows: Json[]): Json[] | null => {
+  if (!state.parts) return null
+  const ids = seenIds(state.parts.taskDir)
+  if (!ids) return null
+  const seen = new Set(ids)
+  return rows.filter(
+    (row) => get(row, 'to_handle') === `run:${state.expected.run}` && !seen.has(string(get(row, 'id'))),
+  )
+}
+const takePartsMail = (state: State): Json[] | null => {
+  if (!state.parts) return null
+  const { run, parent } = state.expected
+  const consumed = new Set<string>()
+  while (true) {
+    const result = runOrca(['orchestration', 'check', '--terminal', parent, '--run', run, '--json'])
+    const rows = receiptArray(result, 'messages')
+    if (!rows) {
+      log(NAME, `could not clear unread mail of Run ${run}`)
+      return null
+    }
+    if (rows.length === 0) break
+    for (const row of rows) {
+      const id = string(get(row, 'id'))
+      if (!id || consumed.has(id)) {
+        log(NAME, `check returned the same or missing message id in Run ${run}; it did not clear unread mail`)
+        return null
+      }
+      consumed.add(id)
+    }
+  }
+  const rows = allMail(['--run', run])
+  const messages = rows && unreadPartRows(state, rows)
+  if (!rows || !messages || messages.some((row) => !string(get(row, 'id')))) {
+    log(NAME, `cannot read the whole mailbox of Run ${run}; nothing in it was marked as handled`)
+    return null
+  }
+  state.parts.rows = rows
+  return messages
+}
+const markSeen = (state: State, rows: Json[]): boolean => {
+  if (!state.parts) return false
+  if (rows.length === 0) return true
+  const record = seenIds(state.parts.taskDir)
+  return (
+    record !== null &&
+    write(state.parts.taskDir, SEEN_FILE, [...new Set([...record, ...rows.map((row) => string(get(row, 'id')))])])
+  )
+}
+
+const messagePayload = (message: Json): JsonObject | null => {
+  const payload = get(message, 'payload')
+  return asObject(typeof payload === 'string' ? parseJson(payload) : payload)
+}
+const partMail = (state: State, message: Json, payload: JsonObject | null): boolean => {
+  if (!state.parts) return false
+  const dispatch = string(get(payload, 'dispatchId'))
+  const ownRoles = object(get(read(state.parts.taskDir, 'workers.json'), 'roles'))
+  if (dispatch) return Object.values(ownRoles).every((role) => get(role, 'dispatch') !== dispatch)
+  const from = string(get(message, 'from_handle'))
+  return (
+    from !== '' &&
+    state.expected.entries.some(
+      (entry) => get(read(entry.statusDir, 'workers.json'), 'roles', entry.role, 'terminal') === from,
+    )
+  )
+}
+
+const openQuestions = (state: State): { entry: Entry; id: string; body: string }[] => {
+  if (!state.parts) return []
+  const rows = state.parts.rows
+  const answers = new Set<string>()
+  for (const row of rows) {
+    // Orca は休んでいるまとめ役に代わり「未回答」と通知する。実際の返事とは区別する。
+    if (string(get(row, 'body')).includes('Decide it yourself and say what you chose when you report.')) continue
+    const thread = string(get(row, 'thread_id'))
+    if (thread) answers.add(`${get(row, 'to_handle')}|${thread}`)
+  }
+  const questions: { entry: Entry; id: string; body: string }[] = []
+  for (const row of rows) {
+    if (get(row, 'type') !== 'question' || get(row, 'to_handle') !== `run:${state.expected.run}`) continue
+    const payload = messagePayload(row)
+    const index = indexOf(state, string(get(payload, 'taskId')), string(get(payload, 'dispatchId')))
+    const entry = state.expected.entries[index]
+    const id = string(get(row, 'id'))
+    if (
+      !entry ||
+      !id ||
+      roleSettled(entry.statusDir, entry.role) ||
+      stopState(entry.statusDir, entry.role) ||
+      answers.has(`dispatch:${entry.dispatch}|${id}`)
+    )
+      continue
+    questions.push({ entry, id, body: string(get(row, 'body')) })
+  }
+  return questions
+}
+
 const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
-  let result = pendingBatch(state)
-  if (result !== null) {
+  let result = state.parts ? null : pendingBatch(state)
+  if (state.parts) {
+    const messages = takePartsMail(state)
+    if (!messages) return 2
+    result = { messages, deliveryId: state.expected.run }
+  } else if (result !== null) {
     if (string(result.deliveryId) !== state.held) {
       log(
         NAME,
@@ -947,11 +1167,13 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     ])
     if (checked.rc !== 0) {
       log(NAME, `check failed (rc=${checked.rc}); the batch is not acknowledged`)
+      sayParentGone(state, checked)
       return 2
     }
     result = asObject(get(checked.json, 'result'))
     if (!receiptOk(checked) || result === null) {
       log(NAME, 'check receipt was not ok; the batch is not acknowledged')
+      sayParentGone(state, checked)
       return 2
     }
     // ★ **別の Run の batch をこの Run の記録に混ぜない。**`--run` を付ける前は、同じ親端末から 2 つ目の Run を
@@ -980,13 +1202,13 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     log(NAME, 'check receipt messages are invalid; the batch is not acknowledged')
     return 2
   }
-  if (messages.length === 0) return 0
+  if (messages.length === 0 && !state.parts) return 0
   const batch = string(result.deliveryId)
   if (batch === '') {
     log(NAME, 'a non-empty batch has no deliveryId')
     return 1
   }
-  if (batch !== state.held) {
+  if (!state.parts && batch !== state.held) {
     state.held = batch
     if (!keepBatch(state, result)) {
       log(NAME, `could not keep batch ${batch} in ${PENDING}; it is read now, but is lost if this wait stops on it`)
@@ -998,8 +1220,11 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     const message = object(rawMessage)
     const type = string(message.type)
     if (type === 'heartbeat') continue
-    const rawPayload = message.payload
-    const payload = asObject(typeof rawPayload === 'string' ? parseJson(rawPayload) : rawPayload)
+    const payload = messagePayload(message)
+    if (state.parts && !partMail(state, message, payload)) {
+      log(NAME, `left ${string(message.id)} (${string(message.subject)}) for its own reader`)
+      continue
+    }
     // ★ **worker が run 宛てに送る status は知らせであって決着ではない。**payload を持たないのが普通で、
     //   2026-11-03、logi-app の design が依頼者からの追加依頼を知らせたとき「handles only worker_done」の exit 1 になり、
     //   pending-batch.json の batch を読み直すたびに同じ所で止まった。中身を表示して既読にし、待ち続ける。
@@ -1102,6 +1327,7 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
       const index = resolved.index
       const entry = state.expected.entries[index]
       if (entry === undefined) return 1
+      if (state.parts) continue
       const id = string(message.id)
       const body = string(message.body)
       const prior = array(read(entry.statusDir, 'questions.json')) ?? []
@@ -1140,10 +1366,15 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
       const index = resolved.index
       const entry = state.expected.entries[index]
       if (entry === undefined) return 1
-      if (isStopped(entry.statusDir, entry.role)) {
+      if (stopState(entry.statusDir, entry.role) !== '') {
         log(NAME, `ignoring merge_ready from ${entry.role} (dispatch ${dispatch}): the user stopped it`)
         continue
       }
+      if (
+        (state.parts || isSplit(entry.statusDir)) &&
+        (roleSettled(entry.statusDir, entry.role) || deliveredNormally(messages, entry.task, entry.dispatch))
+      )
+        continue
       const subject = string(message.subject)
       const nonce = subject.match(/^merge_ready: *(.*)/)?.[1] || string(payload.nonce)
       if (!nonce) {
@@ -1167,6 +1398,14 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
         const offered = mailOffer(state, entry, nonce, string(message.body))
         if (offered !== 0) return offered
         continue
+      }
+      if (state.parts || isSplit(entry.statusDir)) {
+        const shown = runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
+        if (!receiptOk(shown)) {
+          log(NAME, `cannot check whether dispatch '${dispatch}' is still open; the offer will be read again`)
+          return 2
+        }
+        if (workerEnded(shown.json)) continue
       }
       const reason = verifyRole(entry.statusDir, entry.role)
       if (reason === '') {
@@ -1300,6 +1539,13 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
       }
     }
   }
+  if (state.parts) {
+    if (!markSeen(state, messages)) {
+      log(NAME, `could not write ${SEEN_FILE}; the mailbox will replay`)
+      return 2
+    }
+    return 0
+  }
   const ack = runOrca([
     'orchestration',
     'check',
@@ -1311,12 +1557,22 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
     batch,
     '--json',
   ])
+  if (ackFenced(state, ack)) {
+    log(
+      NAME,
+      `batch ${batch} was taken before this terminal took Run ${state.expected.run} over, so Orca no longer accepts its acknowledgement; it is fully handled and already read, dropping it`,
+    )
+    dropBatch(state)
+    return 0
+  }
   if (ack.rc !== 0) {
     log(NAME, 'ack transport failed; the batch will replay')
+    sayParentGone(state, ack)
     return 2
   }
   if (!receiptOk(ack)) {
     log(NAME, 'ack receipt was not ok; the batch will replay')
+    sayParentGone(state, ack)
     return 2
   }
   dropBatch(state)
@@ -1328,11 +1584,37 @@ const drain = (state: State): 0 | 1 | 2 | 6 | 7 => {
 //   dispatch を足す。ack していない以上 batch はキューの先頭に残っているので、期待集合を
 //   読み直してもう一度 drain すれば、そのまま処理できる。
 //   **読み直しても集合が変わらなければ、それは本当に未知である** — そこで初めて止まる。
+const reloadParts = (state: State): void => {
+  if (!state.parts) return
+  const dirs = partDirs(state.parts.taskDir)
+  const roles = loadRoles(dirs, state.expected)
+  state.expected = roles
+  state.statusDirs = dirs
+}
 const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
+  reloadParts(state)
   let result = drain(state)
+  if (result === 0 && state.parts) {
+    const questions = openQuestions(state)
+    for (const { entry, id, body } of questions) {
+      log(NAME, `${entry.role} of ${basename(entry.statusDir)} is asking:`)
+      log(NAME, `  ${body}`)
+      log(
+        NAME,
+        'you coordinate this part. Answer from division.md and the code. If only the user can decide, ask the user first. Use the reply command below.',
+      )
+      const { parent, run } = state.expected
+      log(
+        NAME,
+        `  ORCA_TERMINAL_HANDLE=${parent} ${orcaBin()} orchestration reply --id ${id} --body '<your answer>' --from ${parent} --run ${run}`,
+      )
+    }
+    if (questions.length > 0) return 6
+  }
   if (result !== 7) return result
   const previous = rolesKey(state)
-  state.expected = loadRoles(state.statusDirs)
+  if (state.parts) reloadParts(state)
+  else state.expected = loadRoles(state.statusDirs)
   if (rolesKey(state) !== previous) {
     log(NAME, 'a dispatch was added after this wait started; reloaded the role set from workers.json')
     result = drain(state)
@@ -1376,16 +1658,25 @@ const drainBatch = (state: State): 0 | 1 | 2 | 6 => {
 // ★ **全役が決着したのに集約できない理由は、1 回だけ言う。**黙って回ると、待っているのか詰まっているのかを
 //   外から見分けられない
 type Outcome = 'succeeded' | 'failed' | 'unstarted'
-const settleDir = (state: State, statusDir: string): { outcome: Outcome | null; reason: string } => {
+const settleDir = (
+  state: State,
+  statusDir: string,
+  onlyPlan: boolean,
+  part: PartState | null,
+): { outcome: Outcome | null; reason: string } => {
   const pending = { outcome: null, reason: '' }
+  if (part?.notUsed && part.open.length === 0) return { outcome: 'succeeded', reason: '' }
+  // 設計役が未起動か計画が済んでいれば、相方を待つレビュー役の決着より先に次の起動を促す。
+  if (part && !part.notUsed && (part.state === 'planned' || part.state === 'not_started'))
+    return { outcome: 'unstarted', reason: '' }
   const mine = state.expected.entries.filter((entry) => entry.statusDir === statusDir)
   if (mine.some((entry) => (roleOutcome(entry.statusDir, entry.role) ?? '') === '')) return pending
   if (taskGivenUp(statusDir)) return { outcome: 'failed', reason: '' }
   const slug = basename(statusDir)
-  const role = integrationRoleOf(statusDir)
+  const role = outcomeRoleOf(statusDir, onlyPlan)
   const dispatch = string(get(read(statusDir, 'workers.json'), 'roles', role, 'dispatch'))
   if (dispatch === '') {
-    if (!dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
+    if (part || !dispatchedRoles(statusDir).every((started) => roleSettled(statusDir, started))) return pending
     // design は Step 2 が起こす役で、Step 3.5 の段ではない。段の終わりとは言わず、理由だけを残して待つ
     if (role === 'design') {
       return {
@@ -1411,21 +1702,39 @@ const settleDir = (state: State, statusDir: string): { outcome: Outcome | null; 
   }
   return { outcome: final, reason: '' }
 }
-const aggregate = (state: State): Outcome | null => {
-  const verdicts = state.statusDirs.map((statusDir) => settleDir(state, statusDir))
+type Settlement = { outcome: Outcome; planned: string[]; unstarted: { dir: string; part: PartState | null }[] }
+const aggregate = (state: State): Settlement | null => {
+  const verdicts = state.statusDirs.map((dir) => {
+    const onlyPlan = plansOnly(dir)
+    const part = state.parts ? partState(dir) : null
+    return { dir, onlyPlan, part, ...settleDir(state, dir, onlyPlan, part) }
+  })
+  if (verdicts.some(({ part }) => part?.state === 'unreadable')) return null
   for (const { reason } of verdicts) {
     if (reason === '' || state.noted.has(reason)) continue
     state.noted.add(reason)
     log(NAME, reason)
   }
-  if (verdicts.some((verdict) => verdict.outcome === null)) return null
-  if (verdicts.some((verdict) => verdict.outcome === 'unstarted')) return 'unstarted'
-  return verdicts.some((verdict) => verdict.outcome === 'failed') ? 'failed' : 'succeeded'
+  const unstarted = verdicts.filter((verdict) => verdict.outcome === 'unstarted')
+  if ((!state.parts || unstarted.length === 0) && verdicts.some((verdict) => verdict.outcome === null)) return null
+  const outcome =
+    unstarted.length > 0
+      ? 'unstarted'
+      : verdicts.some((verdict) => verdict.outcome === 'failed')
+        ? 'failed'
+        : 'succeeded'
+  const planned = verdicts
+    .filter((verdict) => verdict.onlyPlan && verdict.outcome === 'succeeded')
+    .map(({ dir }) => dir)
+  return { outcome, planned, unstarted }
 }
 // ★ 段の終わり（9）では集約の outcome= 行を出さない。まだ結末が無いので、起動されていない役を名指しする
-const finish = (state: State, outcome: Outcome): number => {
+const finish = (state: State): number | null => {
+  const ready = aggregate(state)
+  if (!ready) return null
   const lines: string[] = []
   for (const entry of state.expected.entries) {
+    if (state.parts && !roleSettled(entry.statusDir, entry.role)) continue
     // worker_done 後は healthy() の対象外になる。空の端末 ID は決着時にも Orca から補う
     if (string(get(read(entry.statusDir, 'workers.json'), 'roles', entry.role, 'terminal')) === '') {
       const shown = runOrca(['orchestration', 'worker-show', '--dispatch', entry.dispatch, '--json'])
@@ -1437,12 +1746,41 @@ const finish = (state: State, outcome: Outcome): number => {
       `task=${entry.task} role=${entry.role} dispatch=${entry.dispatch} status_dir=${entry.statusDir} outcome=${roleResult}${review}`,
     )
   }
+  // ★ 端末やレビューの照合中に実装が始まることがある。終了コードと planned_task は同じ判定を使う。
+  const settlement = ready.planned.length > 0 ? aggregate(state) : ready
+  if (!settlement) return null
+  const { outcome, planned, unstarted } = settlement
+  for (const statusDir of planned) {
+    lines.push(`planned_task task=${basename(statusDir)} plan=${join(statusDir, 'plan.md')}`)
+  }
   if (outcome === 'unstarted') {
-    for (const statusDir of state.statusDirs) {
-      if (settleDir(state, statusDir).outcome !== 'unstarted') continue
-      lines.push(`unstarted_role task=${basename(statusDir)} role=${integrationRoleOf(statusDir)}`)
+    for (const { dir, part } of unstarted) {
+      lines.push(
+        part
+          ? `unstarted_role task=${part.slug} role=${part.role} state=${part.state}`
+          : `unstarted_role task=${basename(dir)} role=${integrationRoleOf(dir)}`,
+      )
     }
-  } else lines.push(`outcome=${outcome}`)
+  } else {
+    for (const statusDir of state.statusDirs) {
+      if (!isSplit(statusDir)) continue
+      const task = basename(statusDir)
+      let open = false
+      for (const child of partDirs(statusDir).map(partState)) {
+        for (const role of child.open) {
+          open = true
+          lines.push(`running_part task=${task}/${child.slug} role=${role} status_dir=${child.dir}`)
+        }
+        if (child.notUsed) lines.push(`not_used_part task=${task}/${child.slug} why=${child.notUsed}`)
+      }
+      if (open)
+        log(
+          NAME,
+          `${task} has settled but parts of it are still open; ask the user, then stop them with: node ${join(HERE, 'orca-stop.ts')} --status-dir ${statusDir} --role ${integrationRoleOf(statusDir)}`,
+        )
+    }
+    lines.push(`outcome=${outcome}`)
+  }
   process.stdout.write(`${lines.join('\n')}\n`)
   return outcome === 'succeeded' ? 0 : outcome === 'failed' ? 5 : 9
 }
@@ -1504,6 +1842,18 @@ const noteUnconfirmed = (state: State, entry: Entry): void => {
 const healthy = (state: State): boolean => {
   for (const entry of state.expected.entries) {
     if ((roleOutcome(entry.statusDir, entry.role) ?? '') !== '') continue
+    if (stopState(entry.statusDir, entry.role) === 'stopping') {
+      const stop = confirmStop(entry.statusDir, entry.role)
+      if (stop === 'unreadable') return false
+      if (stop === 'open' && !state.noted.has(entry.dispatch)) {
+        state.noted.add(entry.dispatch)
+        log(
+          NAME,
+          `${entry.role} of ${basename(entry.statusDir)} is being stopped, but Orca does not say that its worker ended; run again: node ${join(HERE, 'orca-stop.ts')} --status-dir ${entry.statusDir} --role ${entry.role}`,
+        )
+      }
+      continue
+    }
     const shown = runOrca(['orchestration', 'worker-show', '--dispatch', entry.dispatch, '--json'])
     if (shown.rc !== 0) {
       log(NAME, `worker-show failed (rc=${shown.rc})`)
@@ -1584,6 +1934,7 @@ const positive = (flag: string, value: string): number => {
 //   タイムアウトで解放されるので、待って試し直す。**他の失敗では粘らない。**
 const main = (argv: string[]): number => {
   const statusDirs: string[] = []
+  let partsOf: string | undefined
   let maxWaitsText = String(DEFAULT_MAX_WAITS)
   let timeoutText = String(DEFAULT_TIMEOUT_MS)
   let stallText = String(DEFAULT_STALL_MIN)
@@ -1592,6 +1943,7 @@ const main = (argv: string[]): number => {
     const flag = argv[i]
     if (
       flag === '--status-dir' ||
+      flag === '--parts-of' ||
       flag === '--max-waits' ||
       flag === '--timeout-ms' ||
       flag === '--stall-after-min' ||
@@ -1600,20 +1952,45 @@ const main = (argv: string[]): number => {
       if (i + 1 >= argv.length) die(NAME, `${flag} requires a value`)
       const value = argv[++i] ?? ''
       if (flag === '--status-dir') statusDirs.push(value)
+      if (flag === '--parts-of') partsOf = value
       if (flag === '--max-waits') maxWaitsText = value
       if (flag === '--timeout-ms') timeoutText = value
       if (flag === '--stall-after-min') stallText = value
       if (flag === '--on-stall') onStallText = value
     } else die(NAME, `unknown option: ${flag}`)
   }
-  if (statusDirs.length === 0) die(NAME, '--status-dir is required')
+  if (partsOf !== undefined && statusDirs.length) die(NAME, '--parts-of and --status-dir cannot be combined')
+  if (partsOf === undefined && statusDirs.length === 0) die(NAME, '--status-dir is required')
+  for (const dir of statusDirs) {
+    const taskDir = partOf(dir)
+    if (taskDir) die(NAME, `${dir} is a part; wait for all parts of its task with --parts-of ${taskDir}`)
+  }
   const maxWaits = positive('--max-waits', maxWaitsText)
   const timeoutMs = positive('--timeout-ms', timeoutText)
   const stallMin = positive('--stall-after-min', stallText)
   if (onStallText !== 'ask' && onStallText !== 'report') die(NAME, `--on-stall must be ask or report: ${onStallText}`)
   const onStall = onStallText === 'report' ? 'report' : 'ask'
+  let parts: State['parts'] = null
+  let expected: Expected
+  if (partsOf !== undefined) {
+    const taskDir = resolve(partsOf)
+    if (!partsOf || !isSplit(taskDir) || partOf(taskDir)) return die(NAME, `${taskDir} is not being built in parts`)
+    const dirs = partDirs(taskDir)
+    if (!dirs.some((dir) => dispatchedRoles(dir).length > 0)) return die(NAME, `no part of ${taskDir} has been started`)
+    const owner = coordinatorHandle(taskDir)
+    if ('error' in owner) return die(NAME, owner.error)
+    const record = holdParts(taskDir, owner.handle)
+    if (!record) {
+      log(NAME, 'cannot hold the Run of the parts')
+      return 4
+    }
+    expected = loadRoles(dirs, { run: record.run_id, parent: owner.handle })
+    statusDirs.push(...dirs)
+    parts = { taskDir, rows: [] }
+  } else expected = loadRoles(statusDirs)
   const state: State = {
     statusDirs,
+    parts,
     maxWaits,
     timeoutMs,
     onStall,
@@ -1622,7 +1999,7 @@ const main = (argv: string[]): number => {
     waiterRetry: envCount('ORCA_WAITER_RETRY_SECONDS', 20),
     waiterTries: envCount('ORCA_WAITER_RETRY_TRIES', 15),
     settleGrace: envCount('ORCA_WAIT_SETTLE_GRACE', 3),
-    expected: loadRoles(statusDirs),
+    expected,
     settleSeen: new Map(),
     unconfirmedSeen: new Set(),
     awaitingSeen: new Map(),
@@ -1633,8 +2010,8 @@ const main = (argv: string[]): number => {
   beat(state)
   let drained = drainBatch(state)
   if (drained !== 0) return drained === 2 ? 4 : drained === 6 ? 6 : 1
-  let outcome = aggregate(state)
-  if (outcome !== null) return finish(state, outcome)
+  let finished = finish(state)
+  if (finished !== null) return finished
   let rounds = 0
   let waiterErrors = 0
   while (true) {
@@ -1667,13 +2044,14 @@ const main = (argv: string[]): number => {
       }
       if (waited.rc === 0) log(NAME, 'check --wait receipt was not ok')
       else log(NAME, `check --wait failed (rc=${waited.rc})`)
+      sayParentGone(state, waited)
       return 4
     }
     waiterErrors = 0
     drained = drainBatch(state)
     if (drained !== 0) return drained === 2 ? 4 : drained === 6 ? 6 : 1
-    outcome = aggregate(state)
-    if (outcome !== null) return finish(state, outcome)
+    finished = finish(state)
+    if (finished !== null) return finished
     if (!healthy(state)) return 4
     rewakeStalled(state)
     if (!checkStall(state)) {

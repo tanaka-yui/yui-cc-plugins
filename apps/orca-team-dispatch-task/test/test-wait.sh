@@ -188,6 +188,42 @@ out=$(w 2>&1); rc=$?
 [[ "$rc" -eq 4 && "$out" == *"ack transport failed; the batch will replay"* ]] \
   && ok "WT18c ack transport failure は 4" || fail "WT18c (rc=$rc out=$out)"; teardown
 
+# WT18h: ★ **Run を引き継ぐ前に受け取った batch は、ack できなくても処理済みとして捨てる。**run-use は consumer
+#        generation を上げ、Orca は前の generation の Delivery への ack を consumer_fenced で断り続ける（2026-12-13 の
+#        実機: 引き継いだあとの待機が、同じ pending-batch.json で exit 4 を繰り返した）。この待機の親端末が今の
+#        coordinator だと Orca が言うときだけ進む
+fenced_ack() {
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [[ " $* " == *" --ack "* ]]; then' \
+    '  echo "{\"ok\":false,\"error\":{\"code\":\"consumer_fenced\",\"message\":\"This mailbox Delivery belongs to a fenced consumer generation.\"}}" > "$ORCA_STUB_DIR/orchestration_check"' \
+    '  echo 1 > "$ORCA_STUB_DIR/orchestration_check.rc"; : > "$ORCA_STUB_DIR/acked"' \
+    'elif [[ -e "$ORCA_STUB_DIR/acked" ]]; then' \
+    '  echo "{\"ok\":true,\"result\":{\"runId\":\"run_x\",\"count\":0,\"messages\":[]}}" > "$ORCA_STUB_DIR/orchestration_check"' \
+    '  rm -f "$ORCA_STUB_DIR/orchestration_check.rc"' \
+    'fi' > "$ORCA_STUB_DIR/orchestration_check.hook"
+  chmod +x "$ORCA_STUB_DIR/orchestration_check.hook"
+  jq -nc --arg h "$1" '{ok:true,result:{run:{id:"run_x",coordinator_handle:$h}}}' > "$ORCA_STUB_DIR/orchestration_run-show"
+}
+setup; dn; msg; fenced_ack term_p
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *"dropping it"* && ! -e "$SD/pending-batch.json" && -e "$SD/received.json" ]] \
+  && ok "WT18h 引き継ぐ前の batch は ack できなくても捨てて進む" || fail "WT18h (rc=$rc out=$out)"; teardown
+
+# WT18i: coordinator が別の端末なら、fence されているのはこの待機。batch を残して 4 にし、引き継ぎの入口を言う
+setup; dn; msg; fenced_ack term_other
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *"ack transport failed; the batch will replay"* && -e "$SD/pending-batch.json" ]] \
+  && [[ "$out" == *"orca-rebind.ts --status-dir $SD"* && "$out" != *"dropping it"* ]] \
+  && ok "WT18i 別の端末が coordinator なら batch を残して引き継ぎを案内する" || fail "WT18i (rc=$rc out=$out)"; teardown
+
+# WT18j: 記録した親端末が閉じていれば（2026-12-13 の実機: check は rc=1 と stable_pane_required）、理由と引き継ぎの入口を言う
+setup; dn
+echo '{"ok":false,"error":{"code":"stable_pane_required","message":"The coordinator terminal has no stable pane identity."}}' > "$ORCA_STUB_DIR/orchestration_check"
+echo 1 > "$ORCA_STUB_DIR/orchestration_check.rc"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *"term_p"*"stable_pane_required"* && "$out" == *"orca-rebind.ts --status-dir $SD"* ]] \
+  && ok "WT18j 閉じた親端末は理由と引き継ぎの入口を言う" || fail "WT18j (rc=$rc out=$out)"; teardown
+
 # WT18d: 壊れた receipt は原因を示して止め、ack しない。
 setup; dn; msg; printf '%s\n' '{not-json' > "$SD/received.json"
 out=$(w 2>&1); rc=$?
@@ -1929,5 +1965,467 @@ git -C "$MR2" add changed; git -C "$MR2" -c user.email=t@e -c user.name=t commit
 last=$(node --input-type=module -e "import { workerLastChange } from '$P/lib/awaiting.ts'; console.log(workerLastChange('$SD'))")
 [[ "$last" -gt 1 ]] && ok 'WT177 commits' || fail "WT177 commits $last"
 multi_teardown
+
+
+source "$P/test/lib/parts-fixture.sh"
+parts_setup() { setup; nested_orca; split_task "$SD" design; }
+p() { ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits "${1:-1}" --timeout-ms 1; }
+
+parts_setup; part "$SD" api running; part "$SD" ui merged
+echo '{"status":"done"}' > "$SD/.dispatch/ui/roles/exec/status.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'inbox --run run_n' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c 'check --terminal term_w --run run_n --json' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ! grep -c -- '--ack' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "WT178 部分の Run の既読メールを読む" || fail "WT178 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+out=$(node "$P/bin/orca-wait.ts" --status-dir "$SD/.dispatch/api" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'wait for all parts'* && ! -f "$ORCA_STUB_DIR/calls.log" ]] \
+  && ok "WT179 部分の単独待機を拒否" || fail "WT179 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+echo '{"status":"done"}' > "$SD/.dispatch/api/roles/exec/status.json"
+mail accepted status term_p run:run_n 'completion-accepted: n'
+mail review status term_r run:run_n 'review-verdict: round 2'
+mail done worker_done term_api run:run_n 'done' '{"taskId":"task_api","dispatchId":"ctx_api","outcome":"succeeded"}'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(p 2>&1); rc=$?
+if [[ "$rc" -eq 0 && "$out" == *'outcome=succeeded'* && "$out" == *'left accepted'* ]] && \
+  jq -e '. == ["accepted","review","done"]' "$SD/parts-seen.json" >/dev/null; then
+  scripts="$P/skills/orca-team-dispatch-task/scripts"
+  echo '{"phase":"merge_ready_sent","nonce":"n"}' > "$SD/roles/design/completion.json"
+  accepted=$(node "$scripts/completion.ts" --role-dir "$SD/roles/design" --terminal term_w await)
+  verdict=$(node "$scripts/await-mail.ts" --terminal term_w --parts-of "$SD" --subject 'review-verdict: round 2')
+  [[ "$accepted" == accepted && "$verdict" == 'review-verdict: round 2' ]] \
+    && ok "WT180 既読の完了を取り込み、親とレビュー役からの返事を残す" || fail "WT180 ($accepted / $verdict)"
+else
+  fail "WT180 ($out)"
+fi
+teardown
+
+parts_setup; part "$SD" api running; part "$SD" db running
+mail q1 question term_api run:run_n 'Question' '{"taskId":"task_api","dispatchId":"ctx_api"}'
+mail q2 question term_db run:run_n 'Question' '{"taskId":"task_db","dispatchId":"ctx_db"}'
+mail idle status run:run_n dispatch:ctx_api 'Re: Question' null q1 \
+  'Your coordinator stopped without answering your question and has no worker running for it. Decide it yourself and say what you chose when you report. If an answer comes later, it still reaches you.'
+mail takeover status run:run_n dispatch:ctx_api 'Re: Question' null q1 \
+  'No one coordinates Run run_n now, so no one will read your question. Decide it yourself and say what you chose when you report.'
+mail removed status run:run_n dispatch:ctx_db 'Re: Question' null q2 \
+  'Your question was removed before your coordinator read it. Decide it yourself and say what you chose when you report.'
+out=$(p 2>&1); rc=$?
+mail a1 status run:run_n dispatch:ctx_api 'Re: Question' null q1
+out2=$(p 2>&1); rc2=$?
+[[ "$rc" -eq 6 && "$rc2" -eq 6 && "$out" == *'--id q1'* && "$out" == *'--id q2'* \
+  && "$out2" != *'--id q1'* && "$out2" == *'--id q2'* && ! -f "$SD/.dispatch/api/questions.json" ]] \
+  && ok "WT182 答えが届くまで全質問を表示" || fail "WT182 ($out / $out2)"
+teardown
+
+parts_setup; part "$SD" api stopping; mkdir "$ORCA_STUB_DIR/worker"
+echo 'stop_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(p 2>&1); rc=$?
+echo 'stop_unknown failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out2=$(p 2 2>&1); rc2=$?
+[[ "$rc" -eq 3 && "$out" == *'Orca does not say that its worker ended'* && "$rc2" -eq 5 \
+  && "$out2" == *'outcome=failed'* ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "WT192 停止を確認するまで待つ" || fail "WT192 ($out / $out2)"
+teardown
+
+
+parts_setup; part "$SD" api running; part "$SD" ui merged
+echo '{"status":"done"}' > "$SD/.dispatch/ui/roles/exec/status.json"
+echo '{"status":"done"}' > "$SD/.dispatch/api/roles/exec/status.json"
+mail late status term_ui run:run_n 'already sent'
+mail done worker_done term_api run:run_n 'done' '{"taskId":"task_api","dispatchId":"ctx_api","outcome":"succeeded"}'
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'outcome=succeeded'* && "$out" == *'already sent'* ]] \
+  && ok "WT181 決着済み部分から届いた遅い知らせを処理" || fail "WT181 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+echo '{"status":"done"}' > "$SD/.dispatch/api/roles/exec/status.json"
+mail done worker_done term_api run:run_n 'done' '{"taskId":"task_api","dispatchId":"ctx_api","outcome":"succeeded"}'
+mail bad gate_request term_api run:run_n 'unknown' '{"taskId":"task_api","dispatchId":"ctx_api"}'
+out=$(p 2>&1); rc=$?
+before=false; [[ ! -e "$SD/parts-seen.json" && ! -e "$SD/.dispatch/api/pending-batch.json" ]] && before=true
+sed -i.bak '$d' "$ORCA_STUB_DIR/inbox.jsonl"
+out2=$(p 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$before" == true && "$rc2" -eq 0 ]] \
+  && jq -e '. == ["done"]' "$SD/parts-seen.json" >/dev/null \
+  && ok "WT183 扱えない行があれば既読の完了を次に拾う" || fail "WT183 ($out / $out2)"
+teardown
+
+setup; split_task "$SD" design; part "$SD" api running; part "$SD" ui merged
+old "$SD/run.json" "$SD/roles/design/status.json" "$SD/.dispatch/"*/run.json "$SD/.dispatch/ui/roles/exec/status.json"
+ORCA_STALL_AFTER_SECONDS=$STALL w >/dev/null 2>&1; fresh=$?
+old "$SD/.dispatch/api/roles/exec/status.json"
+out=$(ORCA_STALL_AFTER_SECONDS=$STALL w 2>&1); rc=$?
+[[ "$fresh" -eq 3 && "$rc" -eq 8 && "$out" == *"stalled task=$(basename "$SD")/api status_dir=$SD/.dispatch/api"* \
+  && "$out" != *"stalled task=$(basename "$SD")/ui"* ]] \
+  && ok "WT184 部分の進捗で親の停滞を数え、未決着の部分を表示" || fail "WT184 ($fresh/$rc $out)"
+printf '{"snoozed_at":%s}\n' "$(date +%s)" > "$SD/.dispatch/api/stall.json"
+ORCA_STALL_AFTER_SECONDS=$STALL w >/dev/null 2>&1; rc=$?
+[[ "$rc" -eq 3 ]] && ok "WT185 部分の snooze は親にも効く" || fail "WT185 ($rc)"
+teardown
+
+wsetup; split_task "$SD" design
+part "$SD" api running; part "$SD" ui succeeded; part "$SD" db failed
+out=$(w 2>&1)
+[[ "$out" == *'api (still open: exec)'* && "$out" == *'ui (succeeded, neither merged nor recorded as not used)'* \
+  && "$out" == *'db (failed, neither merged nor recorded as not used)'* ]] \
+  && ok "WT186 未決着または未統合の部分を名指しして差し戻す" || fail "WT186 ($out)"
+teardown
+
+wsetup; split_task "$SD" design; part "$SD" api stopping; part "$SD" db running; part "$SD" ui not_used
+printf bad > "$SD/.dispatch/db/workers.json"
+out=$(w 2>&1)
+[[ "$out" == *'api (still open: exec)'* && "$out" == *'db (its record cannot be read)'* && "$out" != *'ui ('* ]] \
+  && ok "WT187 停止未確認・記録破損の部分があれば差し戻す" || fail "WT187 ($out)"
+teardown
+
+setup; split_task "$SD" design; part "$SD" api running; part "$SD" ui not_used
+er; msg failed; out=$(w 2>&1); rc=$?; slug=$(basename "$SD")
+[[ "$rc" -eq 5 && "$out" == *"running_part task=$slug/api role=exec"* \
+  && "$out" == *"not_used_part task=$slug/ui why="*'outcome=failed'* && "$out" == *"orca-stop.ts --status-dir $SD --role design"* ]] \
+  && ok "WT188 決着したタスクに残る部分と使わない部分を表示" || fail "WT188 ($out)"
+teardown
+
+parts_setup; part "$SD" api running; part "$SD" ui running
+ap="$SD/.dispatch/api"
+jq 'del(.roles.exec.dispatch)' "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 9 && "$out" == *'skipping the incomplete dispatch record for exec'* \
+  && "$out" == *'unstarted_role task=api role=exec state=not_started'* ]] \
+  && ! grep -c 'worker-show --dispatch ctx_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "WT189 task だけの役は起動を続けるよう知らせる" || fail "WT189 ($out)"
+teardown
+
+wsetup; split_task "$SD" design; split_without_mark "$SD"; part "$SD" api running
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'the parts are not finished' "$ORCA_STUB_DIR/argv.log" >/dev/null &&
+  ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+  && ok "WT190 印が無くても孫タスクの決着までは受理しない" || fail "WT190 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+mail q1 question term_api run:run_n 'Question' '{"taskId":"task_api","dispatchId":"ctx_api"}' '' 'what to build?'
+sed -i.bak 's/"read":0/"read":1/' "$ORCA_STUB_DIR/inbox.jsonl"
+jq -cn 'range(2;1202) | {id:("m"+tostring),sequence:.,type:"status",subject:"note",from_handle:"term_api",to_handle:"run:run_n",read:1}' \
+  >> "$ORCA_STUB_DIR/inbox.jsonl"
+jq -sc '[.[].id]' "$ORCA_STUB_DIR/inbox.jsonl" > "$SD/parts-seen.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 6 && "$out" == *'what to build?'* ]] \
+  && grep -c -- 'inbox --run run_n --limit 1000 ' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c -- 'inbox --run run_n --limit 10000 ' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "WT191 上限より古い既読の質問を残す" || fail "WT191 ($out)"
+echo 10000 > "$ORCA_STUB_DIR/inbox-limit.fail"
+before=$(cat "$SD/parts-seen.json")
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *'cannot read the whole mailbox'* && "$before" == "$(cat "$SD/parts-seen.json")" ]] \
+  && ok "WT191 全件を読めなければ処理を進めない" || fail "WT191 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+jq -cn 'range(1;121) | {id:("m"+tostring),sequence:.,type:"status",subject:"note",from_handle:"term_api",to_handle:"run:run_n",read:0}' \
+  > "$ORCA_STUB_DIR/inbox.jsonl"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && jq -e 'length==120' "$SD/parts-seen.json" >/dev/null \
+  && [[ "$(grep -c -- 'check --terminal term_w --run run_n --json' "$ORCA_STUB_DIR/calls.log")" -ge 4 ]] \
+  && ok "WT193 未読を空にしてから待つ" || fail "WT193 (rc=$rc)"
+teardown
+
+
+setup; out=$(ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'is not being built in parts'* ]] \
+  && ok "WT179 分けていないタスクは拒否" || fail "WT179 ($out)"
+teardown
+
+parts_setup
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 2 && "$out" == *'has been started'* ]] && ok "WT179 部分が起きるまで何も待たない" || fail "WT179 ($out)"
+part "$SD" api running
+bin="$P/bin/orca-wait.ts"
+out=$(ORCA_TERMINAL_HANDLE=term_w node "$bin" --parts-of "$SD" --status-dir "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
+out2=$(ORCA_TERMINAL_HANDLE=term_p node "$bin" --parts-of "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc2=$?
+[[ "$rc" -eq 2 && "$out" == *'cannot be combined'* && "$rc2" -eq 2 && "$out2" == *'coordinates the parts'* && ! -f "$ORCA_STUB_DIR/calls.log" ]] \
+  && ok "WT179 引数の混在と別のまとめ役を拒否" || fail "WT179 ($out / $out2)"
+jq '.roles.design.terminal="term_new"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+touch "$ORCA_STUB_DIR/orchestration_run-use.fail"
+out=$(ORCA_TERMINAL_HANDLE=term_new node "$bin" --parts-of "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc=$?
+rm "$ORCA_STUB_DIR/orchestration_run-use.fail"
+out2=$(ORCA_TERMINAL_HANDLE=term_new node "$bin" --parts-of "$SD" --max-waits 1 --timeout-ms 1 2>&1); rc2=$?
+[[ "$rc" -eq 4 && "$out" == *'cannot hold the Run'* && "$rc2" -eq 3 \
+  && "$(jq -r '.parent_handle' "$SD/.dispatch/api/run.json")" == term_new ]] \
+  && ok "WT179 Run を引き継げるまで待機を始めない" || fail "WT179 ($out / $out2)"
+teardown
+
+parts_setup; part "$SD" api running
+export PARTS_FIXTURE="$P/test/lib/parts-fixture.sh" PARTS_STATUS_DIR="$SD"
+rm "$ORCA_STUB_DIR/orchestration_check.hook"
+cat > "$ORCA_STUB_DIR/orchestration_check.hook" <<'HOOK'
+#!/usr/bin/env bash
+source "$PARTS_FIXTURE"
+if [[ " $* " == *' --wait '* && ! -e "$PARTS_STATUS_DIR/.dispatch/web" ]]; then
+  for slug in api web; do
+    [[ "$slug" == api ]] || part "$PARTS_STATUS_DIR" "$slug" running
+    echo '{"status":"done"}' > "$PARTS_STATUS_DIR/.dispatch/$slug/roles/exec/status.json"
+    mail "done_$slug" worker_done "term_$slug" run:run_n done \
+      "{\"taskId\":\"task_$slug\",\"dispatchId\":\"ctx_$slug\",\"outcome\":\"succeeded\"}"
+  done
+fi
+bash "$PARTS_FIXTURE" "$@"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_check.hook"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'outcome=succeeded'* ]] \
+  && jq -e 'index("done_web") != null' "$SD/parts-seen.json" >/dev/null \
+  && ok "WT181 待機中に増えた部分の完了も受け取る" || fail "WT181 ($out)"
+unset PARTS_FIXTURE PARTS_STATUS_DIR
+teardown
+
+wsetup; split_task "$SD" design; part "$SD" api merged; part "$SD" ui not_used
+out=$(w 2>&1)
+[[ "$out" == *'accepted design'* ]] && ok "WT186 取り込みと不採用をすべて記録したら受理" || fail "WT186 ($out)"
+teardown
+
+wsetup; split_task "$SD" design; part "$SD" api not_started; ap="$SD/.dispatch/api"
+jq '.roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
+mkdir "$ap/roles/exec_review"; echo '{"confirmed_at":1}' > "$ap/roles/exec_review/stopped.json"
+out=$(w 2>&1)
+[[ "$out" == *'api (not_started, neither merged nor recorded as not used)'* ]] \
+  && ok "WT187 reviewer だけ起きた部分も処置を求める" || fail "WT187 ($out)"
+teardown
+
+parts_setup; part "$SD" api stopping; touch "$ORCA_STUB_DIR/orchestration_worker-show.fail"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 4 ]] && ok "WT192 停止の照会に失敗したら再確認が必要" || fail "WT192 ($out)"
+teardown
+
+for mode in ended unreadable; do
+  wsetup; split_task "$SD" design
+  case "$mode" in
+    ended) echo '{"ok":true,"result":{"worker":{"state":"stopped"},"dispatch":{"status":"failed"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show";;
+    unreadable) echo 1 > "$ORCA_STUB_DIR/orchestration_worker-show.rc";;
+  esac
+  out=$(w 2>&1); rc=$?
+  [[ "$rc" -eq 4 ]] && ! grep -c '^orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "WT194 $mode の worker に受理を送らない" || fail "WT194 $mode ($out)"
+  teardown
+done
+
+
+parts_setup; part "$SD" api running
+mail note status term_api run:run_n working
+chmod 500 "$SD"
+out=$(p 2>&1); rc=$?
+chmod 700 "$SD"
+[[ "$rc" -eq 4 && "$out" == *'could not write parts-seen.json'* && ! -e "$SD/parts-seen.json" ]] \
+  && ok "WT183 処理済み ID を記録できなければ再実行に回す" || fail "WT183 ($out)"
+teardown
+
+parts_setup; part "$SD" api running
+mail note status term_api run:run_n working
+touch "$ORCA_STUB_DIR/check.repeat"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 4 && "$out" == *'same or missing message id'* && ! -e "$SD/parts-seen.json" ]] \
+  && ok "WT193 同じ未読 ID が続けば失敗を返す" || fail "WT193 ($out)"
+teardown
+
+set_weight() {
+  jq --arg weight "$2" '.weight=$weight' "$1/workers.json" > "$1/w"
+  mv "$1/w" "$1/workers.json"
+}
+
+wsetup; planner_only; set_weight "$SD" configured
+printf '# Plan\n\n## Parts\n' > "$SD/plan.md"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 3 ]] && grep -c 'completion-accepted:' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+  && ok 'WT195 見出しにかかわらず計画を受理する' || fail "WT195 ($out)"
+teardown
+
+setup; design_stage "$SD" d r; set_weight "$SD" design-only; stage_msgs d r
+printf '# Plan\n' > "$SD/plan.md"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *"planned_task task=$(basename "$SD") plan=$SD/plan.md"* &&
+  "$out" == *'outcome=succeeded'* && "$out" != *unstarted_role* ]] \
+  && ok "WT199 設計だけで正常終了する" || fail "WT199 ($out)"
+teardown
+
+setup2; design_stage "$SD" a ar; set_weight "$SD" configured
+design_stage "$SD2" b br; set_weight "$SD2" design-only; stage_msgs a ar b br
+out=$(w2 2>&1); rc=$?
+[[ "$rc" -eq 9 && "$out" == *"unstarted_role task=$(basename "$SD") role=exec"* &&
+  "$out" == *"planned_task task=$(basename "$SD2") plan=$SD2/plan.md"* &&
+  "$out" != *"unstarted_role task=$(basename "$SD2")"* && "$out" != *"planned_task task=$(basename "$SD")"* ]] \
+  && ok "WT200 設計だけの行と実装待ちの行を一緒に表示する" || fail "WT200 ($out)"
+teardown2
+
+for ended in failed stopped; do
+  setup; planner_only; set_weight "$SD" design-only
+  if [[ "$ended" == failed ]]; then
+    er; msg failed
+  else
+    stop_role design
+    echo '{"ok":true,"result":{"worker":{"state":"stopped"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+  fi
+  out=$(w 2>&1); rc=$?
+  [[ "$rc" -eq 5 && "$out" != *planned_task* ]] && ok "WT201 設計役の $ended は失敗" || fail "WT201 $ended ($out)"
+  teardown
+done
+
+for state in worktree overwritten task running done; do
+  setup; design_stage "$SD" d r; set_weight "$SD" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD/received.json"
+  echo '{}' > "$SD/building.json"
+  exec_record='{"agent":"codex"}'
+  case "$state" in
+    worktree) exec_record='{"agent":"codex","worktree_id":"wt_e"}' ;;
+    task) exec_record='{"agent":"codex","worktree_id":"wt_e","task":"task_e"}' ;;
+    running|done) exec_record='{"agent":"codex","worktree_id":"wt_e","task":"task_e","dispatch":"ctx_e","terminal":"term_e"}' ;;
+  esac
+  jq --argjson exec "$exec_record" '.roles.exec=$exec' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+  if [[ "$state" == done || "$state" == running ]]; then
+    mkdir -p "$SD/roles/exec"; echo '{"status":"executing"}' > "$SD/roles/exec/status.json"
+    if [[ "$state" == done ]]; then echo '{"status":"done"}' > "$SD/roles/exec/status.json"; stage_msgs e; fi
+  fi
+  out=$(w 2>&1); rc=$?
+  case "$state" in
+    worktree|overwritten) expected=9; phrase="unstarted_role task=$(basename "$SD") role=exec" ;;
+    task) expected=2; phrase='the dispatch identity is incomplete' ;;
+    running) expected=3; phrase='' ;;
+    done) expected=0; phrase='outcome=succeeded' ;;
+  esac
+  [[ "$rc" -eq "$expected" && "$out" == *"$phrase"* && "$out" != *planned_task* ]] \
+    && ok "WT203 起動の段階に応じて待つ $state" || fail "WT203 $state ($rc $out)"
+  teardown
+done
+
+for previous in undecided not-used; do
+  setup2; design_stage "$SD2" d r; set_weight "$SD2" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD2/received.json"
+  [[ "$previous" != not-used ]] || echo '{"merged":false,"not_used":"too big"}' > "$SD2/integration-result.json"
+  export BUILD_WAIT_DIR="$SD2" BUILD_WAIT_ACTIVE="$SD"
+  cat > "$ORCA_STUB_DIR/orchestration_check.hook" <<'HOOK'
+#!/usr/bin/env bash
+[[ " $* " == *' --wait '* ]] || exit 0
+n=$(cat "$ORCA_STUB_DIR/round" 2>/dev/null || echo 0)
+n=$((n+1)); echo "$n" > "$ORCA_STUB_DIR/round"
+case "$n" in
+  1)
+    echo '{}' > "$BUILD_WAIT_DIR/building.json"
+    edit='.roles.exec={agent:"codex",worktree_id:"wt_e"}'
+    ;;
+  2) edit='.roles.exec.task="task_e"' ;;
+  3) edit='.roles.exec += {dispatch:"ctx_e",terminal:"term_e"}' ;;
+  4|5)
+    task=task_e; dispatch=ctx_e; dir="$BUILD_WAIT_DIR"; role=exec
+    if [[ "$n" -eq 5 ]]; then task=task_x; dispatch=ctx_x; dir="$BUILD_WAIT_ACTIVE"; role=design; fi
+    mkdir -p "$dir/roles/$role"
+    echo '{"status":"done"}' > "$dir/roles/$role/status.json"
+    jq -nc --arg n "$n" --arg task "$task" --arg dispatch "$dispatch"       '{ok:true,result:{runId:"run_x",deliveryId:("d"+$n),count:1,messages:[
+        {id:("m"+$n),type:"worker_done",payload:{taskId:$task,dispatchId:$dispatch,outcome:"succeeded"}}]}}'       > "$ORCA_STUB_DIR/orchestration_check"
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+jq -c "$edit" "$BUILD_WAIT_DIR/workers.json" > "$BUILD_WAIT_DIR/w"
+mv "$BUILD_WAIT_DIR/w" "$BUILD_WAIT_DIR/workers.json"
+HOOK
+  chmod +x "$ORCA_STUB_DIR/orchestration_check.hook"
+  out=$(w2 7 2>&1); rc=$?
+  [[ "$rc" -eq 0 && "$out" == *'a dispatch was added after this wait started'* && "$out" != *planned_task* ]] \
+    && ok "WT203b 待機中に起動した実装を拾う $previous" || fail "WT203b $previous ($rc $out)"
+  unset BUILD_WAIT_DIR BUILD_WAIT_ACTIVE
+  teardown2
+done
+
+setup; design_stage "$SD" d r; set_weight "$SD" design-only
+printf '# Plan\n' > "$SD/plan.md"
+echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD/received.json"
+jq '.roles.design.terminal=""' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+export STARTING_DURING_FINISH="$SD"
+cat > "$ORCA_STUB_DIR/orchestration_worker-show.hook" <<'HOOK'
+#!/usr/bin/env bash
+echo '{}' > "$STARTING_DURING_FINISH/building.json"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-show.hook"
+out=$(w 2>&1); rc=$?
+[[ "$rc" -eq 9 && "$out" == *"unstarted_role task=$(basename "$SD") role=exec"* &&
+  "$out" != *planned_task* ]] \
+  && ok "WT203c 端末の照合中に実装が始まれば終了コードを更新する" || fail "WT203c ($rc $out)"
+unset STARTING_DURING_FINISH
+teardown
+
+for building in none new old; do
+  setup2; design_stage "$SD2" d r; set_weight "$SD2" design-only
+  echo '["worker_done|task_d|ctx_d|succeeded","worker_done|task_r|ctx_r|succeeded"]' > "$SD2/received.json"
+  old "$SD2/run.json" "$SD2"/roles/*/status.json "$SD2/received.json"
+  [[ "$building" != none ]] || old "$SD/run.json" "$SD/roles/design/status.json"
+  [[ "$building" == none ]] || echo '{}' > "$SD2/building.json"
+  [[ "$building" != old ]] || old "$SD2/building.json"
+  out=$(ORCA_STALL_AFTER_SECONDS=$STALL w2 2 2>&1); rc=$?
+  b=$(basename "$SD2")
+  case "$building" in
+    none) [[ "$rc" -eq 8 && "$out" != *"task=$b"* ]] ;;
+    new) [[ "$rc" -eq 3 && "$out" != *"task=$b"* ]] ;;
+    old) [[ "$rc" -eq 8 && "$out" == *"unstarted_role task=$b role=exec"* ]] ;;
+  esac
+  [[ $? -eq 0 ]] && ok "WT204 停滞判定 building=$building" || fail "WT204 $building ($rc $out)"
+  teardown2
+done
+
+for row in 'on planned exec planned' 'on waiting_code_review exec planned' 'on review_only exec not_started' \
+  'on waiting_review exec not_started' 'off review_only design not_started'; do
+  read -r phase state role want <<< "$row"
+  parts_setup; divided_task "$SD" on "$phase"; full_part "$SD" api "$state"; part "$SD" ui running
+  out=$(p 2>&1); rc=$?
+  [[ "$rc" -eq 9 && "$out" == *"unstarted_role task=api role=$role state=$want"* && "$out" != *'outcome=unknown'* \
+    && "$out" != *'task=task_ui '* ]] \
+    && ok "WT206 ほかが動いていても $role の $want を知らせる" || fail "WT206 $row ($out)"
+  teardown
+done
+parts_setup; divided_task "$SD"; full_part "$SD" ui merged; full_part "$SD" api planned
+echo '{"not_used":"out of scope"}' > "$SD/.dispatch/api/integration-result.json"
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" != *unstarted_role* ]] && ok "WT207 使わない孫タスクの実装を求めない" || fail "WT207 ($out)"
+teardown
+
+for state in design_failed designing; do
+  parts_setup; divided_task "$SD"; full_part "$SD" api "$state"
+  want=3; [[ "$state" != design_failed ]] || want=5
+  out=$(p 2>&1); rc=$?
+  [[ "$rc" -eq "$want" && "$out" != *unstarted_role* ]] \
+    && ok "WT208 $state の設計は実装の準備ができていない" || fail "WT208 $state ($out)"
+  teardown
+done
+
+for mode in none merged legacy; do
+  wsetup; divided_task "$SD"
+  full_part "$SD" api planned
+  echo '{"not_used":"out of scope"}' > "$SD/.dispatch/api/integration-result.json"
+  case "$mode" in
+    merged) full_part "$SD" ui merged;;
+    legacy) jq 'del(.weight)' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json";;
+  esac
+  out=$(w 2>&1)
+  if [[ "$mode" == none ]]; then
+    grep -c 'no part has been merged' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ! grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok 'WT209 取り込みが 0 件なら差し戻す' || fail "WT209 ($out)"
+  else
+    grep -c 'completion-accepted' "$ORCA_STUB_DIR/argv.log" >/dev/null \
+      && ok "WT209 $mode は受理する" || fail "WT209 $mode ($out)"
+  fi
+  teardown
+done
+
+parts_setup; divided_task "$SD"; full_part "$SD" api designing
+mail q210 question term_api_design run:run_n 'Question' '{"taskId":"task_api_design","dispatchId":"ctx_api_design"}' '' 'what to build?'
+out=$(p 2>&1); rc=$?
+[[ "$rc" -eq 6 && "$out" == *'division.md'* && "$out" == *'ask the user first'* ]] \
+  && ok 'WT210 孫タスクの質問を進行役が受ける' || fail "WT210 ($out)"
+teardown
 
 echo "---"; echo "failures: $fails"; exit "$fails"

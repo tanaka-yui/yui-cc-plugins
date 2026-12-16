@@ -15,6 +15,11 @@
 //   2 つの手段を見せて止まる。--adopt は「動いている」: その端末を記録して start_incomplete を外す。--restart は
 //   「動いていない」: worker-stop で fence し、Orca が stopped と言うのを確かめてから置き換える。どちらも --role で
 //   1 役を名指しし、起動が終わらなかった役（start_incomplete）にだけ効く
+// ★ **作業の途中で失われた worker も置き換える。**何も差し出さず error も書かないまま agent が終わった役（利用上限・
+//   クラッシュ・閉じた端末）は、何も負っていないので、3.33.0 までは「nothing is owed yet」と言って何もしなかった。
+//   待機は exit 4 でこのスクリプトを案内するのに、置き換える手段が無かった（2026-12-13、weight-and-split-ask の design が
+//   Claude の週次上限で終わり、workers.json に start_incomplete を手で書いて置き換えた）。Orca が failed か stopped と
+//   証明したときだけ同じ Task へ置き換える。生きている間と、確認できない間は、今までどおり何もしない
 import { die, log } from '../lib/cli.ts'
 import { startIncomplete } from '../lib/dispatch.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
@@ -30,6 +35,7 @@ import {
   workerStateClass,
   workerTerminal,
 } from '../lib/orca.ts'
+import { coordinatorHandle, holdParts, listWorktrees, onBranch, partOf, partWorktrees } from '../lib/parts.ts'
 import { nowSeconds, runNode } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
 
@@ -238,7 +244,31 @@ const replace = (statusDir: string, parent: string, run: string, role: Role): bo
   const agent = asString(role.record.agent) ?? 'claude'
   const model = asString(role.record.model) ?? ''
   const effort = asString(role.record.effort) ?? ''
-  const args = ['--task', role.task, '--worktree', `id:${worktreeId}`, '--retry-of', role.dispatch]
+  let target = `id:${worktreeId}`
+  const taskDir = partOf(statusDir)
+  if (taskDir) {
+    const rows = listWorktrees(taskDir)
+    const listed =
+      rows && partWorktrees(statusDir, rows).listed.find((entry) => entry.role === role.name && entry.worker)
+    const path = asString(role.record.worktree_path) ?? ''
+    const branch = asString(role.record.branch) ?? ''
+    if (!listed) {
+      log(
+        NAME,
+        `${role.name}: the worktree this part made is not listed (${path}); nothing was replaced. If it is gone, ask the user whether to stop the part, then start its work again under a new slug`,
+      )
+      return false
+    }
+    if (!onBranch(path, branch)) {
+      log(
+        NAME,
+        `${role.name}: the worktree of this part (${path}) is not on ${branch}; nothing was replaced. Show the user what is there and ask: have it put back on ${branch} and run this again, or stop the part and start its work again under a new slug`,
+      )
+      return false
+    }
+    target = `identity:${listed.identity}`
+  }
+  const args = ['--task', role.task, '--worktree', target, '--retry-of', role.dispatch]
   // ★ **Run を名指しする。**--run の無い worker-start は親端末の current の Run（あとで別の repo で作った Run）を使う
   //   （2026-11-10、3.10.16 の --phase exec と同じ形）
   args.push('--agent', agent, '--run', run, '--from', parent)
@@ -398,11 +428,25 @@ const main = (argv: string[]): number => {
   if (adoptFlag && restartFlag) return die(NAME, 'pass either --adopt or --restart, not both')
   const action = adoptFlag ? 'adopt' : restartFlag ? 'restart' : ''
   if (action !== '' && onlyRole === '') return die(NAME, `--${action} acts on one role; pass --role`)
+  const taskDir = partOf(statusDir)
+  let coordinator = ''
+  if (taskDir) {
+    const owner = coordinatorHandle(taskDir)
+    if ('error' in owner) {
+      log(NAME, `${owner.error}; nothing was changed`)
+      return 1
+    }
+    coordinator = owner.handle
+    if (!dryRun && !holdParts(taskDir, coordinator)) {
+      log(NAME, 'cannot hold the Run of the parts; nothing was changed')
+      return 1
+    }
+  }
   const workersFile = join(statusDir, 'workers.json')
   if (!readable(workersFile) || !readable(join(statusDir, 'run.json'))) {
     return die(NAME, `cannot read the dispatch state in ${statusDir}`)
   }
-  const parent = asString(get(readJson(join(statusDir, 'run.json')), 'parent_handle')) ?? ''
+  const parent = coordinator || (asString(get(readJson(join(statusDir, 'run.json')), 'parent_handle')) ?? '')
   if (parent === '') return die(NAME, 'no parent handle recorded')
   const run = asString(get(readJson(join(statusDir, 'run.json')), 'run_id')) ?? ''
   if (run === '') return die(NAME, 'no run id recorded')
@@ -461,6 +505,7 @@ const main = (argv: string[]): number => {
       continue
     }
     const phase = incomplete ? '' : phaseOf(roleDir)
+    let midWork = false
     if (!incomplete) {
       // ★ **その役に「まだ送るべきもの」があるか。**無いなら回復するものも無い。
       //   成功系は completion.json が settled でないこと、失敗系は status.json = error である
@@ -469,7 +514,10 @@ const main = (argv: string[]): number => {
         log(NAME, `${name}: already settled locally; nothing is owed`)
         continue
       }
-      if (phase === '' && status !== 'error') {
+      // ★ 何も負っていない役は、作業中だと記録された役（starting / executing）だけ Orca に生死を尋ねる。
+      //   status の記録が無い役は、何を始めたのか分からないので今までどおり触らない
+      midWork = phase === '' && status !== 'error'
+      if (midWork && status !== 'starting' && status !== 'executing') {
         log(NAME, `${name}: nothing is owed yet (phase '${phase || 'none'}', status '${status || 'none'}')`)
         continue
       }
@@ -550,6 +598,28 @@ const main = (argv: string[]): number => {
         continue
       }
       releaseFailedStart(role)
+      if (!replace(statusDir, parent, run, role)) rc = 1
+      continue
+    }
+
+    if (midWork) {
+      // ★ **何も負っていない役は、失われたことが証明されたときだけ置き換える。**worker は失敗を自分で報告するとき、
+      //   worker_done より先に status.json へ error を書く（orca-start.ts の指示文）。error が無いまま Orca が failed /
+      //   stopped と言うのは、報告せずに agent が終わったということである。そのとき Orca は dispatch も failed で
+      //   閉じるので、下の「Orca 側が既に terminal」の分岐より先に見る（あちらは完了を負った役の話で、置き換えない）
+      if (state !== 'failed' && state !== 'stopped') {
+        log(NAME, `${name}: nothing is owed yet (phase 'none', Orca reports the worker as '${state || 'unknown'}')`)
+        continue
+      }
+      if (dryRun) {
+        say(`${name}: replace the lost worker`)
+        continue
+      }
+      const reason = asString(get(shown.json, 'result', 'dispatch', 'lastFailure')) ?? ''
+      log(
+        NAME,
+        `${name}: its worker ended in the middle of its work without reporting (Orca reports '${state}'${reason === '' ? '' : `: ${reason}`}); replacing it on the same task`,
+      )
       if (!replace(statusDir, parent, run, role)) rc = 1
       continue
     }

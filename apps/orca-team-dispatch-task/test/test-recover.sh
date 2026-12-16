@@ -700,4 +700,127 @@ for action in '' '--adopt' '--restart'; do
  teardown
 done
 
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design; nested_orca; part "$SD" api running
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+out=$(ORCA_TERMINAL_HANDLE=term_p node "$R" --status-dir "$ap" 2>&1); rc=$?
+missing=$(unset ORCA_TERMINAL_HANDLE; node "$R" --status-dir "$ap" 2>&1); missing_rc=$?
+[[ "$missing_rc" -eq 1 && "$missing" == *'ORCA_TERMINAL_HANDLE is not set'* && ! -s "$ORCA_STUB_DIR/calls.log" ]] \
+  && ok "RC53 端末の指定が無ければ Orca を呼ばない" || fail "RC53 ($missing)"
+out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'nothing was changed'* && "$rc2" -eq 0 ]] \
+  && grep -c -- '--from term_w' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC53 部分の回復はまとめ役だけ" || fail "RC53 ($out / $out2)"
+teardown
+
+setup; split_task "$SD" design; nested_orca
+git init -q -b orca/api "$SD/wt"; git -C "$SD/wt" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+part "$SD" api running "$SD/wt"; mkdir "$ORCA_STUB_DIR/worker"
+echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+before=$(cat "$ap/roles/exec/completion.json")
+git -C "$SD/wt" checkout -qb other
+out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc=$?
+unchanged=$(cat "$ap/roles/exec/completion.json" 2>/dev/null)
+git -C "$SD/wt" checkout -q orca/api
+out2=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'have it put back on orca/api'* && "$before" == "$unchanged" && "$rc2" -eq 0 ]] \
+  && grep -c -- '--worktree identity:wt2:local:inst_api --retry-of ctx_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC55 元の worktree とブランチでだけ置き換える" || fail "RC55 ($out / $out2)"
+teardown
+
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api running
+ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+jq '.roles.design.terminal="term_new"' "$SD/workers.json" > "$SD/w"; mv "$SD/w" "$SD/workers.json"
+out=$(ORCA_TERMINAL_HANDLE=term_new node "$R" --status-dir "$ap" --dry-run 2>&1); rc=$?
+before=$(grep -c 'run-use' "$ORCA_STUB_DIR/calls.log" || true)
+out2=$(ORCA_TERMINAL_HANDLE=term_new node "$R" --status-dir "$ap" 2>&1); rc2=$?
+[[ "$rc" -eq 0 && "$rc2" -eq 0 && "$before" -eq 0 ]] \
+  && grep -c 'run-use --id run_n --from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && grep -c 'orchestration send.*--from term_new' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "RC54 dry-run は引き継がず、実行時だけ新しい端末から回復する" || fail "RC54 ($out / $out2)"
+teardown
+
+
+for mode in replaced detached unlisted; do
+  setup; split_task "$SD" design; nested_orca
+  git init -q -b orca/api "$SD/wt"; git -C "$SD/wt" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+  part "$SD" api running "$SD/wt"; mkdir "$ORCA_STUB_DIR/worker"
+  echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+  ap="$SD/.dispatch/api"; node "$CMP" --role-dir "$ap/roles/exec" prepare >/dev/null
+  before=$(cat "$ap/roles/exec/completion.json"); workers=$(cat "$ap/workers.json")
+  case "$mode" in
+    replaced) jq -c '.instanceId="other" | .identity.key="wt2:local:other"' "$ORCA_STUB_DIR/worktrees.jsonl" \
+      > "$ORCA_STUB_DIR/list.tmp"; mv "$ORCA_STUB_DIR/list.tmp" "$ORCA_STUB_DIR/worktrees.jsonl";;
+    detached) git -C "$SD/wt" checkout -q --detach;;
+    unlisted) touch "$ORCA_STUB_DIR/worktree_list.fail";;
+  esac
+  out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" 2>&1); rc=$?
+  [[ "$rc" -eq 1 && "$out" == *'nothing was replaced'* && "$before" == "$(cat "$ap/roles/exec/completion.json")" \
+    && "$workers" == "$(cat "$ap/workers.json")" ]] && ! grep -c '^orchestration worker-start' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+    && ok "RC55 $mode の部分を置き換えない" || fail "RC55 $mode ($out)"
+  teardown
+done
+
+# RC56: ★ **作業の途中で失われた worker は置き換える。**何も差し出さず error も書かないまま agent が終わると、Orca は
+#       worker を failed、dispatch も failed と言う（2026-12-13 の実機: 週次上限で終わった design。stage は
+#       process_exited、lastFailure は "The worker's agent exited"）。3.33.0 までは「nothing is owed yet」で何もしなかった
+working() { echo '{"status":"executing"}' > "$SD/roles/design/status.json"; }
+lost() {
+  jq -nc '{ok:true,result:{worker:{state:"failed",stage:"process_exited"},
+    dispatch:{status:"failed",lastFailure:"The worker\u0027s agent exited"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+}
+setup; working; lost
+out=$(rec 2>&1); rc=$?
+ws=$(grep 'worker-start' "$ORCA_STUB_DIR/calls.log" | head -1)
+[[ "$rc" -eq 0 && "$ws" == *'--retry-of ctx_old'* && "$ws" == *'--task task_x'* && "$ws" == *'--run run_x'* ]] \
+  && [[ "$(did_)" == ctx_new && "$(gen)" -eq 2 && "$(jq -c '.roles.design.superseded' "$SD/workers.json")" == '["ctx_old"]' ]] \
+  && [[ "$out" == *"ended in the middle of its work"* && "$out" == *"The worker's agent exited"* ]] \
+  && ok "RC56 作業の途中で失われた worker を置き換える" || fail "RC56 (rc=$rc ws=$ws out=$out)"
+teardown
+
+# RC57: 生きている間は何もしない（何も負っていないので nudge もしない）
+setup; working; show active
+out=$(rec 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$out" == *'nothing is owed yet'* ]] \
+  && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" && [[ "$(did_)" == ctx_old && "$(gen)" -eq 1 ]] \
+  && ok "RC57 作業中の生きている worker には何もしない" || fail "RC57 (rc=$rc out=$out)"
+teardown
+
+# RC58: ★ **確認できない間は置き換えない**（RC3 と同じ。fence が先）
+setup; working; show outcome_unknown
+out=$(rec 2>&1); rc=$?
+[[ "$out" == *"'outcome_unknown'"* ]] && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" \
+  && [[ "$(did_)" == ctx_old && "$(gen)" -eq 1 ]] \
+  && ok "RC58 確認できない worker は置き換えない" || fail "RC58 (rc=$rc out=$out)"
+teardown
+
+# RC59: --dry-run は判断だけを出す
+setup; working; lost
+out=$(rec --dry-run 2>/dev/null)
+[[ "$out" == *'design: replace the lost worker'* ]] && ! grep -qE 'worker-start|orchestration send' "$ORCA_STUB_DIR/calls.log" \
+  && [[ "$(did_)" == ctx_old ]] && ok "RC59 --dry-run は失われた worker も置き換えない" || fail "RC59 ($out)"
+teardown
+
+# RC60: ユーザーが止めた役は、作業の途中でも生き返らせない（RC16 と同じ）
+setup; working; lost; echo '{}' > "$SD/roles/design/stopped.json"
+out=$(rec 2>&1); rc=$?
+[[ "$out" == *'stopped by the user'* ]] && ! grep -q 'worker-start' "$ORCA_STUB_DIR/calls.log" \
+  && ok "RC60 止めた役は作業の途中でも置き換えない" || fail "RC60 (rc=$rc out=$out)"
+teardown
+
+
+setup; divided_task "$SD"; nested_orca
+git init -q -b main "$SD/repo"; git -C "$SD/repo" -c user.email=t@e -c user.name=t commit --allow-empty -qm seed
+jq --arg repo "$SD/repo" '.repo_root=$repo' "$SD/run.json" > "$SD/run.tmp"; mv "$SD/run.tmp" "$SD/run.json"
+full_part "$SD" api designing "$SD"
+mkdir "$ORCA_STUB_DIR/worker"; echo 'failed dispatched' > "$ORCA_STUB_DIR/worker/ctx_api_design"
+ap="$SD/.dispatch/api"
+out=$(ORCA_TERMINAL_HANDLE=term_w node "$R" --status-dir "$ap" --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && grep -c -- '--worktree identity:wt2:local:inst_api_design --retry-of ctx_api_design' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok 'RC61 失われた孫タスクの設計役を置き換える' || fail "RC61 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

@@ -1,21 +1,53 @@
 // worktree を用意し、worker を 1 つ起動してタスクを届ける。
 // Usage: node orca-start.ts --request-file <f> --slug <s> --objective <o> [--repo-root <p>]
 //        [--transport mail --repos-file <f>] [--run <id>] [--agent <id>] [--model <id>] [--effort <level>]
-//        [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
+//        [--weight light|configured|discuss|design-only|divide] [--phase design|exec] [--design-mode direct|plan|brainstorm] [--ask-via terminal|parent]
 //        [--integration merge|pr] [--cleanup end|pr_created|pr_merged] [--unattended] [--review-mode on|off] [--phase-b on|off]
 //        node orca-start.ts --slug <s> --resume [--repo-root <p>] [--design-mode ...] [--ask-via ...]
+//        node orca-start.ts --part-of <dir> --slug <s> (--request-file <f> | --resume | --phase exec)
 // Exit: 0 / 1 起動できなかった / 2 使用法
 import { die, log } from '../lib/cli.ts'
-import { REVIEW_ROUND_STEP, validToggle } from '../lib/config.ts'
+import { integrationRole, REVIEW_ROUND_STEP, validToggle } from '../lib/config.ts'
 import { startIncomplete } from '../lib/dispatch.ts'
 import { readJson, writeAtomic } from '../lib/fs.ts'
 import { asArray, asObject, asString, get, type Json, type JsonObject, parseJson } from '../lib/json.ts'
 import { renderMailSpec } from '../lib/mail-spec.ts'
 import { readReposFile, repoTargets } from '../lib/multi-repo.ts'
 import { failureDetail, orcaBin, receiptOk, runOrca, terminalHandles, workerTerminal } from '../lib/orca.ts'
-import { envCount, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
+import { toHost, toLocal } from '../lib/orca-path.ts'
+import {
+  adoptStart,
+  approval,
+  coordinatorHandle,
+  DIVISION_FILE,
+  dividedByOlder,
+  holdParts,
+  holdStart,
+  inProgress,
+  isSplit,
+  listWorktrees,
+  onBranch,
+  partConfig,
+  partDirs,
+  partOf,
+  partState,
+  partWorktrees,
+  releaseStart,
+  validSlug,
+} from '../lib/parts.ts'
+import {
+  coordinate,
+  nextReviewRequest,
+  partRules,
+  renderSplitGuide,
+  reviewDivision,
+  reviewRequest,
+} from '../lib/split-guide.ts'
+import { envCount, nowSeconds, run, runNode, sleepSeconds, which } from '../lib/sys.ts'
 import { trustBlocked, trustHint } from '../lib/trust.ts'
+import { BUILDING_FILE, isWeight, WEIGHT_PRESETS, weightOf } from '../lib/weight.ts'
 
+import { randomBytes } from 'node:crypto'
 import {
   accessSync,
   appendFileSync,
@@ -23,13 +55,16 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { MailRole } from '../lib/mail-spec.ts'
+import type { OrcaResult } from '../lib/orca.ts'
+import type { Creation } from '../lib/parts.ts'
 
 const NAME = 'orca-start'
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -43,23 +78,6 @@ const string = (value: Json | undefined): string => asString(value) ?? ''
 const object = (value: Json | undefined): JsonObject => asObject(value) ?? {}
 const shellQuote = (value: string): string =>
   /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`
-// 移植元の理由（bin/orca-start.sh）:
-// ★ WSL2 では Orca 本体が Windows 側に居るので、**CLI 境界で path 形式が変わる**（実測）。
-//   送り: `path:` selector が Linux path のままだと repo_not_found になる
-//   受け: receipt の path は UNC で返り、bash の -d も git -C も解釈できない
-//   HOST_KIND だけを根拠にしない — wslpath の無い環境で変換すると path が空文字になる
-const onWsl = (): boolean =>
-  process.env.ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND === 'wsl' && which('wslpath') !== null
-const toHost = (path: string): string | null => {
-  if (!onWsl()) return path
-  const result = run('wslpath', ['-w', path])
-  return result.rc === 0 ? result.stdout.trimEnd() || null : null
-}
-const toLocal = (path: string): string | null => {
-  if (path.startsWith('/') || !onWsl()) return path
-  const result = run('wslpath', ['-u', path])
-  return result.rc === 0 ? result.stdout.trimEnd() || null : null
-}
 const write = (site: string, file: string, content: string): boolean => {
   if (process.env.ORCA_FAIL_WRITE_AT === site) {
     log(NAME, `injected write failure at ${site}`)
@@ -116,6 +134,8 @@ type Context = {
   setup: string
   designMode: string
   askVia: string
+  divides: boolean
+  part: { task: string; taskDir: string; base: string } | null
 }
 // 移植元の理由（bin/orca-start.sh）:
 // ★ 依頼元とラベルは役で決まる。design は計画を、exec は実装をレビューさせる
@@ -139,8 +159,25 @@ type Context = {
 const renderSpec = (context: Context, role: string): string => {
   const qRoleDir = shellQuote(join(context.statusDir, 'roles', role))
   const qPlan = shellQuote(join(context.statusDir, 'plan.md'))
+  const qGuide = shellQuote(join(context.statusDir, 'split-guide.md'))
+  const buildsPlan = context.config.integration_role === 'design'
+  const continueReviewRounds = context.divides || context.part !== null
+  const taskDivision = context.part && shellQuote(join(context.part.taskDir, DIVISION_FILE))
+  const taskSpec = context.part && shellQuote(join(context.part.taskDir, 'spec.md'))
+  const qDivision = shellQuote(join(context.statusDir, DIVISION_FILE))
+  const qPartsOf = context.divides ? ` --parts-of ${shellQuote(context.statusDir)}` : ''
+  const coordination = context.divides ? coordinate({ guide: qGuide, division: qDivision }) : ''
   const qSpec = shellQuote(join(context.statusDir, 'spec.md'))
   const qRequestFile = shellQuote(join(context.statusDir, 'request.md'))
+  const partInstructions =
+    taskDivision && taskSpec
+      ? partRules({
+          request: qRequestFile,
+          division: taskDivision,
+          spec: taskSpec,
+          ask: `${shellQuote(orcaBin())} orchestration ask --question '<your question>' --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${ASK_WAIT_MS} --json`,
+        })
+      : ''
   const qWorkersFile = shellQuote(join(context.statusDir, 'workers.json'))
   const qCompletion = shellQuote(join(SCRIPTS, 'completion.ts'))
   const qReportStatus = shellQuote(join(SCRIPTS, 'report-status.ts'))
@@ -249,14 +286,18 @@ J. End your turn and stay idle.`
 You review. **You do not implement anything and you change no file** except the findings
 files described below. The work itself belongs to another worker.
 
-The request that worker was given is in ${qRequestFile}. Read it for context.
+${context.divides ? reviewDivision(qDivision) : ''}${context.part ? `**That worker works on one part of a larger task.** Review only what its brief asks for. The division of the whole task is at ${taskDivision}: use it to check the interfaces this part shares with the others. Work that belongs to another part is not missing here. Leave your own worktree on its branch; to run something at another commit, use a temporary checkout and remove it afterwards.\n\n` : ''}The request that worker was given is in ${qRequestFile}. Read it for context.
 
 REVIEW LOOP
 
-1. Wait for the next request. <n> is 1 for the first request; after that it is one more
-   than the round you last answered:
+${
+  continueReviewRounds
+    ? nextReviewRequest
+    : `1. Wait for the next request. <n> is 1 for the first request; after that it is one more
+   than the round you last answered:`
+}
 
-     ${qNode} ${qAwaitMail} --terminal <handle> \\
+     ${qNode} ${qAwaitMail} --terminal <handle>${continueReviewRounds ? ' --or-later' : ''} \\
        --subject '${label} round <n>' --subject 'abort-reviewer:'
 
    It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
@@ -276,7 +317,7 @@ REVIEW LOOP
    worker you review may be waiting on a person. Whether a stalled task should stop is
    decided by the user through the parent, not by you.
 
-2. The body names a file under ${qReviewDir}. Read it and review the ${noun} against the request.
+2. The body names a file under ${qReviewDir}. ${context.divides ? 'Read it and review the work it names against the request.' : `Read it and review the ${noun} against the request.`}
 
 3. Write your findings to ${qReviewDir}/${prefix}-round-<n>-findings.md, where <n> is the round
    from the subject. **The prefix matters**: two reviewers share this directory, and a
@@ -319,14 +360,33 @@ REVIEW LOOP
    That call blocks until a person answers. If it times out, the question is still pending:
    run the same command with --resume <message id> in place of --question, in this same turn.
    A timeout is not an answer, and asking again with --question would ask twice.`
-        : `   Ask in this terminal. A person is watching it. First record that you are waiting:
+        : context.askVia === 'coordinator'
+          ? `   Ask the worker that coordinates the parts:
+
+     ${qOrcaBin} orchestration ask --question '<the round, the open findings, and whether to add more rounds>' \\
+       --dispatch-capability <capability> --from <handle> --wait --timeout-ms ${ASK_WAIT_MS} --json
+
+   If it times out or returns told: "unanswered" or told: "dropped", keep waiting in this turn
+   with --resume <message id> in place of --question. The coordinator asks the user if needed.`
+          : `   Ask in this terminal. A person is watching it. First record that you are waiting:
 
      ${qNode} ${qAwaiting} --role-dir ${qRoleDir}
 
    then put the question at the end of your reply and end your turn. The answer arrives as the
    next message typed into this terminal. This is the only question in this protocol that you end your turn for.`
-    const onNeedsWork =
-      context.askVia === 'none'
+    const onNeedsWork = continueReviewRounds
+      ? `5. On needs_work: revise and repeat from step 1 with the next round number.
+   ${
+     context.divides
+       ? `**Count the ${REVIEW_ROUND_STEP}-round limit separately for the division and the merged whole.** Keep round numbers increasing across both reviews. Ask before revising again when that review reaches the limit. Give the round number and the open findings.`
+       : `**After ${REVIEW_ROUND_STEP} rounds of your own, ask before revising again.** Give the round number and the open findings.`
+   }
+
+${askHow}
+
+   If the person agrees, revise and repeat for up to ${REVIEW_ROUND_STEP} more rounds before asking again. If they
+   decline, record the unresolved findings in result.md, keep the best version you have, and go to step 7.`
+      : context.askVia === 'none'
         ? `5. On needs_work: revise and repeat from step 1 with the next round number.
    **Stop at round ${REVIEW_ROUND_STEP}.** Nobody is watching this dispatch, so there is no one to ask. Record the
    unresolved findings in result.md, keep the best version you have, and go to step 7.`
@@ -341,16 +401,24 @@ ${askHow}
    If they say no, record the unresolved findings in result.md, keep the best version you have, and go to step 7.`
     return `REVIEW PROTOCOL (do this before you finish)
 
-A reviewer is already running and waiting for you. Have your ${noun} reviewed before you finish.
+A reviewer is already running and waiting for you. ${
+      context.divides
+        ? 'Your reviewer looks twice: review the division before showing it to the user, then review the merged whole before offering the result.'
+        : `Have your ${noun} reviewed before you finish.`
+    }
 
-1. Write your ${noun} to ${qReviewDir}/${prefix}-round-<n>-request.md, starting at n=1. Be concrete enough
-   that someone can disagree with it.
+${
+  continueReviewRounds
+    ? reviewRequest(qReviewDir, prefix, noun)
+    : `1. Write your ${noun} to ${qReviewDir}/${prefix}-round-<n>-request.md, starting at n=1. Be concrete enough
+   that someone can disagree with it.`
+}
 
 2. Send the request:
 
      ${qNode} ${qSender} --workers ${qWorkersFile} --from <handle> --to ${requester} \\
        --subject '${label} round <n>' --body '<absolute path to your request file>'
-
+${context.divides ? '\n   For the merged whole, use the subject `review-plan: round <n> merged whole <commit>` with the full hash from `git rev-parse HEAD`.\n' : ''}
    **Exit 2 means the command itself was wrong** (for example, --from is missing) and nothing
    was sent. That says nothing about the reviewer: fix the command and send again. **Do not
    skip the review because of it.**
@@ -359,7 +427,7 @@ A reviewer is already running and waiting for you. Have your ${noun} reviewed be
 
 3. Wait for the verdict of round <n>, the round you just requested:
 
-     ${qNode} ${qAwaitMail} --terminal <handle> \\
+     ${qNode} ${qAwaitMail} --terminal <handle>${qPartsOf} \\
        --subject 'review-verdict: round <n>' --subject 'review-skipped:'
 
    It blocks for up to 10 minutes and reads your mailbox with --peek (never --ack), so the
@@ -389,7 +457,7 @@ ${onNeedsWork}
 6. On \`review-skipped:\`, your reviewer is gone. Note in result.md that round <n> was not
    reviewed because the reviewer was stopped, and proceed without review. Skip step 7.
 
-7. When you are done, release the reviewer:
+7. ${context.divides ? 'After both reviews, release the reviewer when step 8 of the split guide says to:' : 'When you are done, release the reviewer:'}
 
      ${qNode} ${qSender} --workers ${qWorkersFile} --from <handle> --to ${requester} \\
        --subject 'abort-reviewer: done' --body 'the work is finished'
@@ -399,6 +467,13 @@ ${onNeedsWork}
   if (role === 'exec') {
     const block =
       context.reviewMode === 'on' ? reviewBlock('exec_review', 'review-code:', 'code', 'implementation') : ''
+    if (context.part) {
+      return `TASK: ${context.part.task}/${context.slug} (one part of a larger task)
+
+${partInstructions}${block}Follow the plan at ${qPlan} for this part. Build it in this worktree and commit it on this branch. Stay on it: only this branch is merged.
+
+${closing}`
+    }
     const task = `TASK: ${context.slug} (implementation)
 
 Another worker has already planned this. **The plan says what to build.** It is at
@@ -414,7 +489,7 @@ ${block}1. Build what the plan describes, in this worktree, and commit it on thi
     return `${task}\n\n${closing}`
   }
   let approach = ''
-  if (context.designMode === 'plan')
+  if (context.designMode === 'plan' && !context.divides)
     approach = `**Decide the approach before you touch anything.** Write down what you are
 going to do and why, in result.md, before the first edit. If what you find while working
 makes that approach wrong, say so there rather than quietly doing something else.
@@ -465,9 +540,13 @@ stop the dispatch.`
    plan or build anything.
 2. Write the agreed design to ${qSpec}. This replaces the skill's own spec
    location and commit step: **write it there, not under docs/, and do not commit it.**
-3. Invoke \`superpowers:writing-plans\` and write the plan to ${qPlan}, again
+3. ${
+      context.divides
+        ? `Follow ${qGuide} to divide the work and get the user's agreement.`
+        : `Invoke \`superpowers:writing-plans\` and write the plan to ${qPlan}, again
    instead of the skill's own location and without committing it.
-   ${afterPlan}
+   ${afterPlan}`
+    }
 
 ${asking}
 
@@ -493,11 +572,13 @@ each change is for, and how someone would tell it worked. If the request cannot 
 asked, say so in the plan rather than inventing a different task.`
       : 'Do the work in this worktree and commit it on this branch.'
   const block = context.reviewMode === 'on' ? reviewBlock('design_review', 'review-plan:', 'plan', 'plan') : ''
-  const design = `TASK: ${context.slug}
+  const name = context.part ? `${context.part.task}/${context.slug}` : context.slug
+  const branchNote = context.part && buildsPlan ? ' Stay on it: only this branch is merged.' : ''
+  const design = `TASK: ${name}
 
 ${request}
 
-${block}${approach}${task}`
+${partInstructions}${block}${approach}${coordination}${context.divides ? '' : task}${branchNote}`
   return `${design}\n\n${closing}`
 }
 
@@ -563,7 +644,7 @@ const incompleteStart = (statusDir: string, slug: string, role: string, dispatch
 //   渡すと、前回の未完了変更が成果 commit に混ざる。status 自体が失敗するのも判断不能である
 //
 // ★ **作った worktree が、親の「いまの」HEAD から切られているかを確かめる。**
-//   `worktree create` に基点を渡す口が無いので、基点を決めるのは Orca である。実測:
+//   ふつうのタスクは基点を渡さないので、基点を決めるのは Orca である。実測:
 //   先のタスクを親へ取り込んで HEAD が進んだあとに切った worktree が、**取り込み前の
 //   base のまま**だった。そこで実装させると、既に入っている変更を知らないまま働くので、
 //   持ち帰りで必ず衝突する。**古い基点で黙って働かせない。**
@@ -817,11 +898,149 @@ const launchMailRole = (context: Context, role: string): boolean => {
   }
   return true
 }
+const refused = (result: OrcaResult): boolean => {
+  const code = string(get(result.json, 'error', 'code'))
+  return Boolean(
+    code &&
+      (get(result.json, 'error', 'data', 'requestSent') === false ||
+        !['runtime_timeout', 'runtime_unavailable', 'remote_runtime_unavailable', 'invalid_runtime_response'].includes(
+          code,
+        )),
+  )
+}
+
+type CreatedPart = { worktree: Json; identity: string; unchanged: () => boolean; remove: () => void }
+
+const createPartWorktree = (context: Context, role: string, name: string): CreatedPart | null => {
+  const part = context.part
+  if (!part) return null
+  const head = git(context.repoRoot, 'rev-parse', part.base)
+  if (head.rc !== 0 || !head.stdout.trim()) {
+    log(NAME, `cannot read the part's base ${part.base}`)
+    return null
+  }
+  const base = head.stdout.trim()
+  const stamp = `${part.task}/${context.slug} ${role} ${randomBytes(4).toString('hex')}`
+  const file = join(context.statusDir, 'workers.json')
+  const previous = asArray(get(readJson(file), 'roles', role, 'creates')) ?? []
+  const creation: Creation = { stamp, answer: '' }
+  if (!roleUpdate(`workers-creating-${role}`, file, role, { creates: [...previous, creation] })) {
+    log(NAME, `cannot record the ${role} worktree creation`)
+    return null
+  }
+  const result = runOrca([
+    'worktree',
+    'create',
+    '--repo',
+    context.repo,
+    '--name',
+    name,
+    '--no-parent',
+    '--base-branch',
+    part.base,
+    '--setup',
+    context.setup,
+    '--comment',
+    stamp,
+    '--json',
+  ])
+  let worktree = get(result.json, 'result', 'worktree')
+  let listed: Json[] | null = null
+  const hasIdentity = (row: Json | undefined): boolean =>
+    Boolean(string(get(row, 'instanceId')) && string(get(row, 'identity', 'key')))
+  const fromReceipt = hasIdentity(worktree)
+  const rejected = refused(result)
+  if (!fromReceipt) {
+    const settle = envCount('ORCA_CREATE_SETTLE_SECS', 120)
+    const interval = Math.max(1, envCount('ORCA_CREATE_SETTLE_INTERVAL', 5))
+    for (let waited = 0; ; waited += interval) {
+      listed = listWorktrees(part.taskDir)
+      const found = listed?.filter((row) => get(row, 'comment') === stamp) ?? []
+      worktree = found.length === 1 ? found[0] : undefined
+      if (worktree || rejected || waited + interval > settle) break
+      sleepSeconds(interval)
+    }
+  }
+  if (!worktree || !hasIdentity(worktree)) {
+    if (rejected && listed !== null) {
+      creation.answer = 'refused'
+      if (!roleUpdate(`workers-created-${role}`, file, role, { creates: [...previous, creation] }))
+        log(NAME, `cannot record the ${role} worktree refusal`)
+    }
+    log(NAME, `worktree create failed for ${role} (${failureDetail(result)})`)
+    return null
+  }
+  creation.answer = string(get(worktree, 'instanceId'))
+  const saved = roleUpdate(`workers-created-${role}`, file, role, { creates: [...previous, creation] })
+  const identity = `identity:${string(get(worktree, 'identity', 'key'))}`
+  const path = toLocal(string(get(worktree, 'path'))) ?? ''
+  const branch = string(get(worktree, 'branch')).replace(/^refs\/heads\//, '')
+  const unchanged = (): boolean => {
+    if (path && branch && onBranch(path, branch)) {
+      const result = git(path, 'rev-parse', 'HEAD')
+      if (result.rc === 0 && result.stdout.trim() === base) return true
+    }
+    log(NAME, `the ${role} worktree at ${path} is not at ${base} on ${branch}; it is left as it is`)
+    return false
+  }
+  const remove = (): void => {
+    if (!unchanged()) return
+    const removed = runOrca(['worktree', 'rm', '--worktree', identity, '--force', '--json'])
+    if (removed.rc !== 0) {
+      log(NAME, `worktree rm FAILED for ${role} (${failureDetail(removed)}); it is KEPT`)
+      return
+    }
+    if (!roleUpdate(`workers-removed-${role}`, file, role, { creates: previous }))
+      log(NAME, `could not record removal of the ${role} worktree`)
+  }
+  if (!saved) {
+    log(NAME, `cannot record the ${role} worktree identity`)
+    remove()
+    return null
+  }
+  if (!unchanged()) return null
+  if (rejected) {
+    log(NAME, `worktree create failed for ${role} (${failureDetail(result)})`)
+    remove()
+    return null
+  }
+  if (context.setup === 'run') {
+    if (!fromReceipt) {
+      log(NAME, `cannot verify setup of the ${role} worktree at ${path}; it is KEPT`)
+      return null
+    }
+    const state = setupState(result)
+    if (state && !setupSucceeded(state)) {
+      log(NAME, `the repository setup hook did not succeed for ${role} (state '${state}')`)
+      remove()
+      return null
+    }
+  }
+  return { worktree, identity, unchanged, remove }
+}
+
+const setupState = (result: OrcaResult): string => {
+  const effects = asArray(get(result.json, 'result', 'effects')) ?? []
+  return (
+    string(get(result.json, 'result', 'setup', 'state')) ||
+    string(get(result.json, 'result', 'setup', 'status')) ||
+    string(
+      get(
+        effects.find((entry) => get(entry, 'kind') === 'setup'),
+        'state',
+      ),
+    )
+  )
+}
+const setupSucceeded = (state: string): boolean =>
+  ['succeeded', 'success', 'completed', 'not_applicable', 'skipped'].includes(state)
+
 const launchRole = (context: Context, role: string): boolean => {
   if (get(readJson(join(context.statusDir, 'workers.json')), 'transport') === 'mail')
     return launchMailRole(context, role)
-  const name = role === 'design' ? context.slug : `${context.slug}-${role.replaceAll('_', '-')}`
-  const title = `${context.slug}/${role}`
+  const pathSlug = context.part ? `${context.part.task}_${context.slug}` : context.slug
+  const name = role === 'design' ? pathSlug : `${pathSlug}-${role.replaceAll('_', '-')}`
+  const title = context.part ? `${context.part.task}/${context.slug}/${role}` : `${context.slug}/${role}`
   const roleDir = join(context.statusDir, 'roles', role)
   const workersFile = join(context.statusDir, 'workers.json')
   const agent = string(get(context.config, 'roles', role, 'agent'))
@@ -832,20 +1051,23 @@ const launchRole = (context: Context, role: string): boolean => {
     return false
   }
 
-  const listed = runOrca(['worktree', 'list', '--repo', context.repo, '--json'])
-  const worktrees = asArray(get(listed.json, 'result', 'worktrees'))
-  if (listed.rc !== 0 || worktrees === null) {
+  const partWorktree = context.part ? createPartWorktree(context, role, name) : null
+  if (context.part && !partWorktree) return false
+  const listed = context.part ? null : runOrca(['worktree', 'list', '--repo', context.repo, '--json'])
+  const worktrees = asArray(get(listed?.json, 'result', 'worktrees'))
+  if (listed && (listed.rc !== 0 || worktrees === null)) {
     log(NAME, `cannot list worktrees for ${context.repo} (rc=${listed.rc}); refusing to guess whether one exists`)
     return false
   }
-  const matches = worktrees.filter((entry) => get(entry, 'displayName') === name)
+  const matches = worktrees?.filter((entry) => get(entry, 'displayName') === name) ?? []
   if (matches.length > 1) {
     log(NAME, `${matches.length} worktrees are named '${name}' in ${context.repo}; refusing to guess which one`)
     return false
   }
-  let worktree: Json | null = matches[0] ?? null
-  let created = ''
-  if (worktree !== null) log(NAME, `reusing the existing worktree for ${name}`)
+  let worktree: Json | null = partWorktree?.worktree ?? matches[0] ?? null
+  let created = partWorktree ? string(get(worktree, 'id')) : ''
+  if (partWorktree) log(NAME, `created the ${role} worktree for ${name}`)
+  else if (worktree !== null) log(NAME, `reusing the existing worktree for ${name}`)
   else {
     const createdResult = runOrca([
       'worktree',
@@ -891,19 +1113,11 @@ const launchRole = (context: Context, role: string): boolean => {
       return false
     }
     if (context.setup === 'run') {
-      const effects = asArray(get(createdResult.json, 'result', 'effects')) ?? []
-      const setupEffect = effects.find((entry) => get(entry, 'kind') === 'setup')
-      const setupState =
-        string(get(createdResult.json, 'result', 'setup', 'state')) ||
-        string(get(createdResult.json, 'result', 'setup', 'status')) ||
-        string(get(setupEffect, 'state'))
-      if (
-        setupState !== '' &&
-        !['succeeded', 'success', 'completed', 'not_applicable', 'skipped'].includes(setupState)
-      ) {
+      const state = setupState(createdResult)
+      if (state && !setupSucceeded(state)) {
         log(
           NAME,
-          `the repository setup hook did not succeed for ${role} (state '${setupState}'); refusing to start a worker on it`,
+          `the repository setup hook did not succeed for ${role} (state '${state}'); refusing to start a worker on it`,
         )
         if (runOrca(['worktree', 'rm', '--worktree', `id:${created}`, '--force', '--json']).rc === 0) {
           log(NAME, `the worktree this call created for ${role} was removed`)
@@ -945,6 +1159,10 @@ const launchRole = (context: Context, role: string): boolean => {
     )
   }
   const cleanupBeforeTask = (): void => {
+    if (partWorktree) {
+      partWorktree.remove()
+      return
+    }
     if (created === '') {
       log(NAME, `the ${role} worktree was reused, so it is kept`)
       return
@@ -959,7 +1177,7 @@ const launchRole = (context: Context, role: string): boolean => {
     cleanupBeforeTask()
     return false
   }
-  if (created !== '') {
+  if (created !== '' && !partWorktree) {
     const parentHead = git(context.repoRoot, 'rev-parse', 'HEAD')
     const childHead = git(worktreePath, 'rev-parse', 'HEAD')
     const parentId = parentHead.rc === 0 ? parentHead.stdout.trim() : ''
@@ -997,6 +1215,32 @@ const launchRole = (context: Context, role: string): boolean => {
     kept(`cannot record the ${role} worktree`)
     cleanupBeforeTask()
     return false
+  }
+  if (context.divides && role === 'design') {
+    try {
+      mkdirSync(join(context.statusDir, 'parts'), { recursive: true })
+      const parts = partConfig(context.statusDir)
+      if (!parts) throw new Error('cannot read part_config')
+      const guide = renderSplitGuide({
+        slug: context.slug,
+        branch,
+        dir: shellQuote(context.statusDir),
+        roleDir: shellQuote(roleDir),
+        division: shellQuote(join(context.statusDir, DIVISION_FILE)),
+        reviewed: context.reviewMode === 'on',
+        parts,
+        orcaBin: shellQuote(orcaBin()),
+        script: (name) =>
+          shellQuote(join(['awaiting-user.ts', 'record-division.ts'].includes(name) ? SCRIPTS : HERE, name)),
+        askVia: context.askVia,
+        askWaitMs: ASK_WAIT_MS,
+      })
+      if (!write('split-guide', join(context.statusDir, 'split-guide.md'), guide)) throw new Error('write failed')
+    } catch {
+      kept('cannot write split-guide.md')
+      cleanupBeforeTask()
+      return false
+    }
   }
   const spec = renderSpec(context, role)
   // ★ **Run を必ず名指しする**（task-create も worker-start も）。--run の無い呼び出しは、Orca が親端末の current の
@@ -1062,13 +1306,14 @@ const launchRole = (context: Context, role: string): boolean => {
     if (effort !== '') args.push('--effort', effort)
   }
   log(NAME, `${role} runs agent=${agent} model=${model || '<orca default>'} effort=${effort || '<orca default>'}`)
+  if (partWorktree && !partWorktree.unchanged()) return false
   const started = runOrca([
     'orchestration',
     'worker-start',
     '--task',
     task,
     '--worktree',
-    `id:${worktreeId}`,
+    partWorktree?.identity ?? `id:${worktreeId}`,
     ...args,
     '--run',
     context.run,
@@ -1110,6 +1355,16 @@ const launchRole = (context: Context, role: string): boolean => {
     }
   }
   if (started.rc !== 0 || state !== 'ready' || dispatch === '') {
+    if (partWorktree && !dispatch && refused(started)) {
+      if (adoptStart(context.statusDir, role) === 'none') cleanupBeforeTask()
+      if (get(started.json, 'error', 'code') === 'nested_worker_depth_exceeded')
+        log(
+          NAME,
+          'Orca does not allow a worker at this depth. Ask the user to set Settings > Orchestration > Nested worker depth to at least 2, then run the same command again. Do not build it yourself.',
+        )
+      else log(NAME, `worker-start refused ${role} (${failureDetail(started)})`)
+      return false
+    }
     const shownResult =
       dispatch === '' ? null : runOrca(['orchestration', 'worker-show', '--dispatch', dispatch, '--json'])
     const shown = shownResult !== null && receiptOk(shownResult) ? shownResult.json : null
@@ -1248,7 +1503,238 @@ const coordinates = (runId: string, parent: string, source: string): boolean => 
     NAME,
     `Run ${runId} ${source} is not coordinated by this terminal ${parent} (its coordinator is ${coordinator || 'none'}); nothing was created`,
   )
+  // ★ 親の会話が再開されて端末の handle が変わると、ここで止まる（2026-12-13）。閉じた端末からの引き継ぎは orca-rebind.ts
+  log(
+    NAME,
+    `  if that terminal is closed, take the Run over from this one first: node ${join(HERE, 'orca-rebind.ts')} --status-dir <the status dir of each task in that Run>`,
+  )
   return false
+}
+
+const orcaReady = (): boolean => {
+  const bin = orcaBin()
+  if (bin.includes('/')) {
+    try {
+      accessSync(bin, constants.X_OK)
+    } catch {
+      log(NAME, `the Orca CLI is not at ${bin}`)
+      return false
+    }
+  } else if (which(bin) === null) {
+    log(NAME, `the Orca CLI '${bin}' is not on PATH`)
+    return false
+  }
+  const runtime = runOrca(['status', '--json'])
+  if (runtime.rc !== 0 || get(runtime.json, 'result', 'runtime', 'reachable') !== true) {
+    log(NAME, 'the Orca runtime is not reachable')
+    return false
+  }
+  return true
+}
+
+const startPart = ({
+  taskDir,
+  slug,
+  requestFile,
+  resume,
+  phase,
+}: {
+  taskDir: string
+  slug: string
+  requestFile: string
+  resume: boolean
+  phase: string
+}): number => {
+  if (!validSlug.test(slug)) return die(NAME, `invalid slug: ${slug} (use ^[a-z0-9][a-z0-9-]{0,29}$)`)
+  if (phase !== 'design' && phase !== 'exec') return die(NAME, `--phase must be design or exec: ${phase}`)
+  const building = phase === 'exec'
+  const continuing = resume || building
+  if (!building && (resume ? Boolean(requestFile) : !requestFile))
+    return die(NAME, '--part-of requires --request-file or --resume')
+  if (!continuing && !readable(requestFile)) return die(NAME, `--request-file is not readable: ${requestFile}`)
+  if (!continuing && !nonempty(requestFile)) return die(NAME, `--request-file must not be empty: ${requestFile}`)
+  const nothing = (reason?: string): number => {
+    if (reason) log(NAME, reason)
+    log(NAME, 'nothing was created')
+    return 1
+  }
+  taskDir = resolve(taskDir)
+  if (partOf(taskDir)) return nothing(`${taskDir} is itself a part; a part cannot be split again`)
+  if (!isSplit(taskDir)) return nothing(`${taskDir} is not being built in parts`)
+  const config = partConfig(taskDir)
+  if (!config) return nothing(`${taskDir} was divided by an older version; stop it, clean it up and dispatch it again`)
+  const lockError = holdStart(taskDir)
+  if (lockError) return nothing(lockError)
+  try {
+    const statusDir = join(taskDir, '.dispatch', slug)
+    const workersFile = join(statusDir, 'workers.json')
+    const prior = asObject(readJson(workersFile))
+    const request = join(statusDir, 'request.md')
+    const agreed = approval(taskDir)
+    if (!agreed)
+      return nothing(
+        `the user has not agreed to the division; record the agreed slugs in ${DIVISION_FILE} with record-division.ts first`,
+      )
+    if (!agreed.slugs.includes(slug)) {
+      const next = existsSync(workersFile)
+        ? 'stop any open= roles with orca-stop.ts, confirm their stop, then record --not-used'
+        : 'use record-division.ts --parts after agreement, or --add for a retry or correction'
+      return nothing(`part ${slug} is not in the division the user agreed to; ${next}`)
+    }
+    const { review_mode: reviewMode, phase_b: phaseB, setup, roles } = config
+    const order = reviewMode === 'on' ? [`${phase}_review`, phase] : [phase]
+    const currentPart = continuing ? partState(statusDir) : null
+    if (currentPart) {
+      if (
+        !prior ||
+        !asObject(prior.roles) ||
+        get(prior, 'part_of') !== taskDir ||
+        !asObject(readJson(join(statusDir, 'run.json'))) ||
+        !nonempty(request)
+      )
+        return nothing(`there is no part ${slug} to ${building ? 'build' : 'resume'}`)
+      if (currentPart.merged) return nothing(`part ${slug} is already merged`)
+      if (currentPart.notUsed) return nothing(`part ${slug} was recorded as not used`)
+      if (order.some((name) => existsSync(join(statusDir, 'roles', name, 'stopped.json'))))
+        return nothing(
+          `part ${slug} was told to stop; once it shows as stopped, record it as not used and start again under a new slug`,
+        )
+      if (building && currentPart.role === 'design')
+        return nothing(`part ${slug} has no exec phase; its design builds it`)
+      const dispatch = string(get(prior, 'roles', phase, 'dispatch'))
+      if (dispatch)
+        return nothing(
+          get(prior, 'roles', phase, 'start_incomplete') === true
+            ? incompleteStart(statusDir, slug, phase, dispatch)
+            : `the ${phase} role has already started`,
+        )
+      if (building && currentPart.state !== 'planned')
+        return nothing(`part ${slug} is ${currentPart.state}, not planned`)
+      if (building && !nonempty(join(statusDir, 'plan.md'))) return nothing('plan.md is missing or empty')
+    } else if (existsSync(workersFile)) {
+      return nothing(`part ${slug} already exists; pick a different slug, or continue it with --resume`)
+    }
+
+    if (!orcaReady()) return nothing()
+    const owner = coordinatorHandle(taskDir)
+    if ('error' in owner) return nothing(owner.error)
+    const parent = owner.handle
+    const taskWorkers = readJson(join(taskDir, 'workers.json'))
+    const role = string(get(taskWorkers, 'integration_role'))
+    const repoRoot = string(get(taskWorkers, 'roles', role, 'worktree_path'))
+    const branch = string(get(taskWorkers, 'roles', role, 'branch'))
+    if (!repoRoot || !branch || !onBranch(repoRoot, branch)) {
+      const actual = repoRoot ? git(repoRoot, 'symbolic-ref', '--short', 'HEAD').stdout.trim() : ''
+      return nothing(
+        `${repoRoot || 'coordinator worktree'} is on '${actual || 'unknown'}', not on ${branch || 'the recorded branch'}`,
+      )
+    }
+    const status = git(repoRoot, 'status', '--porcelain')
+    if (status.rc !== 0) return nothing(`cannot read the status of ${repoRoot}`)
+    if (status.stdout)
+      return nothing(
+        `${repoRoot} has uncommitted changes; commit them first: a part starts from the last commit of ${branch}`,
+      )
+    if (!building && !(currentPart && inProgress(currentPart))) {
+      const running = partDirs(taskDir).filter((dir) => dir !== statusDir && inProgress(partState(dir))).length
+      if (running >= agreed.atOnce)
+        return nothing(`${running} parts are already running or waiting to go on; wait for one to finish first`)
+    }
+    const root = string(get(readJson(join(taskDir, 'run.json')), 'repo_root'))
+    const hostPath = root ? toHost(root) : null
+    if (!hostPath) return nothing('cannot read the repository for the parts')
+    const record = holdParts(taskDir, parent)
+    if (!record) return nothing('cannot hold the Run of the parts')
+    const reviewDir = join(statusDir, 'review')
+    const resultRole = integrationRole(phaseB)
+    try {
+      mkdirSync(reviewDir, { recursive: true })
+      for (const name of order) mkdirSync(join(statusDir, 'roles', name), { recursive: true })
+      if (!continuing) writeFileSync(request, readFileSync(requestFile))
+    } catch {
+      return nothing(`cannot materialize the request or role directories in ${statusDir}`)
+    }
+    if (!continuing) {
+      if (
+        !write('run', join(statusDir, 'run.json'), JSON.stringify({ ...record, repo_root: repoRoot })) ||
+        !write(
+          'workers-initial',
+          workersFile,
+          JSON.stringify({
+            run_id: record.run_id,
+            integration_branch: branch,
+            integration_role: resultRole,
+            integration: 'merge',
+            cleanup: 'end',
+            ask_via: 'coordinator',
+            review_mode: reviewMode,
+            phase_b: phaseB,
+            part_of: taskDir,
+            roles: Object.fromEntries(
+              Object.entries(roles).map(([name, tuple]) => [name, { ...object(tuple), retained: false }]),
+            ),
+          }),
+        )
+      )
+        return nothing(`cannot write the part record in ${statusDir}`)
+    } else if (get(readJson(join(statusDir, 'run.json')), 'run_id') !== record.run_id) {
+      return nothing(`the part ${slug} is not recorded in Run ${record.run_id}`)
+    }
+    const context: Context = {
+      slug,
+      repoRoot,
+      repo: `path:${hostPath}`,
+      statusDir,
+      reviewDir,
+      parent,
+      run: record.run_id,
+      config: { roles, integration_role: resultRole },
+      reviewMode,
+      phaseB,
+      setup,
+      designMode: 'plan',
+      askVia: 'coordinator',
+      divides: false,
+      part: { task: basename(taskDir), taskDir, base: `refs/heads/${branch}` },
+    }
+    for (const name of order) {
+      let current = get(readJson(workersFile), 'roles', name)
+      if (!string(get(current, 'dispatch')) && string(get(current, 'task'))) {
+        if (adoptStart(statusDir, name) === 'unreadable') return nothing(`cannot read whether ${name} was started`)
+        current = get(readJson(workersFile), 'roles', name)
+      }
+      const dispatch = string(get(current, 'dispatch'))
+      if (dispatch) {
+        if (get(current, 'start_incomplete') === true) return nothing(incompleteStart(statusDir, slug, name, dispatch))
+        if (name === phase) return nothing(`the ${phase} role has already started`)
+        continue
+      }
+      if (launchRole(context, name)) continue
+      if (!building) {
+        const recorded = object(get(readJson(workersFile), 'roles'))
+        const rows = listWorktrees(taskDir)
+        const worktrees = rows && partWorktrees(statusDir, rows)
+        if (
+          !Object.values(recorded).some((data) => string(get(data, 'dispatch')) || string(get(data, 'task'))) &&
+          worktrees &&
+          worktrees.listed.length === 0 &&
+          worktrees.unknown.length === 0
+        ) {
+          rmSync(statusDir, { recursive: true, force: true })
+          return nothing()
+        }
+      }
+      log(
+        NAME,
+        `continue with: ORCA_BIN=${shellQuote(orcaBin())} ORCA_TERMINAL_HANDLE=${shellQuote(parent)} node ${shellQuote(join(HERE, 'orca-start.ts'))} --part-of ${shellQuote(taskDir)} --slug ${slug} ${building ? '--phase exec' : '--resume'}`,
+      )
+      return 1
+    }
+    process.stdout.write(`status_dir=${statusDir}\nrun_id=${record.run_id}\n`)
+    return 0
+  } finally {
+    releaseStart(taskDir)
+  }
 }
 
 const main = (argv: string[]): number => {
@@ -1269,9 +1755,14 @@ const main = (argv: string[]): number => {
   let phase = 'design'
   let resume = false
   let unattended = false
+  let weightIn = ''
+  let partsOf = ''
+  let partFlag = false
+  const used: string[] = []
   const mailFlags: Record<string, string> = {}
   for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i]
+    const flag = argv[i] ?? ''
+    used.push(flag)
     if (flag === '--resume') {
       resume = true
       continue
@@ -1303,6 +1794,8 @@ const main = (argv: string[]): number => {
         '--integration',
         '--cleanup',
         '--phase',
+        '--weight',
+        '--part-of',
       ].includes(flag ?? '')
     ) {
       if (i + 1 >= argv.length) die(NAME, `${flag} requires a value`)
@@ -1324,7 +1817,20 @@ const main = (argv: string[]): number => {
       if (flag === '--integration') integration = value
       if (flag === '--cleanup') cleanup = value
       if (flag === '--phase') phase = value
+      if (flag === '--weight') weightIn = value
+      if (flag === '--part-of') {
+        partFlag = true
+        partsOf = value
+      }
     } else die(NAME, `unknown option: ${flag}`)
+  }
+  if (partFlag) {
+    if (!partsOf) return die(NAME, '--part-of requires a status directory')
+    if (used.some((flag) => !['--part-of', '--slug', '--request-file', '--resume', '--phase'].includes(flag)))
+      return die(NAME, '--part-of takes only --slug, --request-file, --resume and --phase')
+    if (phase === 'exec' && (used.includes('--request-file') || resume))
+      return die(NAME, '--phase exec uses the recorded request; omit --request-file and --resume')
+    return startPart({ taskDir: partsOf, slug, requestFile, resume, phase })
   }
   if (reviewOverride !== null && !validToggle('review_mode', reviewOverride)) die(NAME, 'invalid --review-mode')
   if (phaseOverride !== null && !validToggle('phase_b', phaseOverride)) die(NAME, 'invalid --phase-b')
@@ -1335,6 +1841,17 @@ const main = (argv: string[]): number => {
       die(NAME, '--resume uses the recorded request and Run; do not pass --request-file or --run')
   }
   const continuing = phase === 'exec' || resume
+  if (weightIn && !isWeight(weightIn))
+    die(NAME, `--weight must be light, configured, discuss, design-only or divide: ${weightIn}`)
+  if (weightIn) {
+    if (continuing) die(NAME, '--weight is fixed when the dispatch starts; the recorded value is kept')
+    if (mailFlags['--transport'] === 'mail' || unattended)
+      die(NAME, '--weight cannot be combined with --transport mail or --unattended')
+    if (weightIn === 'design-only' && phaseOverride === 'off')
+      die(NAME, '--weight design-only writes a plan for a later exec; it cannot be combined with --phase-b off')
+    if (weightIn === 'light' && phaseOverride === 'on')
+      die(NAME, '--weight light is one worker that builds at once; it cannot be combined with --phase-b on')
+  }
   if (continuing && Object.keys(mailFlags).length)
     die(NAME, '--transport and its flags are fixed when the dispatch starts; the recorded values are kept')
   if (
@@ -1358,7 +1875,7 @@ const main = (argv: string[]): number => {
     if (!readable(requestFile)) die(NAME, `--request-file is not readable: ${requestFile}`)
     if (!nonempty(requestFile)) die(NAME, `--request-file must not be empty: ${requestFile}`)
   }
-  if (!/^[a-z0-9][a-z0-9-]{0,29}$/.test(slug)) die(NAME, `invalid slug: ${slug} (use ^[a-z0-9][a-z0-9-]{0,29}$)`)
+  if (!validSlug.test(slug)) die(NAME, `invalid slug: ${slug} (use ^[a-z0-9][a-z0-9-]{0,29}$)`)
   if (repoRoot === '') {
     const found = run('git', ['rev-parse', '--show-toplevel'])
     if (found.rc !== 0) die(NAME, 'not in a git repo')
@@ -1383,12 +1900,20 @@ const main = (argv: string[]): number => {
   const repo = `path:${hostPath}`
   const statusDir = join(repoRoot, '.dispatch', slug)
   const workersFile = join(statusDir, 'workers.json')
-  const recordedReview = continuing ? asString(get(readJson(workersFile), 'review_mode')) : null
-  const recordedPhase = continuing ? asString(get(readJson(workersFile), 'phase_b')) : null
+  const recorded = continuing ? readJson(workersFile) : null
+  const recordedReview = asString(get(recorded, 'review_mode'))
+  const weight = continuing ? weightOf(statusDir) : isWeight(weightIn) ? weightIn : ''
+  const divides = weight === 'divide'
+  const recordedPhase = asString(divides ? get(recorded, 'part_config', 'phase_b') : get(recorded, 'phase_b'))
   if (reviewOverride !== null && recordedReview !== null && reviewOverride !== recordedReview)
     die(NAME, '--review-mode differs from the recorded value')
   if (phaseOverride !== null && recordedPhase !== null && phaseOverride !== recordedPhase)
     die(NAME, '--phase-b differs from the recorded value')
+  if (continuing && dividedByOlder(statusDir)) {
+    log(NAME, 'this task was divided by an older version; stop it, clean it up and dispatch it again')
+    return 1
+  }
+  const preset = !continuing && weight !== '' ? WEIGHT_PRESETS[weight] : undefined
   if (phase === 'exec' && !isDir(statusDir)) {
     log(NAME, `${statusDir} does not exist; run the design phase first`)
     return 1
@@ -1403,22 +1928,7 @@ const main = (argv: string[]): number => {
   }
 
   const bin = orcaBin()
-  if (bin.includes('/')) {
-    try {
-      accessSync(bin, constants.X_OK)
-    } catch {
-      log(NAME, `the Orca CLI is not at ${bin}`)
-      return 1
-    }
-  } else if (which(bin) === null) {
-    log(NAME, `the Orca CLI '${bin}' is not on PATH`)
-    return 1
-  }
-  const runtime = runOrca(['status', '--json'])
-  if (runtime.rc !== 0 || get(runtime.json, 'result', 'runtime', 'reachable') !== true) {
-    log(NAME, 'the Orca runtime is not reachable')
-    return 1
-  }
+  if (!orcaReady()) return 1
   const parent = process.env.ORCA_TERMINAL_HANDLE ?? ''
   if (parent === '') {
     log(NAME, 'ORCA_TERMINAL_HANDLE is not set; run this from an Orca terminal')
@@ -1447,14 +1957,17 @@ const main = (argv: string[]): number => {
   }
 
   const overrides: string[] = []
-  const chosenReview = reviewOverride ?? recordedReview
-  const chosenPhase = phaseOverride ?? recordedPhase
+  const chosenReview = reviewOverride ?? recordedReview ?? preset?.review_mode ?? null
+  const chosenPhase = divides ? 'off' : (phaseOverride ?? recordedPhase ?? preset?.phase_b ?? null)
   if (chosenReview !== null) overrides.push('--review-mode', chosenReview)
   if (chosenPhase !== null) overrides.push('--phase-b', chosenPhase)
-  if (agent !== '') overrides.push('--set', `design.agent=${agent}`)
-  if (model !== '') overrides.push('--set', `design.model=${model}`)
-  if (effort !== '') overrides.push('--set', `design.effort=${effort}`)
-  if (designMode !== '') overrides.push('--design-mode', designMode)
+  const lightDesign = weight === 'light' && phase !== 'exec'
+  const tupleKey = lightDesign ? 'light' : 'design'
+  if (agent !== '') overrides.push('--set', `${tupleKey}.agent=${agent}`)
+  if (model !== '') overrides.push('--set', `${tupleKey}.model=${model}`)
+  if (effort !== '') overrides.push('--set', `${tupleKey}.effort=${effort}`)
+  const chosenMode = designMode || (weight ? string(get(recorded, 'design_mode')) || preset?.design_mode : '')
+  if (chosenMode) overrides.push('--design-mode', chosenMode)
   if (askVia !== '') overrides.push('--ask-via', askVia)
   if (integration !== '') overrides.push('--integration', integration)
   if (cleanup !== '') overrides.push('--cleanup', cleanup)
@@ -1469,7 +1982,37 @@ const main = (argv: string[]): number => {
     log(NAME, `cannot resolve the dispatch configuration (rc=${resolved.rc}); nothing was created`)
     return 1
   }
+  if (lightDesign) {
+    const light = asObject(config.light)
+    if (!light) {
+      log(
+        NAME,
+        `no tuple is set for light work; nothing was created. Ask the user which agent, model and effort light work should use and save it once: node ${shellQuote(join(SCRIPTS, 'config-edit.ts'))} --layer global --set roles.light.agent=<agent> --set roles.light.model=<model> --set roles.light.effort=<effort>`,
+      )
+      return 1
+    }
+    const roles = object(config.roles)
+    roles.design = light
+  }
   const reviewMode = string(config.review_mode) || 'off'
+  let partSettings: JsonObject | null = null
+  if (divides && !continuing) {
+    const partArgs = ['--project-root', repoRoot, '--review-mode', reviewMode]
+    if (phaseOverride !== null) partArgs.push('--phase-b', phaseOverride)
+    const resolvedParts = runNode(RESOLVER, partArgs)
+    const parts = asObject(parseJson(resolvedParts.stdout))
+    if (resolvedParts.rc !== 0 || !parts) {
+      if (resolvedParts.stderr) process.stderr.write(resolvedParts.stderr)
+      log(NAME, 'cannot resolve the parts configuration; nothing was created')
+      return 1
+    }
+    partSettings = {
+      review_mode: parts.review_mode ?? reviewMode,
+      phase_b: parts.phase_b ?? 'off',
+      setup: parts.setup ?? 'skip',
+      roles: object(parts.roles),
+    }
+  }
   const phaseB = string(config.phase_b) || 'off'
   const setup = string(config.setup) || 'skip'
   const mode = string(config.design_mode) || 'direct'
@@ -1479,6 +2022,14 @@ const main = (argv: string[]): number => {
   const started = (role: string): boolean => string(get(readJson(workersFile), 'roles', role, 'dispatch')) !== ''
   const launchOrder: string[] = []
   if (phase === 'exec') {
+    const recordedBranch = string(get(recorded, 'integration_branch'))
+    if (weight === 'design-only' && integrationBranch !== recordedBranch) {
+      log(
+        NAME,
+        `this checkout is on '${integrationBranch}', but ${slug} comes home to '${recordedBranch}'; switch the checkout before starting its exec`,
+      )
+      return 1
+    }
     if (phaseB !== 'on') {
       log(NAME, 'phase_b is off; there is no exec role to start')
       return 1
@@ -1624,6 +2175,7 @@ const main = (argv: string[]): number => {
           ? 'end'
           : string(config.cleanup) || 'end',
       ask_via: ask,
+      ...(partSettings ? { split: 'on', part_config: partSettings } : {}),
       ...(mailFlags['--transport'] === 'mail'
         ? {
             transport: 'mail',
@@ -1641,8 +2193,12 @@ const main = (argv: string[]): number => {
               : {}),
           }
         : {}),
-      ...(reviewOverride !== null ? { review_mode: reviewOverride } : {}),
-      ...(phaseOverride !== null ? { phase_b: phaseOverride } : {}),
+      ...(weight
+        ? { weight, design_mode: mode, review_mode: reviewMode, phase_b: phaseB }
+        : {
+            ...(reviewOverride !== null ? { review_mode: reviewOverride } : {}),
+            ...(phaseOverride !== null ? { phase_b: phaseOverride } : {}),
+          }),
       roles,
     }
     if (!write('workers-initial', workersFile, JSON.stringify(initial))) {
@@ -1651,6 +2207,14 @@ const main = (argv: string[]): number => {
       return 1
     }
   } else {
+    if (
+      phase === 'exec' &&
+      weight &&
+      !write('building', join(statusDir, BUILDING_FILE), JSON.stringify({ at: nowSeconds() }))
+    ) {
+      log(NAME, `cannot record that the build of ${slug} is starting; nothing was created`)
+      return 1
+    }
     for (const role of launchOrder) {
       const tuple = { ...object(get(config, 'roles', role)), retained: false }
       if (!roleUpdate(`workers-tuple-${role}`, workersFile, role, tuple)) {
@@ -1673,6 +2237,8 @@ const main = (argv: string[]): number => {
     setup,
     designMode: mode,
     askVia: ask,
+    divides,
+    part: null,
   }
   for (const role of launchOrder) if (!launchRole(context, role)) return 1
   process.stdout.write(`status_dir=${statusDir}\nrun_id=${runId}\n`)

@@ -215,4 +215,158 @@ st --role design_review >/dev/null 2>&1; rc=$?
   && ! argv | grep -cx >/dev/null 'term_w' \
   && ok "SP20 答えを待つ design には打たない" || fail "SP20 (rc=$rc)"; teardown
 
+
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$SD" design; nested_orca
+part "$SD" api running; part "$SD" ui merged
+mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(stops)" == *'--dispatch ctx_x'* && "$(stops)" != *'--dispatch ctx_api'* ]] \
+  && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "SP21 連鎖で停止した部分を確認" || fail "SP21 ($out)"
+teardown
+
+setup; split_task "$SD" design; nested_orca
+part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+cat > "$ORCA_STUB_DIR/orchestration_worker-stop.hook" <<'HOOK'
+#!/usr/bin/env bash
+echo 'stop_unknown dispatched' > "$ORCA_STUB_DIR/worker/ctx_api"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-stop.hook"
+ap="$SD/.dispatch/api"
+jq '.roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+notified=$(grep -c 'orchestration send.*abort-reviewer:' "$ORCA_STUB_DIR/calls.log")
+echo 'stop_unknown failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out2=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc2=$?
+[[ "$rc" -eq 1 && "$out" == *'terminal switch'* && "$notified" -eq 1 && "$rc2" -eq 0 ]] \
+  && [[ "$(grep -c 'worker-stop --dispatch ctx_api' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
+  && ok "SP25 停止を証明できるまで同じコマンドで確かめる" || fail "SP25 ($out / $out2)"
+teardown
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api not_started
+ap="$SD/.dispatch/api"; jq '.roles.exec.task="task_api"' "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
+echo '{"ok":true,"result":{"dispatch":null}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && ! grep -c 'worker-stop' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
+  && ok "SP26 task だけで起動していない場合も確認" || fail "SP26 ($out)"
+teardown
+
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api running; part "$SD" db running
+mkdir "$ORCA_STUB_DIR/worker"
+cat > "$ORCA_STUB_DIR/orchestration_worker-stop.hook" <<'HOOK'
+#!/usr/bin/env bash
+prev=""; id=""
+for arg in "$@"; do [[ "$prev" != --dispatch ]] || id="$arg"; prev="$arg"; done
+if [[ "$id" != ctx_api || -f "$ORCA_STUB_DIR/allow-api" ]]; then
+  echo 'stopped failed' > "$ORCA_STUB_DIR/worker/$id"
+fi
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-stop.hook"
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'api: exec: Orca does not say'* ]] \
+  && grep -c 'worker-stop --dispatch ctx_db' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/db/roles/exec/stopped.json" >/dev/null \
+  && ok "SP22 停止していない部分に worker-stop を発行" || fail "SP22 ($out)"
+states=$(node "$P/bin/orca-state.ts" parts --status-dir "$SD")
+ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits 1 --timeout-ms 1 >/dev/null 2>&1; before=$?
+touch "$ORCA_STUB_DIR/allow-api"
+out2=$(st --role design 2>&1); rc2=$?
+ORCA_TERMINAL_HANDLE=term_w node "$P/bin/orca-wait.ts" --parts-of "$SD" --max-waits 1 --timeout-ms 1 >/dev/null 2>&1; after=$?
+[[ "$rc2" -eq 0 && "$before" -eq 3 && "$after" -eq 5 && "$states" == *'part=api state=stopping merged=no open=exec'* \
+  && "$(grep -c 'worker-stop --dispatch ctx_api' "$ORCA_STUB_DIR/calls.log")" -eq 2 ]] \
+  && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "SP23 失敗した部分を次の停止で確かめる" || fail "SP23 ($out2)"
+teardown
+
+setup; split_task "$SD" exec; nested_orca; part "$SD" api running
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 && ! -e "$SD/.dispatch/api/roles/exec/stopped.json" ]] \
+  && ! grep -c 'ctx_api' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SP24 まとめ役以外を止める場合は部分に触れない" || fail "SP24 ($out)"
+teardown
+
+
+# どの dispatch を止めるか読めないときは、停止の記録も相方への知らせも残さない。
+setup; split_task "$SD" design; nested_orca; part "$SD" api not_started
+ap="$SD/.dispatch/api"
+jq '.roles.exec.task="task_api" | .roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' \
+  "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
+echo 1 > "$ORCA_STUB_DIR/orchestration_dispatch-show.rc"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'cannot read whether exec was started'* && ! -e "$ap/roles/exec/stopped.json" \
+  && ! -e "$ap/stall.json" ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SP26b 停止を頼めない場合は相方にも知らせない" || fail "SP26b ($out)"
+teardown
+
+
+setup; split_task "$SD" design; nested_orca
+part "$SD" api running; ap="$SD/.dispatch/api"
+mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+jq '.roles.exec_review={task:"task_r",dispatch:"ctx_r",terminal:"term_r"}' "$ap/workers.json" > "$ap/w"
+mv "$ap/w" "$ap/workers.json"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+[[ "$rc" -eq 0 && "$(grep -c 'orchestration send.*abort-reviewer:' "$ORCA_STUB_DIR/calls.log")" -eq 1 ]] \
+  && ok "SP25 部分の停止を相方の reviewer に知らせる" || fail "SP25 ($out)"
+teardown
+
+for mode in settled stopped; do
+  setup; split_task "$SD" design; nested_orca
+  case "$mode" in
+    settled) echo '["worker_done|task_x|ctx_x|succeeded"]' > "$SD/received.json";;
+    stopped) echo '{}' > "$SD/roles/design/stopped.json";;
+  esac
+  part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+  echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+  out=$(st --role design 2>&1); rc=$?
+  [[ "$rc" -eq 0 ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+    && ok "SP24 まとめ役が $mode でも部分の停止を確認" || fail "SP24 $mode ($out)"
+  teardown
+done
+
+
+setup; split_task "$SD" design; nested_orca; part "$SD" api not_started
+ap="$SD/.dispatch/api"; jq '.roles.exec.task="task_api"' "$ap/workers.json" > "$ap/w"; mv "$ap/w" "$ap/workers.json"
+mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+echo '{"ok":true,"result":{"dispatch":{"id":"ctx_api","run_id":"run_n"}}}' > "$ORCA_STUB_DIR/orchestration_dispatch-show"
+out=$(node "$S" --status-dir "$ap" --role exec 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && jq -e '.roles.exec.dispatch=="ctx_api"' "$ap/workers.json" >/dev/null \
+  && jq -e '.confirmed_at|type=="number"' "$ap/roles/exec/stopped.json" >/dev/null \
+  && ok "SP26 Task だけの記録から止める dispatch を見つける" || fail "SP26 ($out)"
+teardown
+
+setup; split_task "$SD" design; nested_orca
+split_without_mark "$SD"
+part "$SD" api running; mkdir "$ORCA_STUB_DIR/worker"
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/ctx_api"
+out=$(st --role design 2>&1); rc=$?
+[[ "$rc" -eq 0 ]] && jq -e '.confirmed_at|type=="number"' "$SD/.dispatch/api/roles/exec/stopped.json" >/dev/null \
+  && ok "SP27 印が無くてもまとめ役と部分を止める" || fail "SP27 ($out)"
+teardown
+
+
+setup; divided_task "$SD"; nested_orca
+full_part "$SD" api designing; full_part "$SD" ui planned
+mkdir "$ORCA_STUB_DIR/worker"
+cat > "$ORCA_STUB_DIR/orchestration_worker-stop.hook" <<'HOOK'
+#!/usr/bin/env bash
+prev=""; id=""
+for arg in "$@"; do [[ "$prev" != --dispatch ]] || id="$arg"; prev="$arg"; done
+echo 'stopped failed' > "$ORCA_STUB_DIR/worker/$id"
+HOOK
+chmod +x "$ORCA_STUB_DIR/orchestration_worker-stop.hook"
+out=$(st --role design 2>&1); rc=$?
+calls=$(stops)
+[[ "$rc" -eq 0 && "$calls" == *'--dispatch ctx_api_design '* && "$calls" == *'--dispatch ctx_api_design_review '* \
+  && "$calls" != *'--dispatch ctx_ui_'* ]] \
+  && ok 'SP28 子を停止すると設計中の孫タスクも停止する' || fail "SP28 ($out / $calls)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

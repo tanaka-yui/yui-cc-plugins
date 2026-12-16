@@ -18,13 +18,14 @@ Orca の worktree で N タスクを worker に並列実行させるプラグイ
 入口はすべて TypeScript。`bin/orca-start.ts`（worktree + Task を用意し、`worker-start` で Orca に
 端末起動を依頼する。端末自体は Orca が作る）/ `bin/orca-wait.ts`（`worker_done` を待つ。
 成功 0 / 失敗 5）/ `bin/orca-wake.ts`（役の端末へ 1 行入力してアイドルな worker を起こす）/
-`bin/orca-stop.ts`（役の停止と停滞の時計の数え直し）/ `bin/orca-merge.ts`（成果を親ブランチへ。
+`bin/orca-stop.ts`（役の停止と停滞の時計の数え直し）/ `bin/orca-rebind.ts`（入れ替わった親端末からの引き継ぎ）/ `bin/orca-merge.ts`（成果を親ブランチへ。
 **資源は消さない**）/ `bin/orca-cleanup.ts`（Step 5 の判定 `plan`、Step 6 の実行 `run`、後片付けのモードの `auto` / `sweep`）/
 `skills/.../scripts/report-status.ts`（worker が status を書く口）/
 `skills/.../scripts/config-resolve.ts` と `config-edit.ts`（設定の入口）。設定の定義は `lib/config.ts`。
 SKILL.md の block が読む状態は `bin/orca-state.ts`（wait-stamp / design-status / integration / mailbox /
-accounts / terminals。読むだけ）、issue モードの実行の前後は `bin/orca-issue-loop.ts`（start / claim / reconcile /
+accounts / terminals / parts。読むだけ）、issue モードの実行の前後は `bin/orca-issue-loop.ts`（start / claim / reconcile /
 release）が受け持つ。issue の state file の場所と除外は `lib/issue.ts`（`orca-issue.ts` と共有）。
+孫タスクの記録と Run は `lib/parts.ts`、既読を含む受信箱は `lib/inbox.ts`、子（進行役）の手順書は `lib/split-guide.ts` が扱う。進め方と設計段階の判定は `lib/weight.ts`、分け方の承認を記録する入口は `skills/.../scripts/record-division.ts`。
 
 ## TypeScript（node）で書く部分
 
@@ -212,7 +213,7 @@ codex だけだが、未知の値も警告付きで通す（Orca が agent を�
 誤りは `worker-start` の失敗として見える。
 
 **未設定のフィールドはロールごとの既定 tuple で埋める**（`lib/config.ts` の `DEFAULT_TUPLES`。
-design / exec_review = claude・`claude-opus-5-5[1m]`・max、design_review = codex・gpt-6.2-astra・xhigh、
+design / exec_review = claude・`claude-opus-5-5[1m]`・max、design_review = codex・gpt-6.3-astra・xhigh、
 exec = codex・gpt-6.2-sol・high）。Opus は `opus[1m]` alias だと provider によって古い版を指すので
 フルネームで固定する。**既定の model / effort は、解決した agent が既定 agent と一致するときだけ
 使う** — agent だけ変えた設定に別 agent 用の model を混ぜないため。その場合は flag ごと渡さず
@@ -223,7 +224,7 @@ Orca 側の既定に委ねる。回帰は `test/test-config.sh` の CF1 / CF1b �
 Orca 本体は Windows 側に居るので、**CLI 境界で path 形式が変わる**（実測）。送りは
 `wslpath -w`（Linux path のままだと `repo_not_found`）、受けは `wslpath -u`（receipt の
 path は UNC で返り、bash の `-d` も `git -C` も解釈できない）。変換するのは
-`orca-start.ts` の repo selector と worktree path だけ。**worktree id と terminal handle
+`orca-start.ts` と `lib/parts.ts` の repo selector と worktree path。**worktree id と terminal handle
 は変換しない**（実測: `\` を含む id はそのまま通る）。`orca-merge.ts` は branch ベース
 なので無関係。判定は `ORCA_ORCHESTRATION_COMPATIBILITY_HOST_KIND=wsl` **かつ** `wslpath`
 の存在の両方。`ORCA_BIN` の既定は `$ORCA_CLI_COMMAND`（WSL2 では PATH 上の `orca-ide`）へ
@@ -276,7 +277,7 @@ reviewer・依頼側のレビュー待ち・`completion.ts await` のどれも�
 CM27b）。
 
 **停滞を見つけるのは親、止めるかを決めるのはユーザー。**`orca-wait.ts` はタスク単位で
-「子が書くもの」（status / result / completion / spec / plan / review / worktree の変更と commit）の
+「子が書くもの」（status / result / completion / spec / plan / division.md / division.json / review / worktree の変更と commit）の
 最終変化時刻を見て、`--stall-after-min`（既定 120）を越えたら exit 8 で抜ける。**親が書く
 ファイル（`wait.json` / `.woken` / `received.json` / `questions.json` / `stall.json`）は
 数えない** — 数えると親の鼓動で常に「変化あり」になる。人を待っている間（`agentWait` と
@@ -455,6 +456,8 @@ repository で子が remote を自分で解決し、**personal fork へ push し
 
 Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足した段階。PR 無し・ループ無し。
 
+- `--weight divide` では子（進行役）が分け方の承認を求め、同時に最大 4 つの孫タスクを回す。設定に応じた設計・設計レビュー・実装・実装レビューを経た成果を 1 本のブランチにまとめる。
+
 - **役ごとの agent / model / effort は設定できる**（global と project の 2 層 + 1 回きりの
   コマンドライン上書き）。アカウントは選べない（上記の理由）
 - **`review_mode=on` で `design_review` が起きる**（既定は `off`）。reviewer は
@@ -477,6 +480,50 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   **確認できないものには何もしない**（fence が先）。起動が終わらなかった役も、失敗が証明されたら
   同じ Task へ置き換え、置き換えた dispatch を superseded に残す（[C7] と待機がそれを既知として扱う。
   回帰は test-recover.sh の RC17-22、test-cleanup.sh の CL27、test-wait.sh の WT102）
+- **作業の途中で失われた worker も置き換える**（3.33.1）。何も差し出さず `error` も書かないまま agent が終わった役は
+  何も負っていないので、3.33.0 までの `orca-recover.ts` は Orca に尋ねもせず「nothing is owed yet」で終わった。待機は
+  その役で exit 4 になり SKILL.md は回復を案内するのに、置き換える手段が無かった（2026-12-13、weight-and-split-ask の
+  design が Claude の週次上限で終わった。Orca 1.4.306 の worker-show は worker の state `failed`・stage
+  `process_exited`、dispatch の status `failed`・lastFailure「The worker's agent exited」、liveness `exited`。
+  workers.json に `start_incomplete` を手で書いて置き換えた）。status.json が `starting` / `executing` の役に限って
+  Orca に尋ね、`failed` / `stopped` が証明されたときだけ同じ `replace()` を通す。この判定は「Orca 側が既に terminal」
+  の分岐より先に置く — 報告せずに終わった worker の dispatch を Orca は failed で閉じるので、あとに置くと届かない。
+  worker は失敗を自分で報告するとき worker_done より先に status.json へ error を書く（指示文）ので、error が無いことを
+  「報告していない」の根拠にする。status の記録が無い役は今までどおり触らない（RC6 / RC22）。**replacement は前の worker の
+  作業を知らされない**（元の指示文を受け取り、レビューは round 1 から数える）。2026-12-13 は親が新しい dispatch へメールで
+  計画と指摘の場所、次の round 番号を伝えて続きから始めさせた。SKILL.md はそれを親の手順として書く。回帰は RC56-60
+- **親端末が入れ替わった dispatch は `bin/orca-rebind.ts` で引き継ぐ**（3.33.1）。親の会話が再開されると Orca の端末の
+  handle が変わることがある（2026-12-13: 同じ pane のまま handle が変わり、古い handle への `terminal show` は rc=1 と
+  `terminal_handle_stale`、`check --terminal <古い handle> --run … --peek` は `stable_pane_required`。`run-show` の
+  `coordinator_handle` は古いまま）。待機・回復・続きの段は run.json の `parent_handle` で Orca を呼ぶので全部止まり、
+  手順は `--auto` の `lib/auto-coordinator.ts` にしか無かった。入口は (1) 記録の端末と Orca の coordinator が閉じたと
+  証明できること（stale か connected でない。auto-coordinator と同じ読み方）、(2) この端末がほかの Run を coordinate
+  していないこと（`run-list` を `nextCursor` で最後まで読む。`--limit` は 100 まで）を確かめてから `run-use` し、
+  渡した status dir の run.json を書き換える。手で起こした dispatch の親端末について、上の「`run-use` で束縛を移さない」の例外はこれだけで（まとめ役は `lib/parts.ts`、`--auto` は `lib/auto-coordinator.ts`）、理由（ほかの Run の
+  束縛が外れる）は (2) が受け持つ。Orca が既にこの端末を coordinator と言うときは記録だけ直す（`run-use` のあとで
+  書けなかったとき、status dir をあとから渡したとき）。部分の status dir は断る（`holdParts` の仕事）。
+  **引き継ぐ前の batch は ack できない**: `run-use` は consumer generation を上げ、Orca は前の generation の Delivery への
+  `--ack` を `consumer_fenced`（「This mailbox Delivery belongs to a fenced consumer generation.」）で断り続ける。
+  2026-12-13 は、引き継いだあとの待機が pending-batch.json の escalation 3 件を処理しては「ack transport failed」で
+  exit 4 を繰り返し、ファイルを手で退避した。`orca-wait.ts` の `ackFenced` は、ack が `consumer_fenced` で、かつ
+  `run-show` の coordinator がこの待機の親端末のときだけ batch を捨てて進む（consuming check が既読にしているので ack は
+  要らない）。coordinator が別の端末なら fence されているのはこの待機なので進まない。親端末への check / ack が
+  `stable_pane_required` / `terminal_handle_stale` / `consumer_fenced` で断られたら、待機は理由と `orca-rebind.ts` の
+  呼び出しを言い（`sayParentGone`）、`orca-start.ts` の `coordinates` も同じ入口を案内する。回帰は `test-rebind.sh` の
+  RB1-10、`test-wait.sh` の WT18h-j
+- **followUp に端末が移った役は、引き継いだ行から state を読んで片付ける**（3.33.2）。終わった design に mail が届いて
+  Orca が followUp を起こすと、`worker-list --full` の元の dispatch の行は `agentTerminalHandle` / `terminalState` /
+  `resource` がどれも null になり、`projection.resource.state` が `transferred` になる。端末は followUp の行が持ち、
+  その `resource.priorOwnerDispatchIds` に元の id、`resource.terminalHandle` に同じ handle が入る（Orca 1.4.306、
+  2026-12-13 の weight-and-split-ask の Run。followUp は Orca が自分で released にしていた）。3.33.1 までの
+  `orca-cleanup.ts` の `planRole` は元の行だけを読み、「could not read the release state」でタスクごと止まって、
+  merge 済みの 4 つの worktree と記録を片付けられなかった。`holderOf` は、元の行が transferred で、引き継いだと言う行が
+  記録の端末を持つちょうど 1 行のときだけ、その行の state を役の端末の state として読む（`saved` の残りの数え方も同じ行を
+  読む）。released なら端末は閉じたものとして worktree を通常どおり判定する。**まだ持っている間は今までどおり止める**:
+  元の dispatch への `worker-release` は released にならない（`lib/auto-cleanup.ts` の 2026-11-16 の実測）ので、端末の
+  release を提示しても進まないからである（followUp 自身の release を提示する形にはしていない）。`follow_ups` の記録や
+  released の行が在るだけでは証拠にしない。回帰は `test-cleanup.sh` の CL27c-f（stub の `moved` / `.took` / `.closed` は
+  実測の形に合わせた）
 - **brainstorm の質問先は `ask_via` で選ぶ**（既定 `terminal`）。`terminal` の design は自分の端末に質問を書いて
   ターンを終え、ユーザーはその端末で答える。`parent` は `orchestration ask` でブロックし、親が
   `orchestration reply --id <msg_id>` で答える（exit 6）。2026-09-24 の logi-app で、文書は「端末で尋ねる」、
@@ -491,7 +538,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   答えは `orca-start.ts --integration` で `workers.json` に記録し、Step 4 はそれを読む。
   `orca-merge.ts` は `pr` の記録を、`orca-pr.ts` は `merge` の記録を拒む（記録が無い旧版は通す）。
   回帰は `test-docs.sh` の SK19、`test-start.sh` の ST91-93、MG21 / MG22、PR15 / PR16
-- **`design_mode` で取りかかり方を選べる**（`direct` 既定 / `plan` / `brainstorm`）。
+- **`design_mode` が取りかかり方を決める**（`direct` 既定 / `plan` / `brainstorm`）。手動 dispatch では進め方の選択に従う。
   cmux 版の Step 1c 相当だが、**Orca では端末を Orca が作るので起動フラグに触れない** —
   spec 本文の指示として効かせる。`--issue` は無人なので `brainstorm` を `plan` へ落とす
   （cmux 版が loop-mode で「plan mode に固定」としているのと同じ理由）
@@ -501,14 +548,8 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
   plan は status dir に置く。`phase_b=off` の実装は Subagent-driven に固定し、最後の
   finishing-a-development-branch は走らせない（取り込み方は Step 1b で決まっており、取り込むのは親）。
   回帰は `test-start.sh` の ST62 / ST94-99、`test-docs.sh` の SK21
-- **取りかかり方は dispatch ごとに 1 回の質問でまとめて尋ねる**（SKILL.md の Step 1b。cmux 版 1c
-  と同じ「brainstorming で始めるタスクを選ぶ」形）。1 問 4 タスク × 最大 4 問で 1 回に 16 件まで。
-  設定値は「推奨として示す答え」であって黙って使われる値ではない。**散文の「尋ねよ」では守られない**
-  （cmux 版の 1c は MUST もテストも無く、実際に飛ばされる）ので、Step 2 の block に
-  `: "${DESIGN_MODE:?...}"` を置き、**尋ねていないタスクを起動不能にする**ことで担保する。
-  2 択（`brainstorm` / `plan`）なので、**`direct` に到達できるのは設定と `--issue` だけ**。
-  回帰は `test-docs.sh` の SK17（両文書に Step 1b があること、1 回にまとめること、ガードとフラグがあること）
-- **親は設計しない**（cmux 版の当初の思想）。親の仕事はタスク分割と Step 1b の 1 問だけで、
+- **進め方は手動 dispatch のたびにタスクごとの単一選択で尋ねる**（Step 1b）。最初の呼び出しは取り込み方と質問先と合わせて 2 タスクまで。残りは 1 回に最大 4 タスクずつ尋ねる。Step 2 の `: "${WEIGHT:?...}"` が答えの入力を要求する。
+- **親は設計しない**（cmux 版の当初の思想）。親の仕事はタスク分割と Step 1b の質問で、
   brainstorming・計画・要件の質問・設計のためのコード調査は worker が自分の worktree で並列に行う。
   宣言が無いと親が superpowers:brainstorming を自分で走らせてから dispatch してしまうので、
   description・本文冒頭・Step 1 の 3 箇所に書く。回帰は `test-docs.sh` の SK18
@@ -545,7 +586,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - 本物のoriginに前の世代のbranchがあるときの再作成は未確認。手元のrefでの補助の確かめでは、2026-11-13に2回目のbranchへ `-2` が付いた（AU61/AU62のどちらが本物のoriginで普通かは確定しない）。probeの端末23→23、ref/worktree残りなし。Readyが0件の使い捨てcloneでmake auto/reportも確認し、端末23→23、一時dir削除済み。Orca CLIにrepo rmは無い（F13）ためrepoを登録しない。Orca端末内から初回の実dispatchまで通るか、閉じたhandleでのcheck、引き継ぎ後の実応答、--delete-branchの全failure条件は未確認。
 - **automation の precheck の環境に orca の場所は無い（2026-11-24、3.25.1）。**Linux の Orca 1.4.272（EC2 2 台）で、Orca 本体が起こす precheck の環境は `HOME`・`PATH`・`ORCA_USER_DATA_PATH`・`ORCA_APP_VERSION`・`ORCA_WSL_HOSTS_GATE_STATE` だけで、端末にある `ORCA_BIN` / `ORCA_CLI_COMMAND` が無かった（`/proc/<tick の pid>/environ` で確認）。`orcaBin()` が macOS のアプリ同梱の path に落ち、tick の orca の呼び出しが全部 ENOENT になって、`worktree の一覧を読めないため補充しません` が 2 行出て毎回 exit 1 になり 1 件も起動しなかった（Mac では落ちた先に orca があるので気づかなかった）。`orca-auto.ts` は setup 以外のコマンドで、環境がどちらも名指ししないときだけ設定の `hosts` のこのマシン（`local`）の `orcaBin` を `ORCA_BIN` に入れる（`recordedOrcaBin`。子の orca-start / orca-wait にも届く。環境があれば環境が勝つ）。tick は、絶対パスの orca が無ければ `orca が見つかりません: <path>` を出して 1 で止まる。`hosts` の無い設定には記録が無く、今までどおり `orcaBin()` の既定に落ちる。回帰は HC7・HC8。
 - **終わった回の判定役のタブは tick が閉じる（2026-11-24、3.26.0）。**automation は `--fresh-session` なので、precheck を通った回ごとに Claude のタブが開き、Orca は終わっても残す（実機で 6 つ溜まっていた）。`lib/auto-run-tabs.ts` が tick の最後に `automations runs --id <config.automation.id>` を読み、`completed`（と AUTO_JUDGE_LEASE_MS より古い `dispatch_failed`）の `terminalPtyId` を `terminal list` の `ptyId` と突き合わせて `terminal close` する（実機で両者が同じ文字列なのを確かめた）。直前 RUN_TAB_QUIET_MS（3 分）に出力のあった端末は人が使っているかもしれないので次の tick に回す。予算は数えず（hasAutoTime で残りだけ見る）、失敗は 1 行出すだけで errors と終了コードは変えない。automation の無い設定では呼ばない。slack-issue-intake の lib/run-tabs.ts に同じ形の写しがある。読むのは履歴の新しい 100 件（Orca の 1 ページの上限。skipped_precheck も数えるので 5 分おきで約 8 時間分）だけで、それより古い回のタブは対象にならない（導入前から残っているタブは手で閉じる）。回帰は `test/unit/auto-run-tabs.test.ts` の RT1〜RT5。実機での close は未確認
-- **判定するものが無い `judge-list` はリースを取らない（2026-12-12、3.31.1）。**piamy で automation を手で実行した（precheck を通らない）回が判定役を起こし、`judge-list` は Issue も振り返りも無いまま `judgingSince` を書いた。判定役は手順どおり `judge-apply` を呼ばずに終えるのでリースは 20 分残り、その間に人が Failed / In progress から Ready に戻した 2 件は judging のまま、tick が判定役を起こさなかった。`judge-list` は `issues` か `reflect` があるときだけリースを取り、無ければ今の値に触らない（ほかの判定役のリースを消さない）。回帰は AU208。
+- **判定するものが無い `judge-list` はリースを取らない（2026-12-12、3.35.0）。**piamy で automation を手で実行した（precheck を通らない）回が判定役を起こし、`judge-list` は Issue も振り返りも無いまま `judgingSince` を書いた。判定役は手順どおり `judge-apply` を呼ばずに終えるのでリースは 20 分残り、その間に人が Failed / In progress から Ready に戻した 2 件は judging のまま、tick が判定役を起こさなかった。`judge-list` は `issues` か `reflect` があるときだけリースを取り、無ければ今の値に触らない（ほかの判定役のリースを消さない）。回帰は AU208。
 - **判定結果のファイルは `.claude` を含まない path に置く（2026-11-24、3.25.1）。**Claude Code 2.1.331（EC2 と Mac の両方）で、dontAsk の判定のセッションが `~/.claude/config/orca-team-dispatch-task/auto/<名前>/judge/decisions.json` を書けず、判定だけして何も適用せずに終わった（freelance-jp で 20 分ごとに 19 回）。Claude Code は `.claude` の下を保護していて、dontAsk では `Edit(...)` の許可があっても拒む（`claude -p --settings` の 3 通りで実測: 作業場所も書き込み先も `.claude` の下は拒否、どちらも外は成功、作業場所が `.claude` の下で書き込み先が外は成功）。`decisionsFile`（`lib/auto-paths.ts`）は、設定の置き場所の path に `.claude` があれば `~/.orca-team-dispatch-task/auto/<名前>/judge/decisions.json` を返し、無ければ今までの場所を返す。`judgeRules` はその path の Read / Write / Edit と judge-apply の `--file` を許可し、judge-list がディレクトリを作る。作業場所と `judge/pending.json`（CLI が書く）は動かしていない。**既定の置き場所の全インストールで `judgeRules` と指紋が変わる**ので、版を上げたあと `make auto-setup` で承認し直すまで tick は「判定の権限が承認したときと違います」で止まる（判定はすでに動いていなかった）。回帰は SU23c。
 - テスト専用の差し替え: ORCA_AUTO_BIN_DIR / ORCA_AUTO_NOW / ORCA_AUTO_BUDGET_MS / ORCA_AUTO_LOCK_WAIT_MS / ORCA_AUTO_LOCK_TEST_PAUSE_MS / ORCA_AUTO_CALL_CAP_MS / ORCA_AUTO_FREE_MEMORY_MB / ORCA_AUTO_FREE_DISK_MB。通常利用の設定項目ではない。
 - 回帰: AU1〜7（closed/staleが計画AU3b、run-use失敗後closeがAU6b）、AC1〜3、CF1〜6、SS1/2、AU12〜15c、QU1〜4、AU16〜22g、AU23〜29c、ST125〜129、RQ1〜9（RQ3b/5b/6bを含む）、AU30〜39b、AU40〜47（AU42b）、AU50〜59m（AU50b/51b/55b/57b、AU58b〜g、AU59b〜m）、AU60〜62、RP1〜3、AU70〜77（AU76b〜e）、IF22/23、SK34（make auto を案内しない）〜36。test-auto.shはnodeのstub統合テストも呼び、最後にrun-allが単体テストも走らせる。
@@ -591,7 +632,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - 回帰: HC6、AU179〜185、SS6、SU17（測定の端末のタイトル）、SU47。
 
 - **並列数は 1 件分の worktree 数を下回らせない（2026-12-08、3.30.5）。**piamy（EC2、15.7 GB）で、推奨の並列数がメモリから 1（(15701 − 8192) ÷ 4096）と出て、`review_mode=on`（1 件で 2 worktree）のまま受け入れられ、Ready の Issue が「レーンが足りません」で 1 日以上起動しなかった（report.json は使用 0/1・キュー 3 件で、空いているのに動かない見た目）。判定は `lib/setup-lanes.ts` の `lanesShortfall`（対象 1 つの worktree 数より小さいマシン）。並列数の段はモードが分かっていれば（再実行・make hosts・make repos）それより小さい数を断り、既定をその数に上げる（Enter で今の値を保つ規則の例外。保つと起動できないまま）。auto-setup の初回は並列数の段がモードより先なので、モードを選んだあとの `raiseLanes` が届かないマシンを尋ねずに上げて言う（make roles も同じ。差は保存の段の確認で見える）。tick は `lanes < required` のときだけ直し方の行を足し、`status` も同じマシンを出す。2 対象の Issue だけが入らないマシンは tick の行だけで、setup は止めない（1 対象の Issue は起動できる）。回帰は SU54〜SU54c、AU199、AU106d、SU40。
-- **並列数より多い worktree を使う Issue は、マシンが空いたときに単独で起動する（2026-12-16、3.32.0）。**piamy（lanes=2・review_mode=on）で、判定が 2 リポジトリにした #1083（worktree 4 個）が 2 日キューに残った。理由は precheck の stdout の「レーンが足りません」だけで、report.json は使用 0/2・キュー 1 件だった。`refill` は `fitsHost`（`c.used + required <= lanes`、または `required > lanes` で `used === 0`）で候補を選ぶ。候補が無く、全対象を持つ候補のマシンのどれの並列数も `required` に届かなければ、キューの走査を止める（後ろの Issue を入れ続けるとマシンが空く時が来ない）。並列数の中に収まるが今は入らない 2 対象の Issue は、今までどおり後ろの 1 対象の Issue を先に入れる（AU106c）。`status` の文は「並べて動かせません。マシンが空いたときに 1 件ずつ単独で起動します」に変えた。setup の並列数の段の下限（`lanesShortfall`）は変えていない。回帰は AU106・AU106c・AU106d・AU199・AU31/AU32（どれも期待を新しい動きに直した）。
+- **並列数より多い worktree を使う Issue は、マシンが空いたときに単独で起動する（2026-12-16、3.35.0）。**piamy（lanes=2・review_mode=on）で、判定が 2 リポジトリにした #1083（worktree 4 個）が 2 日キューに残った。理由は precheck の stdout の「レーンが足りません」だけで、report.json は使用 0/2・キュー 1 件だった。`refill` は `fitsHost`（`c.used + required <= lanes`、または `required > lanes` で `used === 0`）で候補を選ぶ。候補が無く、全対象を持つ候補のマシンのどれの並列数も `required` に届かなければ、キューの走査を止める（後ろの Issue を入れ続けるとマシンが空く時が来ない）。並列数の中に収まるが今は入らない 2 対象の Issue は、今までどおり後ろの 1 対象の Issue を先に入れる（AU106c）。`status` の文は「並べて動かせません。マシンが空いたときに 1 件ずつ単独で起動します」に変えた。setup の並列数の段の下限（`lanesShortfall`）は変えていない。回帰は AU106・AU106c・AU106d・AU199・AU31/AU32（どれも期待を新しい動きに直した）。
 
 ### C2b2: 2 つの対象リポジトリ
 
@@ -616,7 +657,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - 未確認: `INSUFFICIENT_SCOPES` の実物、mutation のエラーの形、同じ tick の中で REST の書き込みのすぐあとに GraphQL が古い値を返すか（`touched` で避けている）、Status の `updatedAt` がほかの出来事で動くか、organization の Project。
 - **`active` のリポジトリ（intake の `existing` が `active`。`intakeActiveRepos`）は、管理の印の無い Issue も同期する**（`ProjectSyncContext.active`。照合は大文字小文字を無視）。それ以外は今までどおり印の付いた項目だけ。Status が `Todo` など STATUS_LABELS のステータス名でないとき（`''`）は、**全 Project で**前回の組が無ければ組 `{ status: '', label }` を記録するだけ、ラベルが前回から動いて空でなければ Status をラベルに書き、それ以外は組が変わったときだけ記録する（以前は何もしなかった）。`ctx.statuses`（`owner/repo#N` → Status 名、ステータス名でなければ `''`）には読めた Project の項目を全部入れる（`touched` や飛ばした項目も。読めなかった Project の項目と、印が無く `active` でもない項目は入らない）。
 - 回帰: AU125〜131（AU128b〜d、AU129b〜d、AU130b を含む）、AU188〜190（AU189b を含む。`active` と `Todo`）、AR13（tick の中の順番）。
-- **状態にある Issue で Project に載っていないものは tick が足す（2026-12-16、3.32.0）。**piamy で Slack から起票した #1083・#1095・#1097 が Project に入らなかった。同期は載っている項目しか見ず（以前は「Issue を Project に足さない」が仕様）、GitHub の「Auto-add to project」は有効なのに 12/11 の手での一括追加のあと 1 件も足していなかった。`addMissing`（`lib/auto-project.ts`）は Project を読めたあと、その Project の拾う元のリポジトリの `state.issues` のうち、`present`（読んだ全項目の key。アーカイブ済みと印の無い項目も含む）に無く、`projectSync` に組が無く、`touched` でも `pendingLabel` でもないものを `gh issue view --json id,state` で読み、OPEN なら `addProjectV2ItemById` で足す。足したら組 `{ status: '', label: '', added: true }` を残して `touched` に入れ、1 行書く。閉じた Issue は空の組だけ残して次から読まない。**組があれば足さない**ので、人が Project から外した Issue は戻さない。
+- **状態にある Issue で Project に載っていないものは tick が足す（2026-12-16、3.35.0）。**piamy で Slack から起票した #1083・#1095・#1097 が Project に入らなかった。同期は載っている項目しか見ず（以前は「Issue を Project に足さない」が仕様）、GitHub の「Auto-add to project」は有効なのに 12/11 の手での一括追加のあと 1 件も足していなかった。`addMissing`（`lib/auto-project.ts`）は Project を読めたあと、その Project の拾う元のリポジトリの `state.issues` のうち、`present`（読んだ全項目の key。アーカイブ済みと印の無い項目も含む）に無く、`projectSync` に組が無く、`touched` でも `pendingLabel` でもないものを `gh issue view --json id,state` で読み、OPEN なら `addProjectV2ItemById` で足す。足したら組 `{ status: '', label: '', added: true }` を残して `touched` に入れ、1 行書く。閉じた Issue は空の組だけ残して次から読まない。**組があれば足さない**ので、人が Project から外した Issue は戻さない。
 - **足した直後の Status は人の変更として読まない。**piamy の Project は組み込みの workflow が有効で、足した 2 秒後に `github-project-automation` が Status を Backlog や Done に書いていた（12/11 の一括追加の記録）。普段の表のままだと、新しい Status とラベルの両方が変わった扱いになり、時刻の新しい Status に合わせてラベルを Backlog に戻してしまう。`decideProjectSync` は `prev.added` なら、ラベルがあって Status と違えば `setStatus`、それ以外は `record`（印を外す）にする。setup の「組み込みの workflow を止めてください」の案内は残す（Item closed や Pull request merged の Done は Testing の運用と食い違うため）。
 - 回帰: AU209・AU209b（`test/unit/auto-project.test.ts`）、AU128（`present`）。
 
@@ -786,3 +827,41 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - **親に何も届けなかった役のある失敗は `failed-env`**（上の「判定の学び」の節の項）。
 - 運用（コードではない）: piamy の規則 r1（環境の失敗から学んだ eng 向き）は取り下げる。design_review（codex）が piamy の EC2 で起動しなかった原因は別の作業。
 - 回帰: AC13、IR13、AU200〜AU207・AU207b、SS4b、CF9、RQ16、SU55、ES13〜ES17（ES13b を含む）、SK50。AU29b は新機能を eng に強制する期待を外した。
+
+## 子が分けて回すタスク（3.34.0）
+
+3.32.0〜3.33.2 は計画のあとに分けるかを尋ね、孫には実装を担当させていた。依頼は孫タスクごとに設計から実装レビューまで回すことだったため、3.34.0 で入口を `--weight divide` に替えた。旧版で分けた記録は停止と片付けに使う。
+
+- 子（進行役）は `design` と、設定で有効なら `design_review`。孫タスクの役・setup・レビュー有無・実装段の有無は起動時に `part_config` に固定する。途中の設定変更で同じタスクの役の組が混ざるのを防ぐ。
+- `division.json` の承認は slug の一覧に付く。進行役が交代しても、現行の分け方と承認済み一覧を照合できる。内部の取り決めを直すたびに承認を取り直す必要はない。
+- 起動は設計段と実装段に分かれる。実装段が途中で失敗しても計画と起動済みの役の記録を保ち、同じコマンドで不足している役を起こす。`parts.lock` で同時起動を直列化する。計画済みや起動途中の孫タスクには既に枠を割り当てているので、上限を下げても続きは起こせる。
+- 全体レビューは件名にブランチの HEAD を記録する。同じ時刻でも内容が変わり得るため、merge と PR では時刻でなく渡すコミットとの一致を確かめる。
+
+子（進行役）は自分の端末から孫タスクの Run を作る。起動した孫に Orca の入れ子の上限と、子を停止したときの連鎖停止が効く。子（進行役）が置き換わったときは `run-use`、各孫タスクの `run.json`、`parts.json` の順に引き継ぐ。子（進行役）の端末を照合してから実行する。親の端末で `run-use` すると、親が待っている Run の束縛が外れるためである。
+
+孫タスクの Run を作ったあとの親とレビュー役のメールは `run:<孫タスクの Run>` に届く。Orca は受信の案内を子（進行役）の端末にも入力する。その行のコマンドや孫タスクの待機が先に既読にしても、`coordinatorMail` が元の dispatch と孫タスクの Run の受信箱を読み直す。孫タスクの待機は `allMail` で上限に届かない応答を得るまで読み、処理した ID を `parts-seen.json` に残す。孫タスクの `check`、`task-create`、`worker-start` は Run を指定する。子（進行役）自身の返事を待つ `lib/mail-wait.ts` の `check --peek` は端末を指定し、Run を省く。質問に対する Orca の自動の未回答通知は回答として数えず、孫タスクも `--resume` で質問を待ち直す。
+
+孫タスクの worktree は `<タスク>_<孫タスク>-<役>` と名付け、`--base-branch refs/heads/…` で子（進行役）のブランチを起点にする。通常の作成で省略されると Orca は origin の既定ブランチを選ぶことがある。起点の commit とブランチは読むだけで照合する。同じ場所に別の checkout があれば、早送りなどで他人の作業を書き換えるおそれがある。作成前の `--comment` の印から応答を復元し、記録できたら `instanceId` で同じ worktree を追う。起動し損ねた worktree は再利用せず、片付けで場所を示す。起動と削除は `identity:` で指定する。path や `id:` は同じ場所に作り直したものも指すためである。Orca を通さず git だけで置き換えた checkout は古い `instanceId` で見えることがあるので、実行前にブランチも確かめる。
+
+孫タスクの記録はタスクの status dir 内に置く。子（進行役）の worktree から独立して保持でき、片付けの記録条件 [C5] を満たし、通常の `sweep` から独立したタスクとしては見えない。停止を依頼した役は `confirmed_at` が入るまで `stopping` として `open` に残す。ユーザーが操作した端末は `stop_unknown` になることがあり、端末を閉じたあとに Orca の決着を確かめる。決着を確認した孫タスクへの返事は省く。孫タスクは merge するか、理由を付けて `not_used` を記録する。一部の成果を落とした手動 merge は今の HEAD まで比較し、落としたファイルを示す。すべて落ちていれば記録を拒む。
+
+レビューの番号は新しい worker も続ける。前の依頼の判定が遅れて届いても、番号で自分の依頼を識別できる。取り込み時は `sent.json` の `from` から、今の端末が最後に頼んだレビューの判定が届いたかを確かめる。完了時の差し戻しは `completion.ts await` が `given` に記録し、再度差し出した `sent` が `handled` へ移す。両方の返事が受信箱にあれば受理を優先する。
+
+| 判断 | 担当 |
+|---|---|
+| 分けて回す進め方と、分け方の承認 | ユーザー。親で進め方を選び、子（進行役）が分け方の承認を求める |
+| 分け方、孫タスクの質問、衝突の解消、成果を使わない理由 | 子（進行役） |
+| 待機を再開する、失敗または停止を確認した worker を置き換える | 子（進行役） |
+| 生死未確認の worker を引き受ける・再起動する、未レビューの孫タスクを取る、動いている孫タスクを止める | ユーザー。子（進行役）が `ask_via` に従って尋ねる |
+| 起動の失敗で残った worktree を消す、作成されたか分からない worktree を待つのをやめる、別のブランチに居る checkout を戻す・消す | ユーザー |
+
+- 旧版の実機確認では Orca 1.4.306 の深さ 2 の起動、受信箱、連鎖停止、Run の引き継ぎ、worktree の `identity:` を確認した。深さを 1 にした場合と、人が操作した端末が閉じるまで `stop_unknown` になる場合は未確認。3.34.0 の 4 役を回す通し確認と、子（進行役）が Codex の場合の通し確認は親が取り込んだあとに行う。
+- 回帰は `parts.test.ts` の PT1〜16・PT18〜20、CM32〜37、AM9〜13、ST147〜192、WT178〜210、OS13・14・19〜21、SN18〜20、MG26〜38、SP21〜28、RC53〜61、CL58〜75、PR20、SK51〜53 で確認する。
+
+## 進め方の重さと設計だけ（3.33.0）
+
+- `--weight light` は `roles.light` の組で計画と実装を 1 人で行う。`configured` は設定の役で計画から始め、`discuss` は相談を先に行う。`design-only` は設計と必要ならレビューで止まり、あとから実装を起こせる。明示した旗が重さの既定に優先する。重さを指定しない起動では従来の指示文・呼び出し・記録を保つ。
+- 分け方の承認と孫タスクの起動は `divide` の子（進行役）が担う。`configured`・`discuss`・`design-only` では計画に取りかかる。旧版の分割の印を持つタスクへの再開と実装段の起動は拒む。
+- `plansOnly` を待機・状態表示・取り込み・片付けで共有する。worktree だけ作って起動が止まると dispatch の有無では区別できないので、実装の起動前に `building.json` を書く。走っている待機が `workers.json` を書き戻すことがあり、同じファイルでは印が消えうる。
+- 設計だけのタスクを残し、先に同じ Run の別タスクを片付けるときは `cleared-<run_id>.txt` に dispatch ID を控える。人が操作した端末を Orca が引き続き `retained` と返しても、残りの片付けが [C7] で止まらないようにする。複数の片付けが並行しても互いの ID を失わないよう追記にする。
+- 回帰は WG1、CF56〜59、ST164〜180、PT16・PT18〜20、OS18〜21、SN20、WK14、SP27・28、WT195・199〜204・206〜210、MG33〜36、CL67〜73、SK17・SK51・SK52 で確認する。

@@ -182,4 +182,27 @@ if command -v zsh >/dev/null 2>&1; then
 else
   echo "SKIP: SN17 zsh が無い"
 fi
+
+setup
+send --from term_x --to design_review --subject x --body y >/dev/null 2>&1
+send --to design_review --subject x --body y >/dev/null 2>&1
+jq -e 'map(.from)==["term_x","term_me"]' "$ORCA_STUB_DIR/sent.json" >/dev/null \
+  && ok "SN18 送り手を記録する" || fail "SN18"
+teardown
+
+setup
+jq '.split="on"' "$WF" > "$WF.tmp"; mv "$WF.tmp" "$WF"
+echo '{"ok":true,"result":{"dispatch":{"status":"completed"},"worker":{"state":"succeeded"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+out=$(send --to design_review --subject x --body y 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SN19 決着した分割タスクの役に送らない" || fail "SN19 ($out)"
+teardown
+source "$P/test/lib/parts-fixture.sh"
+setup; split_task "$ORCA_STUB_DIR" design; split_without_mark "$ORCA_STUB_DIR"; part "$ORCA_STUB_DIR" api running
+echo '{"ok":true,"result":{"dispatch":{"status":"completed"},"worker":{"state":"succeeded"}}}' > "$ORCA_STUB_DIR/orchestration_worker-show"
+out=$(send --to design_review --subject x --body y 2>&1); rc=$?
+[[ "$rc" -eq 1 && "$out" == *'already ended'* ]] && ! grep -c 'orchestration send' "$ORCA_STUB_DIR/calls.log" >/dev/null \
+  && ok "SN20 印が無くても孫タスクがあれば送信前に確認する" || fail "SN20 ($out)"
+teardown
+
 echo "failures: $fails"; [[ "$fails" -eq 0 ]]

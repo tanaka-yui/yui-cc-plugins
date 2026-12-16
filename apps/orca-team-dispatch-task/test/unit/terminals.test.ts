@@ -44,6 +44,32 @@ test('terminalRows は記録された役だけを役の順に並べ、止めた�
   }
 })
 
+test('terminalRows は部分名と停止の途中を表示し、消えた worktree は載せない', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'terminals-parts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  writeFileSync(join(root, 'workers.json'), '{"split":"on","roles":{"design":{"terminal":"term_w"}}}')
+  const part = join(root, '.dispatch', 'api')
+  mkdirSync(join(part, 'roles', 'exec'), { recursive: true })
+  writeFileSync(
+    join(part, 'workers.json'),
+    JSON.stringify({
+      part_of: root,
+      roles: {
+        exec: { worktree_path: root, terminal: 'term_api' },
+        exec_review: { worktree_path: join(root, 'gone'), terminal: 'term_r' },
+      },
+    }),
+  )
+  writeFileSync(join(part, 'roles', 'exec', 'stopped.json'), '{}')
+  assert.deepEqual(
+    terminalRows(root, '#1').map(({ task, role, state, issue }) => [task.split('/').at(-1), role, state, issue]),
+    [
+      [root.split('/').at(-1), 'design', '-', '#1'],
+      ['api', 'exec', 'stopping', '#1'],
+    ],
+  )
+})
+
 test('terminalTable は端末の無い役に handle を推測せず、表を壊す | を逃がす', () => {
   process.env.ORCA_BIN = 'orca'
   const table = terminalTable([
@@ -52,5 +78,29 @@ test('terminalTable は端末の無い役に handle を推測せず、表を壊�
   assert.equal(
     table,
     '| タスク | Issue | 役 | agent / model | 状態 | 切り替え |\n|---|---|---|---|---|---|\n| a\\|b | - | exec | - | - | （端末の記録なし） |\n',
+  )
+})
+
+test('terminalRows は孫タスクの 4 役をタスク名と孫タスク名で並べる', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'terminals-parts-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dir = join(root, 'parent')
+  const part = join(dir, '.dispatch', 'api')
+  mkdirSync(part, { recursive: true })
+  writeFileSync(join(dir, 'workers.json'), '{"split":"on","roles":{"design":{"terminal":"term_w"}}}')
+  const roles = ['design', 'design_review', 'exec', 'exec_review']
+  writeFileSync(
+    join(part, 'workers.json'),
+    JSON.stringify({
+      part_of: dir,
+      integration_role: 'exec',
+      roles: Object.fromEntries(roles.map((role) => [role, { terminal: `term_${role}`, worktree_path: part }])),
+    }),
+  )
+  assert.deepEqual(
+    terminalRows(dir, '')
+      .slice(1)
+      .map((row) => [row.task, row.role, row.terminal]),
+    roles.map((role) => ['parent/api', role, `term_${role}`]),
   )
 })
