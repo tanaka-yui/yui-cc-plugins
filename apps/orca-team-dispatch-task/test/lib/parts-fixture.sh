@@ -165,7 +165,8 @@ arg() {
     prev=$x
   done
 }
-receipt() { jq -cn --argjson result "$1" '{ok:true,result:$result}' > "$dir/$key"; }
+# 結果は標準入力で渡す。Linux は引数 1 つを 128KB までに限るので、大きな受信箱を --argjson で渡すと jq が起動しない
+receipt() { jq -c '{ok:true,result:.}' <<<"$1" > "$dir/$key"; }
 refuse() {
   jq -cn --arg code "$1" '{ok:false,error:{code:$code}}' > "$dir/$key"
   echo 1 > "$dir/$key.rc"
@@ -212,12 +213,12 @@ case "$key" in
       refuse unreadable; exit 0
     fi
     unread=false; [[ "$key" != orchestration_check ]] || unread=true
-    msgs=$(jq -cs --arg to "$selector" --argjson unread "$unread" --argjson limit "$limit" \
+    jq -cs --arg to "$selector" --argjson unread "$unread" --argjson limit "$limit" \
       'map(select(($to == "" or .to_handle == $to) and ($unread == false or .read == 0))) |
-       sort_by(.sequence) | (if $unread then . else reverse end) | .[:$limit]' "$dir/inbox.jsonl")
-    receipt "$(jq -cn --arg run "$run" --argjson msgs "$msgs" '{runId:$run,messages:$msgs,count:($msgs|length)}')"
+       sort_by(.sequence) | (if $unread then . else reverse end) | .[:$limit]' "$dir/inbox.jsonl" > "$dir/inbox.msgs"
+    receipt "$(jq -c --arg run "$run" '{runId:$run,messages:.,count:length}' "$dir/inbox.msgs")"
     if [[ "$unread" == true && " $* " != *" --peek "* && ! -f "$dir/check.repeat" ]]; then
-      jq -c --argjson msgs "$msgs" 'if .id as $id | any($msgs[]; .id == $id) then .read=1 else . end' \
+      jq -c --slurpfile msgs "$dir/inbox.msgs" 'if .id as $id | any($msgs[0][]; .id == $id) then .read=1 else . end' \
         "$dir/inbox.jsonl" > "$dir/inbox.tmp"
       mv "$dir/inbox.tmp" "$dir/inbox.jsonl"
     fi;;

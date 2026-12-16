@@ -132,6 +132,10 @@ release）が受け持つ。issue の state file の場所と除外は `lib/issu
   `grep -q` は一致で先に終わるので、左の出力が 4096 バイトを超えると左が SIGPIPE（141）で落ち、パイプ全体が失敗になる。
   2026-11-22、Step 1b の節が 4597 バイトになって SK31 が毎回落ち、SK10（複製で `failures: 1` を期待する）も巻き添えで落ちた。
   `-c` は入力を最後まで読む（出力先が /dev/null でも GNU grep は早く終わらない）
+- **bash のスタブで大きな JSON を引数（`--argjson`）で jq に渡さない。ファイル（`--slurpfile`・入力）か標準入力で渡す。**
+  Linux は引数 1 つを 128KB（MAX_ARG_STRLEN）までに限り、超えると `argument list too long` で jq が起動しない。
+  macOS は引数ごとの上限が無いので気づかれない。2026-12-16、EC2 で WT191（1201 件の受信箱）の `parts-fixture.sh` の
+  inbox と `receipt` が 144KB を渡して空の応答を返し、待機が「受信箱を全部読めない」で止まって毎回落ちた
 - 型検査と lint は `pnpm --filter @tanaka-yui/orca-team-dispatch-task check`。単体テストは
   `node --test 'test/unit/*.test.ts'`（**ディレクトリを渡すと node はそれをモジュールとして読んで
   失敗する**）で、`test/run-all.sh` が最後に走らせる
