@@ -40,12 +40,12 @@ test('AU31/AU32 lanes reserve planned role worktrees and orphan worktrees', () =
     try {
       f.track()
       f.put(f.configFile, { ...f.raw, lanes: roles.review_mode === 'on' ? 3 : 1, roles })
-      if (roles.review_mode === 'off')
-        f.respond(
-          'worktree_list',
-          { ok: true, result: { worktrees: [{ displayName: 'auto-orphan', path: '/orphan' }], truncated: false } },
-          f.orca,
-        )
+      // 並列数を超える Issue は空いたマシンでは単独で起動するので、どちらも孤立した worktree を 1 つ置く
+      f.respond(
+        'worktree_list',
+        { ok: true, result: { worktrees: [{ displayName: 'auto-orphan', path: '/orphan' }], truncated: false } },
+        f.orca,
+      )
       const r = f.cli('tick')
       assert.ok(!f.childCalls().includes('orca-start.ts'), r.stdout)
     } finally {
@@ -730,14 +730,11 @@ test('AU106 lanes reserve roles times repositories, and recorded extras are owne
         const issue = f.trackMulti()
         f.put(f.configFile, { ...f.raw, roles, lanes: enough ? required : required - 1 })
         const r = f.cli('tick')
-        if (enough) {
-          assert.equal(readState('main').issues[issue.key]?.worktrees, required)
-          const report = readJson(join(autoDir('main'), 'report.json'))
-          assert.equal(get(asArray(get(report, 'hosts'))?.[0], 'used'), required)
-        } else {
-          assert.ok(!f.childCalls().includes('orca-start.ts'))
-          assert.ok(r.stdout.includes('レーンが足りません'), r.stdout)
-        }
+        // 並列数が足りなくても、何も動いていないマシンでは単独で起動する（並列数を一時的に超える）
+        assert.equal(readState('main').issues[issue.key]?.worktrees, required, r.stdout)
+        const report = readJson(join(autoDir('main'), 'report.json'))
+        assert.equal(get(asArray(get(report, 'hosts'))?.[0], 'used'), required)
+        assert.ok(!r.stdout.includes('レーンが足りません'), r.stdout)
       } finally {
         f.cleanup()
       }
@@ -823,7 +820,13 @@ test('AU106c a two-repository lane shortage allows a queued single-repository Is
     try {
       const multi = f.trackMulti('queued', ['acme/app', 'other/api'], 7)
       const single = f.track('queued', 8)
-      f.put(f.configFile, { ...f.raw, roles, lanes: roles.review_mode === 'on' ? 4 : 1 })
+      // 2 リポジトリの Issue が並列数の中に収まるが、孤立した worktree の分だけ今は入らない
+      f.put(f.configFile, { ...f.raw, roles, lanes: roles.review_mode === 'on' ? 8 : 2 })
+      f.respond(
+        'worktree_list',
+        { ok: true, result: { worktrees: [{ displayName: 'auto-orphan', path: '/orphan' }], truncated: false } },
+        f.orca,
+      )
       const r = f.cli('tick')
       assert.ok(r.stdout.includes('レーンが足りません'), r.stdout)
       const state = readState('main')
@@ -837,37 +840,54 @@ test('AU106c a two-repository lane shortage allows a queued single-repository Is
   }
 })
 
-test('AU199 lanes below one Issue worth of worktrees tell how to fix them in tick and status', () => {
+test('AU199 lanes below one Issue worth of worktrees start it alone and status says so', () => {
   const f = runtimeFixture()
   try {
     f.track('queued', 7)
     f.put(f.configFile, { ...f.raw, roles: { review_mode: 'on', phase_b: 'off' }, lanes: 1 })
-    const r = f.cli('tick')
-    assert.ok(!f.childCalls().includes('orca-start.ts'))
-    assert.ok(r.stdout.includes('レーンが足りません: lanes=1 使用中=0 1 件の worktree=2'), r.stdout)
-    assert.ok(r.stdout.includes('make hosts main で並列数を 2 以上にするか、make roles main'), r.stdout)
     const status = f.cli('status')
-    assert.ok(status.stdout.includes('の並列数 1 では 1 件（worktree 2 個）を起動できません'), status.stdout)
+    assert.ok(
+      status.stdout.includes('の並列数 1 では 1 件（worktree 2 個）を他の Issue と並べて動かせません'),
+      status.stdout,
+    )
+    const r = f.cli('tick')
+    assert.equal(f.childCalls().split('orca-start.ts').length - 1, 1, r.stdout)
+    assert.ok(!r.stdout.includes('レーンが足りません'), r.stdout)
     // 並列数が足りていれば、status は何も言わない
     f.put(f.configFile, { ...f.raw, roles: { review_mode: 'on', phase_b: 'off' }, lanes: 2 })
-    assert.ok(!f.cli('status').stdout.includes('を起動できません'))
+    assert.ok(!f.cli('status').stdout.includes('並べて動かせません'))
   } finally {
     f.cleanup()
   }
 })
-test('AU106d a single-repository lane shortage still stops queue scanning', () => {
+test('AU106d an Issue above the lanes holds the queue in order until the machine is empty', () => {
   const f = runtimeFixture()
   try {
-    const first = f.track('queued', 7)
+    const first = f.trackMulti('queued', ['acme/app', 'other/api'], 7)
     const second = f.track('queued', 8)
-    f.put(f.configFile, { ...f.raw, roles: { review_mode: 'on', phase_b: 'on' }, lanes: 3 })
+    f.put(f.configFile, { ...f.raw, roles: { review_mode: 'on', phase_b: 'off' }, lanes: 3 })
+    f.respond(
+      'worktree_list',
+      { ok: true, result: { worktrees: [{ displayName: 'auto-orphan', path: '/orphan' }], truncated: false } },
+      f.orca,
+    )
+    // 先頭は worktree 4 個で並列数 3 を超え、マシンが使用中。後ろの 1 リポジトリの Issue（2 個）は空きに入るが先に入れない
     const r = f.cli('tick')
-    assert.equal(r.stdout.split('レーンが足りません').length - 1, 1, r.stdout)
-    assert.ok(!f.childCalls().includes('orca-start.ts'))
-    assert.ok(r.stdout.includes('並列数 3 では worktree を 4 個使う Issue を起動できません'), r.stdout)
-    const state = readState('main')
+    assert.ok(!f.childCalls().includes('orca-start.ts'), r.stdout)
+    assert.ok(
+      r.stdout.includes('並列数 3 より多い worktree（4 個）を使う Issue です。マシンが空いたら単独で起動します'),
+      r.stdout,
+    )
+    let state = readState('main')
     assert.equal(state.issues[first.key]?.phase, 'queued')
     assert.equal(state.issues[second.key]?.phase, 'queued')
+    // マシンが空いたら先頭が単独で起動する
+    f.respond('worktree_list', { ok: true, result: { worktrees: [], truncated: false } }, f.orca)
+    const next = f.cli('tick')
+    state = readState('main')
+    assert.equal(state.issues[first.key]?.worktrees, 4, next.stdout)
+    assert.equal(state.issues[second.key]?.phase, 'queued')
+    assert.equal(f.childCalls().split('orca-start.ts').length - 1, 1)
   } finally {
     f.cleanup()
   }

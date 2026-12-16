@@ -381,6 +381,10 @@ const capacityOf = (
     if (log) console.log(`持ち主のいない worktree: ${asString(get(w, 'displayName'))} ${asString(get(w, 'path'))}`)
   return { used: reserved + orphans.length, readable: true, reachable: true }
 }
+// 空きに入るか。並列数より多い worktree を使う Issue は、何も動いていないマシンでだけ単独で起動する
+// （並列数を一時的に超える。待っても並列数は増えないので、空いた時に入れなければ永久に起動しない）
+export const fitsHost = (c: { used: number; host: { lanes: number } }, required: number): boolean =>
+  c.used + required <= c.host.lanes || (required > c.host.lanes && c.used === 0)
 const refill = (tick: Tick): void => {
   if (!canAutoCall('補充')) return
   const capacities = hostsOf(tick.config).map((host) => ({ host, ...capacityOf(tick, host) }))
@@ -426,22 +430,25 @@ const refill = (tick: Tick): void => {
     const repo = primary.options
     const required = rolesPerRepo * targets.length
     const verified = capacities.filter((c) => targets.every((t) => c.host.repos[t]?.verified === true))
-    let candidates = (verified.length ? verified : capacities).filter(
-      (c) => c.reachable && c.readable && targets.every((t) => c.host.repos[t]) && c.used + required <= c.host.lanes,
+    const eligible = (verified.length ? verified : capacities).filter(
+      (c) => c.reachable && c.readable && targets.every((t) => c.host.repos[t]),
     )
+    let candidates = eligible.filter((c) => fitsHost(c, required))
     if (!candidates.length) {
-      if (capacities.some((c) => c.reachable && c.readable && c.used + required <= c.host.lanes)) {
+      if (capacities.some((c) => c.reachable && c.readable && fitsHost(c, required))) {
         console.log(`この Issue を入れられるマシンがありません: ${issue.key}`)
         continue
       }
       for (const c of capacities.filter((c) => c.reachable && c.readable)) {
         console.log(`レーンが足りません: lanes=${c.host.lanes} 使用中=${c.used} 1 件の worktree=${required}`)
-        // 空いても入らない並列数は待っても解けない。直し方を言う（2026-12-08、piamy で lanes=1・review_mode=on のまま止まっていた）
         if (c.host.lanes < required)
           console.log(
-            `  ${c.host.name} の並列数 ${c.host.lanes} では worktree を ${required} 個使う Issue を起動できません。make hosts ${tick.name} で並列数を ${required} 以上にするか、make roles ${tick.name} で review_mode / phase_b を見直してください`,
+            `  ${c.host.name} の並列数 ${c.host.lanes} より多い worktree（${required} 個）を使う Issue です。マシンが空いたら単独で起動します`,
           )
       }
+      // 並列数を超える Issue は、マシンが空くまでキューを止めて順番を守る。後ろの Issue を先に入れ続けると
+      // マシンが空く時が来ず、永久に起動しない（2026-12-16、piamy の #1083 が lanes=2 で 2 日止まっていた）
+      if (eligible.length && eligible.every((c) => c.host.lanes < required)) break
       if (
         required > rolesPerRepo &&
         capacities.some((c) => c.reachable && c.readable && c.used + rolesPerRepo <= c.host.lanes)

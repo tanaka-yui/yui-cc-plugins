@@ -591,6 +591,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - 回帰: HC6、AU179〜185、SS6、SU17（測定の端末のタイトル）、SU47。
 
 - **並列数は 1 件分の worktree 数を下回らせない（2026-12-08、3.30.5）。**piamy（EC2、15.7 GB）で、推奨の並列数がメモリから 1（(15701 − 8192) ÷ 4096）と出て、`review_mode=on`（1 件で 2 worktree）のまま受け入れられ、Ready の Issue が「レーンが足りません」で 1 日以上起動しなかった（report.json は使用 0/1・キュー 3 件で、空いているのに動かない見た目）。判定は `lib/setup-lanes.ts` の `lanesShortfall`（対象 1 つの worktree 数より小さいマシン）。並列数の段はモードが分かっていれば（再実行・make hosts・make repos）それより小さい数を断り、既定をその数に上げる（Enter で今の値を保つ規則の例外。保つと起動できないまま）。auto-setup の初回は並列数の段がモードより先なので、モードを選んだあとの `raiseLanes` が届かないマシンを尋ねずに上げて言う（make roles も同じ。差は保存の段の確認で見える）。tick は `lanes < required` のときだけ直し方の行を足し、`status` も同じマシンを出す。2 対象の Issue だけが入らないマシンは tick の行だけで、setup は止めない（1 対象の Issue は起動できる）。回帰は SU54〜SU54c、AU199、AU106d、SU40。
+- **並列数より多い worktree を使う Issue は、マシンが空いたときに単独で起動する（2026-12-16、3.32.0）。**piamy（lanes=2・review_mode=on）で、判定が 2 リポジトリにした #1083（worktree 4 個）が 2 日キューに残った。理由は precheck の stdout の「レーンが足りません」だけで、report.json は使用 0/2・キュー 1 件だった。`refill` は `fitsHost`（`c.used + required <= lanes`、または `required > lanes` で `used === 0`）で候補を選ぶ。候補が無く、全対象を持つ候補のマシンのどれの並列数も `required` に届かなければ、キューの走査を止める（後ろの Issue を入れ続けるとマシンが空く時が来ない）。並列数の中に収まるが今は入らない 2 対象の Issue は、今までどおり後ろの 1 対象の Issue を先に入れる（AU106c）。`status` の文は「並べて動かせません。マシンが空いたときに 1 件ずつ単独で起動します」に変えた。setup の並列数の段の下限（`lanesShortfall`）は変えていない。回帰は AU106・AU106c・AU106d・AU199・AU31/AU32（どれも期待を新しい動きに直した）。
 
 ### C2b2: 2 つの対象リポジトリ
 
@@ -615,6 +616,9 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - 未確認: `INSUFFICIENT_SCOPES` の実物、mutation のエラーの形、同じ tick の中で REST の書き込みのすぐあとに GraphQL が古い値を返すか（`touched` で避けている）、Status の `updatedAt` がほかの出来事で動くか、organization の Project。
 - **`active` のリポジトリ（intake の `existing` が `active`。`intakeActiveRepos`）は、管理の印の無い Issue も同期する**（`ProjectSyncContext.active`。照合は大文字小文字を無視）。それ以外は今までどおり印の付いた項目だけ。Status が `Todo` など STATUS_LABELS のステータス名でないとき（`''`）は、**全 Project で**前回の組が無ければ組 `{ status: '', label }` を記録するだけ、ラベルが前回から動いて空でなければ Status をラベルに書き、それ以外は組が変わったときだけ記録する（以前は何もしなかった）。`ctx.statuses`（`owner/repo#N` → Status 名、ステータス名でなければ `''`）には読めた Project の項目を全部入れる（`touched` や飛ばした項目も。読めなかった Project の項目と、印が無く `active` でもない項目は入らない）。
 - 回帰: AU125〜131（AU128b〜d、AU129b〜d、AU130b を含む）、AU188〜190（AU189b を含む。`active` と `Todo`）、AR13（tick の中の順番）。
+- **状態にある Issue で Project に載っていないものは tick が足す（2026-12-16、3.32.0）。**piamy で Slack から起票した #1083・#1095・#1097 が Project に入らなかった。同期は載っている項目しか見ず（以前は「Issue を Project に足さない」が仕様）、GitHub の「Auto-add to project」は有効なのに 12/11 の手での一括追加のあと 1 件も足していなかった。`addMissing`（`lib/auto-project.ts`）は Project を読めたあと、その Project の拾う元のリポジトリの `state.issues` のうち、`present`（読んだ全項目の key。アーカイブ済みと印の無い項目も含む）に無く、`projectSync` に組が無く、`touched` でも `pendingLabel` でもないものを `gh issue view --json id,state` で読み、OPEN なら `addProjectV2ItemById` で足す。足したら組 `{ status: '', label: '', added: true }` を残して `touched` に入れ、1 行書く。閉じた Issue は空の組だけ残して次から読まない。**組があれば足さない**ので、人が Project から外した Issue は戻さない。
+- **足した直後の Status は人の変更として読まない。**piamy の Project は組み込みの workflow が有効で、足した 2 秒後に `github-project-automation` が Status を Backlog や Done に書いていた（12/11 の一括追加の記録）。普段の表のままだと、新しい Status とラベルの両方が変わった扱いになり、時刻の新しい Status に合わせてラベルを Backlog に戻してしまう。`decideProjectSync` は `prev.added` なら、ラベルがあって Status と違えば `setStatus`、それ以外は `record`（印を外す）にする。setup の「組み込みの workflow を止めてください」の案内は残す（Item closed や Pull request merged の Done は Testing の運用と食い違うため）。
+- 回帰: AU209・AU209b（`test/unit/auto-project.test.ts`）、AU128（`present`）。
 
 ### C3a: make auto-setup
 

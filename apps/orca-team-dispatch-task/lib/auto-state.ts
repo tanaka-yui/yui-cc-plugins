@@ -106,7 +106,8 @@ export type IssueState = {
   learn: { aiRoute: Route; forced: string; ruleIds: string[]; recorded: boolean } | null
   updatedAt: string
 }
-export type ProjectPair = { status: string; label: string }
+// added: tick が Project に足した直後の組。次に読んだときは Status を人の変更として読まず、ラベルに揃える
+export type ProjectPair = { status: string; label: string; added?: boolean }
 export type AutoState = {
   version: 1
   judgingSince: string | null
@@ -252,7 +253,12 @@ export const readState = (name: string): AutoState => {
     !projectSync ||
     Object.values(projectSync).some((entry) => {
       const pair = asObject(entry)
-      return !pair || typeof pair.status !== 'string' || typeof pair.label !== 'string'
+      return (
+        !pair ||
+        typeof pair.status !== 'string' ||
+        typeof pair.label !== 'string' ||
+        (pair.added !== undefined && pair.added !== true)
+      )
     })
   )
     throw new Error('状態ファイルが壊れています')

@@ -24,6 +24,8 @@ export type ProjectRead = {
   fieldId: string
   options: Record<string, string>
   items: ProjectItem[]
+  // Project に載っている Issue の key（アーカイブ済み・管理の印の無いものも含む）。載っていない Issue を足すときに見る
+  present: Set<string>
 }
 export type ProjectReadError = { error: string; outOfBudget: boolean }
 export type SyncDecision =
@@ -49,6 +51,12 @@ const seconds = (time: string): number => {
 }
 export const decideProjectSync = (prev: ProjectPair | undefined, item: ProjectItem): SyncDecision => {
   const { status, label } = item
+  // tick が足した直後の項目。Project の組み込み workflow が追加の時に Status を書く（Backlog や Done）ので、
+  // そのときの Status は人の変更として読まず、ラベルに揃える
+  if (prev?.added)
+    return label && status !== label
+      ? { action: 'setStatus', pair: { status: label, label } }
+      : { action: 'record', pair: { status, label } }
   // Todo など、ステータス名でない Status。ラベルが前回から動いたときだけ Status をラベルに揃える
   if (!status)
     return prev && label && prev.label !== label
@@ -73,12 +81,15 @@ export const decideProjectSync = (prev: ProjectPair | undefined, item: ProjectIt
 const READ_QUERY = `query($owner:String!,$number:Int!,$after:String){ repositoryOwner(login:$owner){ ... on ProjectV2Owner { projectV2(number:$number){ id field(name:"Status"){ __typename ... on ProjectV2SingleSelectField { id options { id name } } } items(first:${AUTO_GITHUB_PAGE_SIZE}, after:$after){ pageInfo{hasNextPage endCursor} nodes{ id isArchived content{ __typename ... on Issue{ number repository{nameWithOwner} labels(first:${AUTO_PROJECT_LABEL_LIMIT}){nodes{name}} timelineItems(last:${AUTO_PROJECT_LABEL_LIMIT}, itemTypes:[LABELED_EVENT,UNLABELED_EVENT]){ nodes{ __typename ... on LabeledEvent{createdAt label{name}} ... on UnlabeledEvent{createdAt label{name}} } } } } status: fieldValueByName(name:"Status"){ __typename ... on ProjectV2ItemFieldSingleSelectValue{ name optionId updatedAt } } } } } } } }`
 const statusName = (name: string): string =>
   STATUS_LABELS.find((s) => s.name.toLowerCase() === name.toLowerCase())?.name ?? ''
+const repoOf = (node: Json, repos: string[]): string | undefined => {
+  const name = asString(get(node, 'content', 'repository', 'nameWithOwner'))
+  return repos.find((r) => r.toLowerCase() === name?.toLowerCase())
+}
 const projectItem = (node: Json, repos: string[], active: ReadonlySet<string>): ProjectItem | null => {
   if (get(node, 'isArchived') === true) return null
   const content = get(node, 'content')
   const number = get(content, 'number')
-  const name = asString(get(content, 'repository', 'nameWithOwner'))
-  const repo = repos.find((r) => r.toLowerCase() === name?.toLowerCase())
+  const repo = repoOf(node, repos)
   const itemId = asString(get(node, 'id'))
   const labels = labelNames(get(content, 'labels', 'nodes'))
   if (!repo || !itemId || typeof number !== 'number') return null
@@ -108,7 +119,7 @@ export const readProject = (
   repos: string[],
   active: ReadonlySet<string> = new Set(),
 ): ProjectRead | ProjectReadError => {
-  const result: ProjectRead = { projectId: '', fieldId: '', options: {}, items: [] }
+  const result: ProjectRead = { projectId: '', fieldId: '', options: {}, items: [], present: new Set() }
   let after: string | null = null
   const failure = (error: string): ProjectReadError => ({ error, outOfBudget: false })
   const scopeError = 'gh に project の権限がありません。gh auth refresh -s project を実行してください'
@@ -159,6 +170,9 @@ export const readProject = (
       if (name && id !== null && result.options[name] === undefined) result.options[name] = id
     }
     for (const node of asArray(get(project, 'items', 'nodes')) ?? []) {
+      const repo = repoOf(node, repos)
+      const number = get(node, 'content', 'number')
+      if (repo && typeof number === 'number') result.present.add(`${repo}#${number}`)
       const parsed = projectItem(node, repos, active)
       if (parsed) result.items.push(parsed)
     }
@@ -167,6 +181,65 @@ export const readProject = (
     if (after === null) return failure('ページの続きを読めません')
   }
   return failure(`項目が ${AUTO_PROJECT_MAX_PAGES * AUTO_GITHUB_PAGE_SIZE} 件を超えています`)
+}
+
+const ADD_QUERY =
+  'mutation($project:ID!,$content:ID!){ addProjectV2ItemById(input:{projectId:$project,contentId:$content}){ item{ id } } }'
+// orca が追っている Issue（状態にあるもの）で、Project に載ったことの無いものを足す。GitHub の組み込みの
+// 「Auto-add to project」は止めるよう案内しているうえ、piamy では有効でも足されなかった（2026-12-16）。
+// 一度でも Project で見た Issue（projectSync に組がある）は足さない — 人が Project から外したものを戻さない。
+// 閉じた Issue は足さず、空の組を残して次から見ない。足した Issue は印付きの組を残し、次の tick でラベルに揃える
+const addMissing = (ctx: ProjectSyncContext, group: { repos: string[] }, project: ProjectRead): boolean => {
+  const repos = group.repos.map((r) => r.toLowerCase())
+  for (const issue of Object.values(ctx.state.issues)) {
+    if (!repos.includes(issue.repo.toLowerCase()) || project.present.has(issue.key)) continue
+    if (ctx.state.projectSync[issue.key] || ctx.touched.has(issue.key) || issue.pendingLabel) continue
+    if (!canAutoCall('Project 同期')) return false
+    ctx.touched.add(issue.key)
+    const view = autoReadUncounted('gh', [
+      'issue',
+      'view',
+      String(issue.number),
+      '--repo',
+      issue.repo,
+      '--json',
+      'id,state',
+    ])
+    const value = view.rc === 0 ? parseJson(view.stdout) : null
+    const id = asString(get(value ?? undefined, 'id'))
+    const state = asString(get(value ?? undefined, 'state'))
+    if (!id || !state) {
+      ctx.log(`Project に足す Issue を読めません: ${issue.key}`)
+      continue
+    }
+    if (state !== 'OPEN') {
+      ctx.state.projectSync[issue.key] = { status: '', label: '' }
+      ctx.save()
+      continue
+    }
+    if (!canAutoCall('Project 同期')) return false
+    const call = github([
+      'api',
+      'graphql',
+      '--raw-field',
+      `query=${ADD_QUERY}`,
+      '--raw-field',
+      `project=${project.projectId}`,
+      '--raw-field',
+      `content=${id}`,
+    ])
+    if (
+      call.rc !== 0 ||
+      !asString(get(parseJson(call.stdout) ?? undefined, 'data', 'addProjectV2ItemById', 'item', 'id'))
+    ) {
+      ctx.log(`Project に足せません: ${issue.key}`)
+      continue
+    }
+    ctx.state.projectSync[issue.key] = { status: '', label: '', added: true }
+    ctx.save()
+    ctx.log(`Project に足しました: ${issue.key}`)
+  }
+  return true
 }
 
 const WRITE_QUERY =
@@ -203,6 +276,7 @@ export const syncProjects = (ctx: ProjectSyncContext): void => {
       continue
     }
     recordMissing(ctx, key, project.options)
+    if (!addMissing(ctx, group, project)) return
     for (const item of project.items) ctx.statuses.set(item.key, item.status)
     for (const item of project.items) {
       if (ctx.touched.has(item.key) || ctx.state.issues[item.key]?.pendingLabel) continue
@@ -211,7 +285,7 @@ export const syncProjects = (ctx: ProjectSyncContext): void => {
       const { pair } = decision
       if (decision.action === 'record') {
         const prev = ctx.state.projectSync[item.key]
-        if (prev?.status !== pair.status || prev?.label !== pair.label) {
+        if (prev?.status !== pair.status || prev?.label !== pair.label || prev?.added) {
           ctx.state.projectSync[item.key] = pair
           ctx.save()
         }
