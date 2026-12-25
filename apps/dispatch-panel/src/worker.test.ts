@@ -1,0 +1,149 @@
+// 偽の HOME に偽の orca-team-dispatch-task を置き、worker が呼ぶコマンドと失敗の伝え方を確かめる。
+
+import { afterEach, assert, beforeEach, mountWorker, test } from 'orca/testing'
+
+import * as main from './worker.ts'
+
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+
+const realHome = process.env.HOME
+let home = ''
+const put = (path: string, body: string): void => {
+  const file = join(home, path)
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, body)
+}
+const install = (version: string): void =>
+  put(
+    '.claude/plugins/installed_plugins.json',
+    JSON.stringify({
+      plugins: {
+        'orca-team-dispatch-task@yui-cc-plugins': [
+          { scope: 'local', installPath: join(home, 'old'), version: '3.10.7' },
+          { scope: 'user', installPath: join(home, 'plugin'), version },
+        ],
+      },
+    }),
+  )
+const script = (path: string, body: string): void =>
+  put(
+    `plugin/${path}`,
+    `import { appendFileSync } from 'node:fs'
+appendFileSync(${JSON.stringify(join(home, 'calls'))}, JSON.stringify(process.argv.slice(2)) + '\\n')
+${body}`,
+  )
+const calls = (): string[] => readFileSync(join(home, 'calls'), 'utf8').trim().split('\n')
+const CONFIG_EDIT = 'skills/orca-team-dispatch-task/scripts/config-edit.ts'
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'dispatch-panel-'))
+  process.env.HOME = home
+  put('plugin/package.json', '{"type":"module"}')
+  install('3.40.0')
+})
+afterEach(() => {
+  process.env.HOME = realHome
+  rmSync(home, { recursive: true, force: true })
+})
+
+test('読み取りは JSON を返し、保存はコマンドの引数に直す', async () => {
+  script('bin/orca-state.ts', `console.log('{"enabled":true,"machines":[]}')`)
+  script('bin/orca-remote.ts', '')
+  script(CONFIG_EDIT, '')
+  const worker = await mountWorker(main)
+  assert.deepEqual(await worker.request('machines.list'), { ok: true, value: { enabled: true, machines: [] } })
+  await worker.request('machines.read', { environment: 'env-1' })
+  await worker.request('machines.limit', { environment: 'env-1', max: 3 })
+  await worker.request('machines.limit', { environment: 'env-1', max: null })
+  await worker.request('settings.toggle', { key: 'review_mode', on: false })
+  await worker.request('settings.role', {
+    role: 'light',
+    tuple: { agent: 'claude', model: 'sonnet', effort: 'low' },
+    serviceTier: null,
+  })
+  await worker.request('settings.role', {
+    role: 'exec',
+    tuple: { agent: 'codex', model: 'm', effort: 'low' },
+    serviceTier: 'ultrafast',
+  })
+  await worker.request('settings.role', { role: 'light', tuple: null, serviceTier: null })
+  assert.deepEqual(calls(), [
+    '["capacity"]',
+    '["capacity","--environment","env-1"]',
+    '["limit","--environment","env-1","--max-workers","3"]',
+    '["limit","--environment","env-1","--max-workers","auto"]',
+    '["--layer","global","--set","review_mode=off"]',
+    '["--layer","global","--set","roles.light.agent=claude","--set","roles.light.model=sonnet","--set","roles.light.effort=low","--unset","roles.light.service_tier"]',
+    '["--layer","global","--set","roles.exec.agent=codex","--set","roles.exec.model=m","--set","roles.exec.effort=low","--set","roles.exec.service_tier=ultrafast"]',
+    '["--layer","global","--unset","roles.light"]',
+  ])
+  await worker.deactivate()
+})
+
+test('割り当ては注意の行だけを返し、外すのはマシンごとかリポジトリごと', async () => {
+  script('bin/orca-remote.ts', `console.log(process.argv[2] === 'repos' ? '[]' : '注意: 版が違います\\n保存しました')`)
+  const worker = await mountWorker(main)
+  const environment = 'env-1'
+  assert.deepEqual(await worker.request('machines.repos', { environment }), { ok: true, value: [] })
+  assert.deepEqual(await worker.request('machines.assign', { environment, repo: 'o/r', checkout: '/w/r' }), {
+    ok: true,
+    value: ['注意: 版が違います'],
+  })
+  await worker.request('machines.remove', { environment, repo: 'o/r' })
+  await worker.request('machines.remove', { environment, repo: null })
+  await worker.request('machines.enable')
+  assert.deepEqual(calls(), [
+    '["repos","--environment","env-1"]',
+    '["assign","--environment","env-1","--repo","o/r","--checkout","/w/r"]',
+    '["remove","--environment","env-1","--repo","o/r"]',
+    '["remove","--environment","env-1"]',
+    '["enable"]',
+  ])
+  await worker.deactivate()
+})
+
+test('外すのは、先に始まった割り当てが終わってから', async () => {
+  const log = join(home, 'order')
+  script(
+    'bin/orca-remote.ts',
+    `const name = process.argv[2]
+if (name === 'assign') await new Promise((resolve) => setTimeout(resolve, 300))
+appendFileSync(${JSON.stringify('ORDER')}, name + '\\n')`.replace('"ORDER"', JSON.stringify(log)),
+  )
+  const worker = await mountWorker(main)
+  await Promise.all([
+    worker.request('machines.assign', { environment: 'e', repo: 'o/r', checkout: '/w/r' }),
+    worker.request('machines.remove', { environment: 'e', repo: null }),
+  ])
+  assert.equal(readFileSync(log, 'utf8'), 'assign\nremove\n')
+  await worker.deactivate()
+})
+
+test('コマンドの失敗は、[warn] と使用法を除いた理由で返す', async () => {
+  script(CONFIG_EDIT, `console.error('[warn] x\\nconfig-edit: invalid value\\nUsage: y'); process.exitCode = 2`)
+  script('bin/orca-state.ts', `console.log('not json')`)
+  const worker = await mountWorker(main)
+  assert.deepEqual(await worker.request('settings.toggle', { key: 'phase_b', on: true }), {
+    ok: false,
+    message: 'config-edit: invalid value',
+  })
+  assert.equal((await worker.request('settings.read')).ok, false)
+  await worker.deactivate()
+})
+
+test('プラグインが無い・古いときは、走らせずに直し方を言う', async () => {
+  const worker = await mountWorker(main)
+  for (const [version, expected] of [
+    ['3.39.0', /3\.39\.0 です。3\.40\.0 以上に更新/],
+    ['', /入っていません/],
+  ] as const) {
+    if (version) install(version)
+    else rmSync(join(home, '.claude'), { recursive: true })
+    const answer = await worker.request('settings.read')
+    assert.ok(!answer.ok)
+    assert.match(answer.message, expected)
+  }
+  await worker.deactivate()
+})

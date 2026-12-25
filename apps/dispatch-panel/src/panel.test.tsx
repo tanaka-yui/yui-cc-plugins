@@ -1,0 +1,304 @@
+import { afterEach, assert, mockHost, mount, type TestPanel, test } from 'orca/testing'
+
+import scenarios from './panel.check.ts'
+import * as panelModule from './panel.tsx'
+
+import type { Answer, Capacity, MachineList, Settings, Tuple } from './protocol.ts'
+
+let panel: TestPanel | undefined
+afterEach(() => panel?.unmount())
+
+const base = scenarios.ready.requests
+type RoleInput = { role: string; tuple: Tuple | null; serviceTier: string | null }
+const done: Answer<null> = { ok: true, value: null }
+
+// 閉じた欄の中は描かれない
+const open = async (view: TestPanel, index: number): Promise<void> => {
+  const role = view.findAll({ type: 'Collapsible' }).at(index)
+  assert.ok(role)
+  await view.toggle(role)
+}
+
+test('dispatch できるマシンとそのほかを分け、つながらない 1 台がほかの行を隠さない', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: base }) })
+  assert.ok(panel.find({ text: '自動リモート割当可' }))
+  assert.ok(panel.find({ text: 'そのほか' }))
+  assert.ok(panel.find({ text: 'あと 5 件' }))
+  assert.ok(panel.find({ text: '接続できません' }))
+  assert.equal(panel.findAll({ role: 'button', text: '最大を変更' }).length, 2)
+  assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+})
+
+test('最大は推奨値を見せて変え、推奨に戻すと null を送る', async () => {
+  const sent: { environment: string; max: number | null }[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'machines.limit': (input: { environment: string; max: number | null }) => {
+        sent.push(input)
+        return done
+      },
+    },
+  })
+  panel = await mount(panelModule, { host })
+  assert.match(JSON.stringify(panel.tree()), /最大 6（推奨）/)
+  assert.match(JSON.stringify(panel.tree()), /最大 4（推奨 10）/)
+  const [, mini] = panel.findAll({ role: 'button', text: '最大を変更' })
+  assert.ok(mini)
+  await panel.press(mini)
+  const field = { label: '最大（1〜99・推奨 10）' }
+  await panel.type(field, '0', { replace: true })
+  await assert.rejects(async () => panel?.press({ role: 'button', text: '保存' }))
+  await panel.type(field, '8', { replace: true })
+  await panel.press({ role: 'button', text: '保存' })
+  const [, again] = panel.findAll({ role: 'button', text: '最大を変更' })
+  assert.ok(again)
+  await panel.press(again)
+  await panel.press({ role: 'button', text: '推奨に戻す' })
+  assert.deepEqual(sent, [
+    { environment: 'mini', max: 8 },
+    { environment: 'mini', max: null },
+  ])
+})
+
+test('agent を変えると model と effort も選び直し、失敗した保存は画面の値を変えない', async () => {
+  const sent: RoleInput[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'settings.role': (input: RoleInput) => {
+        sent.push(input)
+        return { ok: false, message: '設定に書けません' }
+      },
+    },
+  })
+  panel = await mount(panelModule, { host })
+  await open(panel, 0)
+  const [agent] = panel.findAll({ label: 'エージェント' })
+  assert.ok(agent)
+  await panel.select(agent, 'codex')
+  const [save] = panel.findAll({ role: 'button', text: '保存' })
+  assert.ok(save)
+  await panel.press(save)
+  assert.deepEqual(sent, [
+    { role: 'design', tuple: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'xhigh' }, serviceTier: null },
+  ])
+  assert.ok(panel.find({ text: /設定に書けません/ }))
+  assert.match(JSON.stringify(panel.tree()), /claude \/ claude-opus-5-6\[1m\] \/ max（既定）/)
+})
+
+test('候補に無い model は、選び直すまでそのまま見せる', async () => {
+  const answer = base['settings.read']() as { ok: true; value: Settings }
+  const value = structuredClone(answer.value)
+  value.roles = value.roles.map((role) => (role.role === 'light' ? { ...role, model: 'gpt-7-next' } : role))
+  panel = await mount(panelModule, {
+    host: mockHost({ requests: { ...base, 'settings.read': () => ({ ok: true, value }) } }),
+  })
+  await open(panel, -1)
+  assert.equal(panel.valueOf({ label: 'モデル' }), 'gpt-7-next')
+})
+
+test('5 分ごとに読み直し、閉じたら止まる', async () => {
+  const real = { set: globalThis.setInterval, clear: globalThis.clearInterval }
+  const timers = new Map<number, { run: () => void; ms: number }>()
+  Object.assign(globalThis, {
+    setInterval: (run: () => void, ms: number) => {
+      timers.set(timers.size + 1, { run, ms })
+      return timers.size
+    },
+    clearInterval: (id: number) => timers.delete(id),
+  })
+  try {
+    let reads = 0
+    const read = base['machines.read'] as (input: { environment: string }) => Answer<Capacity>
+    const requests = {
+      ...base,
+      'machines.read': (input: { environment: string }) => {
+        reads += 1
+        return read(input)
+      },
+    }
+    panel = await mount(panelModule, { host: mockHost({ requests }) })
+    const first = reads
+    const timer = [...timers.values()].find(({ ms }) => ms === 5 * 60 * 1000)
+    assert.ok(timer)
+    timer.run()
+    await panel.settled()
+    assert.equal(reads, first * 2)
+    await panel.unmount()
+    panel = undefined
+    assert.ok(![...timers.values()].includes(timer))
+  } finally {
+    Object.assign(globalThis, { setInterval: real.set, clearInterval: real.clear })
+  }
+})
+
+test('速度は見せ、effort だけの変更では残し、model を変えたら引き継がない', async () => {
+  const sent: RoleInput[] = []
+  const host = mockHost({
+    requests: {
+      ...base,
+      'settings.role': (input: RoleInput) => {
+        sent.push(input)
+        return done
+      },
+    },
+  })
+  panel = await mount(panelModule, { host })
+  assert.match(JSON.stringify(panel.tree()), /gpt-6\.2-sol \/ high \/ 速度 fast/)
+  await open(panel, 2)
+  await panel.select({ label: 'effort' }, 'low')
+  await panel.press({ role: 'button', text: '保存' })
+  await panel.select({ label: 'モデル' }, 'gpt-6-luna')
+  await panel.press({ role: 'button', text: '保存' })
+  assert.deepEqual(
+    sent.map(({ tuple, serviceTier }) => [tuple?.model, tuple?.effort, serviceTier]),
+    [
+      ['gpt-6.2-sol', 'low', 'fast'],
+      ['gpt-6-luna', 'high', null],
+    ],
+  )
+})
+
+test('遅い読み直しの間も設定を変えられ、古い読み取りは新しい表示を上書きしない', async () => {
+  const answer = base['settings.read']() as { ok: true; value: Settings }
+  const waiting: ((late: Answer<Settings>) => void)[] = []
+  let slow = false
+  const host = mockHost({
+    requests: {
+      ...base,
+      'settings.read': () => (slow ? new Promise((resolve) => waiting.push(resolve)) : answer),
+      'settings.toggle': () => done,
+    },
+  })
+  panel = await mount(panelModule, { host })
+  slow = true
+  const refreshing = panel.press({ label: '更新' })
+  const toggling = panel.toggle({ label: 'レビューする' })
+  while (waiting.length < 2) await new Promise((resolve) => setTimeout(resolve, 1))
+  waiting[1]?.({ ok: true, value: { ...answer.value, reviewMode: false } })
+  waiting[0]?.(answer)
+  await Promise.all([refreshing, toggling])
+  await panel.settled()
+  assert.equal(panel.valueOf({ label: 'レビューする' }), false)
+})
+
+// 割り当て・外すの頼みを順に控え、一覧に反映する
+const recorder = (list: MachineList, failOn?: string) => {
+  const sent: string[] = []
+  const row = (environment: string) => {
+    const found = list.machines.find((machine) => machine.environment === environment)
+    assert.ok(found)
+    return found
+  }
+  const requests = {
+    ...base,
+    // 実物と同じく、オフの間は登録済みでも dispatch は false
+    'machines.list': () => ({
+      ok: true as const,
+      value: {
+        enabled: list.enabled,
+        machines: list.machines.map((machine) => ({ ...machine, dispatch: list.enabled && machine.registered })),
+      },
+    }),
+    'machines.assign': ({ environment, repo }: { environment: string; repo: string }) => {
+      sent.push(`assign ${environment} ${repo}`)
+      if (repo === failOn) return { ok: false as const, message: 'origin が違います' }
+      row(environment).registered = true
+      row(environment).repos.push(repo)
+      return { ok: true as const, value: ['注意: 版が違います'] }
+    },
+    'machines.remove': ({ environment, repo }: { environment: string; repo: string | null }) => {
+      sent.push(`remove ${environment} ${repo}`)
+      if (repo === null) row(environment).registered = false
+      return done
+    },
+    'machines.enable': () => {
+      sent.push('enable')
+      list.enabled = true
+      return done
+    },
+  }
+  return { sent, host: mockHost({ requests }) }
+}
+const machineList = (): MachineList =>
+  structuredClone((base['machines.list']() as { ok: true; value: MachineList }).value)
+
+test('そのほかのマシンを、選んだリポジトリで割り当てる。つながらないマシンは押せない', async () => {
+  const { sent, host } = recorder({ ...machineList(), enabled: false })
+  panel = await mount(panelModule, { host })
+  // オフの間も、登録済みの 2 台は対象を見せて外せる
+  assert.equal(JSON.stringify(panel.tree()).match(/（オフ中）/g)?.length, 2)
+  assert.equal(panel.findAll({ role: 'button', text: '外す' }).length, 2)
+  const [, , mac2, windows] = panel.findAll({ role: 'button', text: '自動リモートに割り当てる' })
+  assert.ok(mac2 && windows)
+  await assert.rejects(async () => panel?.press(windows))
+  await panel.press(mac2)
+  await assert.rejects(async () => panel?.press({ role: 'button', text: '割り当てる' }))
+  assert.match(JSON.stringify(panel.tree()), /\/w\/yui-cc-plugins/)
+  assert.ok(panel.find({ text: /登録済みの macbook-dev-02、mac-mini-dev-01 にも/ }))
+  await panel.toggle({ label: 'tanaka-yui/yui-cc-plugins' })
+  await panel.press({ role: 'button', text: '割り当てる' })
+  assert.deepEqual(sent, ['assign mac2 tanaka-yui/yui-cc-plugins', 'enable'])
+  assert.equal(panel.findAll({ role: 'button', text: '外す' }).length, 3)
+  assert.ok(panel.find({ text: /版が違います/ }))
+  assert.deepEqual([panel.errors, panel.warnings, panel.refusals], [[], [], []])
+})
+
+test('リポジトリの変更は足してから外し、足せなければ外さない', async () => {
+  for (const failOn of [undefined, 'tanaka-yui/yui-cc-plugins']) {
+    const { sent, host } = recorder(machineList(), failOn)
+    panel = await mount(panelModule, { host })
+    const [m5] = panel.findAll({ role: 'button', text: 'リポジトリを変更' })
+    assert.ok(m5)
+    await panel.press(m5)
+    await panel.toggle({ label: 'acme/sample-app' })
+    await panel.toggle({ label: 'tanaka-yui/yui-cc-plugins' })
+    await panel.press({ role: 'button', text: '保存' })
+    const added = 'assign m5 tanaka-yui/yui-cc-plugins'
+    assert.deepEqual(sent, failOn ? [added] : [added, 'remove m5 acme/sample-app'])
+    assert.equal(panel.findAll({ text: /origin が違います/ }).length > 0, failOn !== undefined)
+    await panel.unmount()
+  }
+  panel = undefined
+})
+
+test('外すのは確認してから。やめれば何も送らない', async () => {
+  const { sent, host } = recorder(machineList())
+  panel = await mount(panelModule, { host })
+  const first = () => {
+    const [button] = panel?.findAll({ role: 'button', text: '外す' }) ?? []
+    assert.ok(button)
+    return button
+  }
+  await panel.press(first())
+  assert.ok(panel.find({ text: /動作中のタスクは止まりません/ }))
+  await panel.press({ role: 'button', text: 'やめる' })
+  assert.deepEqual(sent, [])
+  await panel.press(first())
+  await panel.press(first())
+  assert.deepEqual(sent, ['remove m5 null'])
+  assert.equal(panel.findAll({ role: 'button', text: '自動リモートに割り当てる' }).length, 3)
+})
+
+test('表示名は Simple で、コマンドは開いた欄に分けて出す', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: base }) })
+  assert.equal(panel.findAll({ type: 'Collapsible' }).at(-1)?.props.title, 'Simple')
+  await open(panel, -1)
+  assert.match(JSON.stringify(panel.tree()), /task --light.*task --chat/)
+})
+
+test('オフのまま一部だけ登録できたときは、登録済みと失敗の理由を見せ、更新しても理由は残る', async () => {
+  const { sent, host } = recorder({ ...machineList(), enabled: false }, 'tanaka-yui/yui-cc-plugins')
+  panel = await mount(panelModule, { host })
+  const mac2 = panel.findAll({ role: 'button', text: '自動リモートに割り当てる' }).at(2)
+  assert.ok(mac2)
+  await panel.press(mac2)
+  await panel.toggle({ label: 'acme/sample-app' })
+  await panel.toggle({ label: 'tanaka-yui/yui-cc-plugins' })
+  await panel.press({ role: 'button', text: '割り当てる' })
+  assert.deepEqual(sent, ['assign mac2 acme/sample-app', 'assign mac2 tanaka-yui/yui-cc-plugins'])
+  assert.equal(panel.findAll({ role: 'button', text: '外す' }).length, 3)
+  await panel.press({ label: '更新' })
+  assert.ok(panel.find({ text: /origin が違います/ }))
+})

@@ -1,0 +1,46 @@
+{
+  "id": "b9d70090-7507-43bf-8f6d-2e9df59bbbc8",
+  "ok": true,
+  "result": {
+    "dispatch": {
+      "id": "ctx_8b0b8abf0400",
+      "runId": "run_7e4cd6493187",
+      "taskId": "task_6352eee2eb29",
+      "task_id": "task_6352eee2eb29",
+      "status": "dispatched",
+      "lastFailure": null,
+      "progressNote": null,
+      "progressUpdatedAt": null,
+      "followUpOf": null
+    },
+    "worker": {
+      "dispatchId": "ctx_8b0b8abf0400",
+      "state": "ready",
+      "stage": "server_record",
+      "agentTerminalHandle": null,
+      "worktreeId": null,
+      "lastError": null,
+      "updatedAt": "2026-12-23T01:09:16Z"
+    },
+    "projection": null,
+    "terminal": null,
+    "terminalResource": null,
+    "observation": {
+      "status": "unverifiable",
+      "exactWorker": false,
+      "reason": "Mac 2's state as of 2026-12-23T01:09:16Z. Mac 2 could not be reached; it last answered 19 s ago. Its output is kept only on Mac 2."
+    },
+    "server": {
+      "environmentId": "1214e057-d6ca-4297-a0db-a3877c457687",
+      "name": "Mac 2",
+      "asOf": "2026-12-23T01:09:16Z",
+      "reachable": false,
+      "lastAnsweredAt": "2026-12-23T01:10:38.045Z"
+    },
+    "lastReport": null,
+    "autoReleaseAt": null
+  },
+  "_meta": {
+    "runtimeId": "2a7176df-fe60-4dca-a5d0-9e766bcf4b34"
+  }
+}
