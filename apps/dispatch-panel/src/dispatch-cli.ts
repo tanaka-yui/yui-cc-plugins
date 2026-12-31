@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import type { Answer } from './protocol.ts'
 
 const PLUGIN_ID = 'orca-team-dispatch-task@yui-cc-plugins'
-// orca-remote.ts の repos / assign / remove --repo が入った版
-const MIN_VERSION = '3.40.0'
+// orca-remote.ts の disk が入った版
+const MIN_VERSION = '3.41.0'
 const UPDATE = `claude plugin marketplace update yui-cc-plugins && claude plugin update ${PLUGIN_ID}`
 // 割り当ての確認は、相手の端末を約 30 秒まで待つ。途中で切ると、その端末が開いたまま残る
 const TIMEOUT_MS = 110_000

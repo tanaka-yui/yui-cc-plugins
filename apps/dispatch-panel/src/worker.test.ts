@@ -41,7 +41,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'dispatch-panel-'))
   process.env.HOME = home
   put('plugin/package.json', '{"type":"module"}')
-  install('3.40.0')
+  install('3.41.0')
 })
 afterEach(() => {
   process.env.HOME = realHome
@@ -121,6 +121,45 @@ appendFileSync(${JSON.stringify('ORDER')}, name + '\\n')`.replace('"ORDER"', JSO
   await worker.deactivate()
 })
 
+test('ディスクは 1 時間に 1 回だけ測り、force なら測り直す。同時の頼みは 1 回にまとめる', async () => {
+  const realNow = Date.now
+  let now = 1_000_000
+  Date.now = () => now
+  script('bin/orca-remote.ts', `console.log('{"diskFreeMb":1,"diskTotalMb":2}')`)
+  const worker = await mountWorker(main)
+  const ask = (environment: string, force = false) => worker.request('machines.disk', { environment, force })
+  try {
+    const [first, same] = await Promise.all([ask('env-1'), ask('env-1', true)])
+    assert.deepEqual(first, { at: 1_000_000, answer: { ok: true, value: { diskFreeMb: 1, diskTotalMb: 2 } } })
+    assert.deepEqual(same, first)
+    now += 60 * 60_000 - 1
+    assert.deepEqual(await ask('env-1'), first)
+    assert.equal(calls().length, 1)
+    await ask('env-2')
+    assert.equal((await ask('env-1', true)).at, now)
+    now += 60 * 60_000
+    await ask('env-1')
+    assert.deepEqual(
+      calls(),
+      [1, 2, 1, 1].map((n) => `["disk","--environment","env-${n}"]`),
+    )
+  } finally {
+    Date.now = realNow
+    await worker.deactivate()
+  }
+})
+
+test('測れなかった結果も 1 時間は使い、自動では測り直さない', async () => {
+  script('bin/orca-remote.ts', `console.error('Mac 2 のディスクを読めません'); process.exitCode = 1`)
+  const worker = await mountWorker(main)
+  for (let count = 0; count < 2; count += 1) {
+    const { answer } = await worker.request('machines.disk', { environment: 'env-1', force: false })
+    assert.deepEqual(answer, { ok: false, message: 'Mac 2 のディスクを読めません' })
+  }
+  assert.equal(calls().length, 1)
+  await worker.deactivate()
+})
+
 test('コマンドの失敗は、[warn] と使用法を除いた理由で返す', async () => {
   script(CONFIG_EDIT, `console.error('[warn] x\\nconfig-edit: invalid value\\nUsage: y'); process.exitCode = 2`)
   script('bin/orca-state.ts', `console.log('not json')`)
@@ -136,7 +175,7 @@ test('コマンドの失敗は、[warn] と使用法を除いた理由で返す'
 test('プラグインが無い・古いときは、走らせずに直し方を言う', async () => {
   const worker = await mountWorker(main)
   for (const [version, expected] of [
-    ['3.39.0', /3\.39\.0 です。3\.40\.0 以上に更新/],
+    ['3.40.0', /3\.40\.0 です。3\.41\.0 以上に更新/],
     ['', /入っていません/],
   ] as const) {
     if (version) install(version)

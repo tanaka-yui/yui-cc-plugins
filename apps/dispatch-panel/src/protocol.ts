@@ -1,5 +1,5 @@
 // パネルと worker の約束。値の形は orca-team-dispatch-task の `orca-state.ts capacity` / `settings` と
-// `orca-remote.ts repos` の JSON と同じ。
+// `orca-remote.ts repos` / `disk` の JSON と同じ。
 
 /** registered は設定にあること。リモートへの dispatch がオフの間は、登録済みでも dispatch は false */
 export type Machine = { environment: string; name: string; registered: boolean; dispatch: boolean; repos: string[] }
@@ -16,6 +16,8 @@ export type Capacity = {
   max: number | null
   room: number | null
 }
+/** 相手のホームディレクトリがあるディスク */
+export type Disk = { diskFreeMb: number; diskTotalMb: number }
 /** ambiguous は、相手のマシンに同じリポジトリの checkout が 2 つ以上あること */
 export type RepoChoice = { repo: string; checkout: string; assigned: boolean; ambiguous: boolean }
 export type Tuple = { agent: string; model: string; effort: string }
@@ -37,11 +39,15 @@ export type Settings = {
 export type ToggleKey = 'review_mode' | 'phase_b'
 // 失敗の文をそのまま見せるので、例外ではなく値で返す
 export type Answer<T> = { ok: true; value: T } | { ok: false; message: string }
+/** at は測り始めた時刻（ミリ秒） */
+export type DiskReading = { at: number; answer: Answer<Disk> }
 
 declare module 'orca' {
   interface PluginRequests {
     'machines.list': { output: Answer<MachineList> }
     'machines.read': { input: { environment: string }; output: Answer<Capacity> }
+    /** 相手のマシンで端末を開いて測る。1 時間以内の結果があればそれを返す。force なら測り直す */
+    'machines.disk': { input: { environment: string; force: boolean }; output: DiskReading }
     /** max が null なら「自動」に戻す */
     'machines.limit': { input: { environment: string; max: number | null }; output: Answer<null> }
     /** このマシンと相手の両方にあるリポジトリと、すでに任せているもの */

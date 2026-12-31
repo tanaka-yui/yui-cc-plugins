@@ -2,7 +2,7 @@
 import { CONFIG_EDIT, REMOTE, readDispatch, runDispatch, STATE, writeDispatch } from './dispatch-cli.ts'
 
 import type { OrcaWorkerApi } from 'orca/worker'
-import type { Answer, Capacity, MachineList, RepoChoice, Settings } from './protocol.ts'
+import type { Answer, Capacity, Disk, DiskReading, MachineList, RepoChoice, Settings } from './protocol.ts'
 
 const saveSettings = (args: string[]) => writeDispatch(CONFIG_EDIT, ['--layer', 'global', ...args])
 
@@ -18,11 +18,35 @@ const inTurn = <T>(work: () => Promise<Answer<T>>): Promise<Answer<T>> => {
   return result
 }
 
+// 測るたびに相手のマシンで端末が開くので、1 時間に 1 回にする。パネルは閉じると状態を失うため、間隔はここで覚える
+const DISK_INTERVAL_MS = 60 * 60_000
+type DiskProbe = { at: number; running: boolean; result: Promise<DiskReading> }
+const measureDisk = (environment: string): DiskProbe => {
+  const at = Date.now()
+  const probe: DiskProbe = {
+    at,
+    running: true,
+    result: readDispatch<Disk>(REMOTE, ['disk', '--environment', environment]).then((answer) => {
+      probe.running = false
+      return { at, answer }
+    }),
+  }
+  return probe
+}
+
 export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('machines.list', () => readDispatch<MachineList>(STATE, ['capacity']))
   orca.panels.handle('machines.read', ({ environment }) =>
     readDispatch<Capacity>(STATE, ['capacity', '--environment', environment]),
   )
+  const disks = new Map<string, DiskProbe>()
+  orca.panels.handle('machines.disk', ({ environment, force }) => {
+    const last = disks.get(environment)
+    if (last && (last.running || (!force && Date.now() - last.at < DISK_INTERVAL_MS))) return last.result
+    const probe = measureDisk(environment)
+    disks.set(environment, probe)
+    return probe.result
+  })
   orca.panels.handle('machines.limit', ({ environment, max }) =>
     writeDispatch(REMOTE, ['limit', '--environment', environment, '--max-workers', String(max ?? 'auto')]),
   )
