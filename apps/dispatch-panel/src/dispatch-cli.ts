@@ -49,6 +49,13 @@ const findPlugin = async (): Promise<Answer<string>> => {
   return { ok: true, value: entry.installPath }
 }
 
+// worker を動かすのは Orca の版によって Electron か、同梱の Bun（orca-runtime）。Bun の方はスクリプトを渡しても
+// Orca CLI のコマンド名と読むので、どちらでも同じアプリの Electron を使う。アプリの外（テスト）では今の Node を使う
+const nodePath = (): string => {
+  const app = /^.+?\.app(?=\/)/.exec(process.execPath)?.[0]
+  return app ? join(app, 'Contents/MacOS/Orca') : process.execPath
+}
+
 // コマンドは理由を stderr の最初の行に書く。使用法と [warn] は見せない
 const reason = (stderr: string, fallback: string): string =>
   stderr
@@ -61,9 +68,9 @@ export const runDispatch = async (script: string, args: string[]): Promise<Answe
   if (!plugin.ok) return plugin
   return new Promise((resolve) => {
     execFile(
-      process.execPath,
+      nodePath(),
       [join(plugin.value, script), ...args],
-      // worker は Orca の Electron で動く。この変数が無いと、子は Node ではなくアプリとして起動する
+      // この変数が無いと、Electron は Node ではなくアプリとして起動する
       { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, cwd: homedir(), timeout: TIMEOUT_MS },
       (error, stdout, stderr) =>
         resolve(error ? { ok: false, message: reason(stderr, error.message) } : { ok: true, value: stdout }),

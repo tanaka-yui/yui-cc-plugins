@@ -4,11 +4,12 @@ import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca
 
 import * as main from './worker.ts'
 
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 const realHome = process.env.HOME
+const realExecPath = process.execPath
 let home = ''
 const put = (path: string, body: string): void => {
   const file = join(home, path)
@@ -45,6 +46,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   process.env.HOME = realHome
+  process.execPath = realExecPath
   rmSync(home, { recursive: true, force: true })
 })
 
@@ -186,6 +188,21 @@ test('測れなかった結果も 1 時間は使い、自動では測り直さ�
   }
   assert.equal(calls().length, 1)
   await worker.deactivate()
+})
+
+test('worker が Orca の Bun で動いていても、コマンドは同じアプリの Electron で走らせる', async () => {
+  script('bin/orca-state.ts', `console.log('{"enabled":true,"local":"my-mac","machines":[]}')`)
+  const runtime = 'Orca.app/Contents/Resources/runtime/bun-aot/orca-runtime'
+  put(runtime, '#!/bin/sh\necho "Unknown command: $*" >&2\nexit 1\n')
+  chmodSync(join(home, runtime), 0o755)
+  mkdirSync(join(home, 'Orca.app/Contents/MacOS'))
+  symlinkSync(realExecPath, join(home, 'Orca.app/Contents/MacOS/Orca'))
+  process.execPath = join(home, runtime)
+  const worker = await mountWorker(main)
+  assert.deepEqual(await worker.request('machines.list'), {
+    ok: true,
+    value: { enabled: true, local: 'my-mac', machines: [] },
+  })
 })
 
 test('コマンドの失敗は、[warn] と使用法を除いた理由で返す', async () => {

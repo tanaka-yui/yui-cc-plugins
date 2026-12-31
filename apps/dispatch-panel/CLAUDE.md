@@ -19,7 +19,7 @@ Make と `package.json` の script は `bin/orca` を通す（WSL では Windows
 ## 構成
 
 - `src/worker.ts` … パネルの頼みごとを、`orca-team-dispatch-task` のコマンドに直す。
-- `src/dispatch-cli.ts` … インストール済みの `orca-team-dispatch-task` を `~/.claude/plugins/installed_plugins.json` の user スコープから探し、Orca 同梱の Node（`process.execPath` + `ELECTRON_RUN_AS_NODE=1`）で走らせる。Dock から起動した Orca の PATH に `node` があるとは限らないため。
+- `src/dispatch-cli.ts` … インストール済みの `orca-team-dispatch-task` を `~/.claude/plugins/installed_plugins.json` の user スコープから探し、Orca 同梱の Node（`Orca.app/Contents/MacOS/Orca` + `ELECTRON_RUN_AS_NODE=1`）で走らせる。Dock から起動した Orca の PATH に `node` があるとは限らないため。`process.execPath` は使わない。worker を動かすのが同梱の Bun（`orca-runtime`）のことがあり、スクリプトを渡すと `Unknown command` で落ちる。
 - `src/state.ts` … 状態と読み直し。`src/panel.tsx` … 描画。
 - `src/protocol.ts` … パネルと worker の約束。値の形は `orca-state.ts capacity` / `settings` と `orca-remote.ts repos` / `disk` の JSON と同じ。
 - `src/panel.check.ts` … `orca plugin check` と `plugin shot --scenario` の場面。テストも同じ値を使う。
