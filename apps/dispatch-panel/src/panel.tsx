@@ -30,6 +30,7 @@ import {
   assignment,
   assignNotes,
   assignProblem,
+  disks,
   draftOf,
   drafts,
   editRole,
@@ -56,7 +57,7 @@ import {
   settingsProblem,
 } from './state.ts'
 
-import type { Capacity, Machine, RoleSetting, Settings } from './protocol.ts'
+import type { Capacity, DiskReading, Machine, RoleSetting, Settings } from './protocol.ts'
 
 const CUSTOM_MODEL = '__custom__'
 const ROLE_TITLES: Record<string, string> = {
@@ -82,6 +83,19 @@ export function setup(ctx: PanelContext): void {
 }
 
 const gb = (mb: number | null): string => (mb === null ? '不明' : `${Math.round(mb / 1024)} GB`)
+
+const ago = (at: number): string => {
+  const minutes = Math.floor((Date.now() - at) / 60_000)
+  if (minutes < 1) return 'たった今'
+  return minutes < 60 ? `${minutes}分前` : `${Math.floor(minutes / 60)}時間前`
+}
+// 測るのはときどきなので、いつの値かを添える
+const describeDisk = (disk: DiskReading | undefined): string => {
+  if (!disk) return '測っています'
+  const { at, answer } = disk
+  const size = answer.ok ? `空き ${gb(answer.value.diskFreeMb)} / ${gb(answer.value.diskTotalMb)}` : '不明'
+  return `${size}（${ago(at)}）`
+}
 
 function RoomBadge({ reading }: { reading: Reading | undefined }) {
   if (!reading) return <Spinner label="読み込み中" labelHidden />
@@ -266,6 +280,7 @@ function MachineActions({ machine, capacity }: { machine: Machine; capacity: Cap
 function MachineCard({ machine }: { machine: Machine }) {
   const reading = read(readings)[machine.environment]
   const capacity = reading?.ok && reading.value.reachable ? reading.value : null
+  const disk = read(disks)[machine.environment]
   const items = capacity
     ? [
         {
@@ -277,6 +292,7 @@ function MachineCard({ machine }: { machine: Machine }) {
           label: 'CPU',
           value: `${capacity.cpus ?? '不明'} コア${capacity.load === null ? '' : `（負荷 ${capacity.load.toFixed(1)}）`}`,
         },
+        { label: 'ディスク', value: describeDisk(disk) },
         ...(machine.registered
           ? [
               {
@@ -295,6 +311,11 @@ function MachineCard({ machine }: { machine: Machine }) {
           <RoomBadge reading={reading} />
         </Row>
         {items.length > 0 && <KeyValue label={machine.name} items={items} />}
+        {capacity && disk && !disk.answer.ok && (
+          <Text size="xs" tone="danger">
+            {disk.answer.message}
+          </Text>
+        )}
         {reading && !reading.ok && (
           <Text size="xs" tone="danger">
             {reading.message}
@@ -338,7 +359,7 @@ function Machines() {
               <RelativeTime at={at} /> に更新
             </Text>
           )}
-          <IconButton icon="refresh" label="更新" disabled={read(refreshing)} onPress={() => void refresh()} />
+          <IconButton icon="refresh" label="更新" disabled={read(refreshing)} onPress={() => void refresh(true)} />
         </Row>
       </Row>
       {problem !== null && (
@@ -361,7 +382,8 @@ function Machines() {
       <MachineGroup title="自動リモート割当可" rows={rows?.filter((row) => row.dispatch) ?? []} />
       <MachineGroup title="そのほか" rows={rows?.filter((row) => !row.dispatch) ?? []} />
       <Text size="xs" muted>
-        表示中は 5 分ごとに更新します。最大は目安で、起動を止めるものではありません。
+        表示中は 5 分ごとに更新します。最大は目安で、起動を止めるものではありません。ディスクは 1
+        時間ごとに、相手のマシンで端末を一時的に開いて測ります。
       </Text>
     </Stack>
   )

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "dispatch-panel",
   "name": "Dispatch Panel",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "リモートのマシンの空きと、orca-team-dispatch-task の設定を右サイドバーで見て変える。",
   "author": { "name": "tanaka-yui" },
   "repository": "https://github.com/tanaka-yui/yui-cc-plugins",

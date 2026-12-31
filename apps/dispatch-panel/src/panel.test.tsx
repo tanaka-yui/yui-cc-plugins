@@ -3,7 +3,7 @@ import { afterEach, assert, mockHost, mount, type TestPanel, test } from 'orca/t
 import scenarios from './panel.check.ts'
 import * as panelModule from './panel.tsx'
 
-import type { Answer, Capacity, MachineList, Settings, Tuple } from './protocol.ts'
+import type { Answer, Capacity, DiskReading, MachineList, Settings, Tuple } from './protocol.ts'
 
 let panel: TestPanel | undefined
 afterEach(() => panel?.unmount())
@@ -301,4 +301,63 @@ test('オフのまま一部だけ登録できたときは、登録済みと失�
   assert.equal(panel.findAll({ role: 'button', text: '外す' }).length, 3)
   await panel.press({ label: '更新' })
   assert.ok(panel.find({ text: /origin が違います/ }))
+})
+
+type DiskInput = { environment: string; force: boolean }
+
+test('ディスクはつながるマシンだけ測り、更新ボタンのときだけ force を付ける', async () => {
+  const sent: DiskInput[] = []
+  const disk = base['machines.disk'] as (input: DiskInput) => DiskReading
+  const requests = {
+    ...base,
+    'machines.disk': (input: DiskInput) => {
+      sent.push(input)
+      return disk(input)
+    },
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  const asked = () =>
+    sent
+      .splice(0)
+      .map(({ environment, force }) => `${environment} ${force}`)
+      .sort()
+  assert.deepEqual(asked(), ['m5 false', 'mac2 false', 'mini false'])
+  assert.match(JSON.stringify(panel.tree()), /空き 210 GB \/ 1000 GB（40分前）/)
+  await panel.press({ label: '更新' })
+  assert.deepEqual(asked(), ['m5 true', 'mac2 true', 'mini true'])
+})
+
+test('測れないときは不明と理由を出す。頼みごと自体の失敗も同じ', async () => {
+  const requests = {
+    ...base,
+    'machines.disk': (input: DiskInput) => {
+      if (input.environment === 'm5') throw new Error('時間切れです')
+      return (base['machines.disk'] as (input: DiskInput) => DiskReading)(input)
+    },
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  assert.ok(panel.find({ text: /mac-mini-dev-01 のディスクを読めません/ }))
+  assert.ok(panel.find({ text: /時間切れです/ }))
+  assert.equal(JSON.stringify(panel.tree()).match(/不明（/g)?.length, 2)
+})
+
+test('遅いディスクは、更新ボタンもほかの値も待たせない', async () => {
+  const waiting: (() => void)[] = []
+  let slow = false
+  const disk = base['machines.disk'] as (input: DiskInput) => DiskReading
+  const requests = {
+    ...base,
+    'machines.disk': (input: DiskInput) =>
+      slow ? new Promise<DiskReading>((resolve) => waiting.push(() => resolve(disk(input)))) : disk(input),
+  }
+  panel = await mount(panelModule, { host: mockHost({ requests }) })
+  slow = true
+  const pressing = panel.press({ label: '更新' })
+  const deadline = Date.now() + 2000
+  const busy = () => waiting.length < 3 || panel?.find({ label: '更新' })?.props.disabled === true
+  while (busy() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1))
+  assert.equal(busy(), false)
+  assert.match(JSON.stringify(panel.tree()), /空き 210 GB/)
+  for (const finish of waiting) finish()
+  await pressing
 })

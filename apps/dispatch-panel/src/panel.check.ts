@@ -117,6 +117,13 @@ export default defineCheck({
     requests: {
       'machines.list': () => ({ ok: true, value: list }),
       'machines.read': ({ environment }) => ({ ok: true, value: capacities[environment] ?? away }),
+      'machines.disk': ({ environment }) => ({
+        at: Date.now() - 40 * 60_000,
+        answer:
+          environment === 'mini'
+            ? { ok: false, message: 'mac-mini-dev-01 のディスクを読めません' }
+            : { ok: true, value: { diskFreeMb: 215040, diskTotalMb: 1024000 } },
+      }),
       'machines.repos': ({ environment }) => ({
         ok: true,
         value: repos.map((row, index) => ({ ...row, assigned: environment !== 'mac2' && index === 0 })),
