@@ -1,6 +1,6 @@
-// 遠くのマシンの設定（lib/remote-setup.ts / bin/orca-remote.ts）。RMS1〜RMS20
+// 遠くのマシンの設定（lib/remote-setup.ts / bin/orca-remote.ts）。RMS1〜RMS23
 import { globalConfigFile } from '../../lib/config.ts'
-import { candidates, probeTools, toolsCommand } from '../../lib/remote-setup.ts'
+import { candidates, diskCommand, probeTools, toolsCommand } from '../../lib/remote-setup.ts'
 import { repoOfUrl } from '../../lib/setup-host.ts'
 import { which } from '../../lib/sys.ts'
 import { fixture } from '../lib/auto-fixture.ts'
@@ -400,6 +400,66 @@ test('RMS20 assign adds one repository by name and keeps max parts, and remove -
   }
 })
 
+const diskReply = (value: Json) => ({
+  ok: true,
+  result: { terminal: { tail: [`@@orca-disk-probe:begin@@${JSON.stringify(value)}@@orca-disk-probe:end@@`] } },
+})
+const GOOD_DISK = { diskFreeMb: 215040, diskTotalMb: 1024000 }
+
+test('RMS21 disk prints the measured size, prefers an assigned checkout, and always closes the terminal', () => {
+  const p = prepare()
+  try {
+    p.respond('terminal_read', diskReply(GOOD_DISK))
+    const first = p.cli('disk', '--environment', 'env-1')
+    assert.equal(first.status, 0, first.stderr)
+    assert.deepEqual(JSON.parse(first.stdout), GOOD_DISK)
+    assert.match(p.f.calls(p.f.orca), /terminal create .*--worktree path:\/far\/app --title orca-remote-disk/)
+    assert.match(p.f.calls(p.f.orca), /terminal close --environment env-1 --terminal term_r/)
+    assert.ok(!existsSync(globalConfigFile()))
+    const repos = { 'other/api': { selector: 'id:r2', checkout: '/far/api', verified: true } }
+    p.write({ remote: { enabled: true, machines: [{ ...other, environment: 'env-1', repos }] } })
+    const before = p.bytes()
+    assert.equal(p.cli('disk', '--environment', 'env-1').status, 0)
+    assert.match(p.f.calls(p.f.orca), /--worktree path:\/far\/api --title orca-remote-disk/)
+    assert.equal(p.bytes(), before)
+  } finally {
+    p.cleanup()
+  }
+})
+test('RMS22 disk gives the reason first and opens no terminal it cannot use', () => {
+  const p = prepare()
+  try {
+    const broken: JsonObject[] = [
+      { diskFreeMb: null, diskTotalMb: null },
+      { diskFreeMb: -1, diskTotalMb: 10 },
+      { diskFreeMb: 1 },
+    ]
+    for (const value of broken) {
+      p.respond('terminal_read', diskReply(value))
+      const bad = p.cli('disk', '--environment', 'env-1')
+      assert.equal(bad.status, 1)
+      assert.match(bad.stderr.split('\n')[0] ?? '', /Mac 2 のディスクを読めません/)
+    }
+    const closed = p.f.calls(p.f.orca).match(/terminal close/g)?.length
+    assert.equal(closed, 3)
+    p.respond('repo_list', rows())
+    assert.match(p.cli('disk', '--environment', 'env-1').stderr, /Mac 2 の Orca にリポジトリがありません/)
+    p.respond('status', { ok: true, result: { runtime: { reachable: false } } })
+    assert.match(p.cli('disk', '--environment', 'env-1').stderr, /Mac 2 につながりません/)
+    assert.equal(p.cli('disk', '--environment', 'local').status, 1)
+    assert.equal(p.cli('disk').status, 2)
+    assert.equal(p.f.calls(p.f.orca).match(/terminal create/g)?.length, 3)
+  } finally {
+    p.cleanup()
+  }
+})
+test('RMS23 the disk script reads the disk of the home directory', () => {
+  const result = spawnSync('/bin/sh', ['-c', diskCommand()], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  const value = JSON.parse(result.stdout.match(/@@orca-disk-probe:begin@@(.+)@@orca-disk-probe:end@@/)?.[1] ?? '')
+  assert.ok(Number.isInteger(value.diskFreeMb) && Number.isInteger(value.diskTotalMb))
+  assert.ok(value.diskFreeMb >= 0 && value.diskTotalMb >= value.diskFreeMb)
+})
 test('RMS8 probe prints the candidates and neither writes, registers nor opens a terminal', () => {
   const t = prepare()
   try {

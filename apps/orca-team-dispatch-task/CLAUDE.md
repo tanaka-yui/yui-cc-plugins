@@ -881,6 +881,7 @@ Stage A（1 タスク = 1 役）に **Stage B のレビューモード**を足�
 - `maxParts` は記録するだけで、読むコマンドはまだ無い。
 - **1 台に同時に置く worker の最大は `lib/capacity.ts` が決める（3.39.0）。**自動の最大は `recommendLanes` からディスクを除いた式。人が決めた最大は `orca-remote.ts limit` が global 設定の `machine_max_workers` に置く（`remote.machines[]` の中に置くと、知らない欄を落とす古い版の `save` が消す）。起動は断らない。`room=0` のマシンを候補から外し、名指しされたら尋ねるのは SKILL.md の手順。
 - `orca-remote.ts repos` / `assign` / `remove --repo`（3.40.0）は、パネルがマシンを割り当て・外すときの口。確かめ方と書き方は `save` と同じ `saveMachine` を通す。候補は `canonicalKey` だけで探すので、SSH の別名の origin は出ない（`make setup` で登録する）。端末の確認は 60 秒で諦めて端末を閉じる（パネルは 110 秒で打ち切り、そうなると閉じる者が居ない）。失敗の理由は注意より先に出す（パネルは最初の 1 行だけを見せる）。回帰は RMS19・RMS20。
+- `orca-remote.ts disk`（3.41.0）は、パネルが 1 台のディスクの空きと全容量を読む口。`orca diagnostics memory` にディスクは無いので、相手の Orca にあるリポジトリ（任せているものが先）で端末を一時的に開いて測る。5 分ごとに読む `capacity` に足すと、そのたびに端末が開くので分ける。測る間隔は呼ぶ側（パネルの worker）が持つ。60 秒で諦めて端末を閉じ、設定は書かない。`--auto` の `hostDisk` とは別。回帰は RMS21〜RMS23。
 - `orca-state.ts capacity` / `settings` は `apps/dispatch-panel` が読む JSON の口。欄を変えるときは、そちらの `src/protocol.ts` も直す。回帰は CP1〜4・RMS18・OS29・OS30・CF63・SK59。
 
 | 決めたこと | 理由 |

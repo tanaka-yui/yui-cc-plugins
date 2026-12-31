@@ -8,6 +8,7 @@
 //        node orca-remote.ts assign --environment <id> --repo <owner/name> --checkout <絶対パス>   # save と同じ確かめ方。max-parts は今の値を残す
 //        node orca-remote.ts remove --environment <id> [--repo <owner/name>]   # --repo ならそのリポジトリだけ外す
 //        node orca-remote.ts limit  --environment <id> --max-workers <1-99|auto>   # 同時に置く worker の最大。auto は計算に戻す
+//        node orca-remote.ts disk   --environment <id>              # ディスクの空きと全容量（JSON。dispatch-panel が読む）。端末を一時的に開く
 //        node orca-remote.ts enable | disable
 //        どれも --repo-root <dir> を受ける（省くと今の git の一番上）
 // Exit: 0 = できた / 1 = できなかった（理由は stderr）/ 2 = 使用法の誤り
@@ -16,6 +17,7 @@ import { MAX_WORKERS_LIMIT, machineRepo, readRemote, validWorkerLimit, writeWork
 import {
   brokenRemote,
   candidates,
+  measureDisk,
   pairedMachine,
   repoChoices,
   saveMachine,
@@ -29,7 +31,7 @@ import { isAbsolute } from 'node:path'
 
 const NAME = 'orca-remote'
 const USAGE =
-  'usage: orca-remote.ts list | probe --environment <id> | save --environment <id> --checkout <absolute path> --max-parts <1-4> | repos --environment <id> | assign --environment <id> --repo <owner/name> --checkout <absolute path> | remove --environment <id> [--repo <owner/name>] | limit --environment <id> --max-workers <1-99|auto> | enable | disable  [--repo-root <dir>]'
+  'usage: orca-remote.ts list | probe --environment <id> | save --environment <id> --checkout <absolute path> --max-parts <1-4> | repos --environment <id> | assign --environment <id> --repo <owner/name> --checkout <absolute path> | remove --environment <id> [--repo <owner/name>] | limit --environment <id> --max-workers <1-99|auto> | disk --environment <id> | enable | disable  [--repo-root <dir>]'
 const FLAGS: Record<string, string[]> = {
   list: [],
   probe: ['environment'],
@@ -38,6 +40,7 @@ const FLAGS: Record<string, string[]> = {
   assign: ['environment', 'repo', 'checkout'],
   remove: ['environment'],
   limit: ['environment', 'max-workers'],
+  disk: ['environment'],
   enable: [],
   disable: [],
 }
@@ -91,6 +94,13 @@ const repos = (environment: string): number => {
   const found = repoChoices(environment)
   if ('error' in found) return fail(found.error)
   print(JSON.stringify(found.choices))
+  return 0
+}
+
+const disk = (environment: string): number => {
+  const measured = measureDisk(environment)
+  if ('error' in measured) return fail(measured.error)
+  print(JSON.stringify(measured.disk))
   return 0
 }
 
@@ -188,6 +198,7 @@ const main = (argv: string[]): number => {
   if (command === 'list') return list()
   if (command === 'probe') return probe(environment, value('repo-root'))
   if (command === 'repos') return repos(environment)
+  if (command === 'disk') return disk(environment)
   const repo = value('repo')
   if (values.repo !== undefined && !/^[^/\s]+\/[^/\s]+$/.test(repo))
     return die(NAME, `--repo must be owner/name\n${USAGE}`)

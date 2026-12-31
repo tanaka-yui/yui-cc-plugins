@@ -10,6 +10,7 @@ import { addRepo, hostReachable, listHostChoices, listRemoteRepos, repoOfUrl, ru
 
 import { join } from 'node:path'
 
+import type { Json } from './json.ts'
 import type { Machine, RemoteConfig } from './remote-config.ts'
 
 export type RemoteTools = {
@@ -47,11 +48,12 @@ const origin=url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^\/]*@/i,'$1')||null;
 console.log('@@orca-remote-probe:begin@@'+JSON.stringify({node:process.versions.node,orcaBin,agents,pluginVersion,origin})+'@@orca-remote-probe:end@@');
 `.replaceAll('\n', '')
 
+const nodeCommand = (script: string): string =>
+  `node -e "eval(Buffer.from('${Buffer.from(script).toString('base64')}','base64').toString('utf8'))"`
+
 // checkout はシェルの文に埋めず、base64 の中の JSON として渡す
-export const toolsCommand = (checkout: string): string => {
-  const script = `const input=${JSON.stringify({ checkout })};${TOOLS_SCRIPT}`
-  return `node -e "eval(Buffer.from('${Buffer.from(script).toString('base64')}','base64').toString('utf8'))"`
-}
+export const toolsCommand = (checkout: string): string =>
+  nodeCommand(`const input=${JSON.stringify({ checkout })};${TOOLS_SCRIPT}`)
 
 export const probeTools = (environment: string, checkout: string): RemoteTools | null => {
   const value = runProbe(
@@ -149,6 +151,49 @@ export const repoChoices = (environment: string): { choices: RepoChoice[] } | { 
     return checkout ? [{ repo, checkout, assigned: stored?.verified === true, ambiguous: found.length > 1 }] : []
   })
   return { choices }
+}
+
+// 相手のホームディレクトリがあるディスク。空きは利用者が使える分（bavail）
+export type Disk = { diskFreeMb: number; diskTotalMb: number }
+const DISK_MARKS = { begin: '@@orca-disk-probe:begin@@', end: '@@orca-disk-probe:end@@' }
+const DISK_SCRIPT = String.raw`
+const s=require('node:fs').statfsSync(require('node:os').homedir()),mb=n=>Math.floor(n*s.bsize/1024/1024);
+console.log('@@orca-disk-probe:begin@@'+JSON.stringify({diskFreeMb:mb(s.bavail),diskTotalMb:mb(s.blocks)})+'@@orca-disk-probe:end@@');
+`.replaceAll('\n', '')
+export const diskCommand = (): string => nodeCommand(DISK_SCRIPT)
+
+const sizeMb = (value: Json | undefined): number | null =>
+  typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
+
+// `orca diagnostics memory` にディスクは無いので、相手の Orca にあるリポジトリで端末を一時的に開いて測る。何も書かない。
+// 一覧の先頭の checkout は相手から消えていることがあるので、確かめて任せているものを先に使う
+export const measureDisk = (environment: string): { disk: Disk } | { error: string } => {
+  const paired = pairedMachine(environment)
+  if ('error' in paired) return paired
+  const { name } = paired
+  if (!hostReachable(environment)) return { error: `${name} につながりません` }
+  const listed = listRemoteRepos(environment)
+  if (!listed) return { error: `${name} のリポジトリの一覧を読めません` }
+  const remote = readRemote()
+  const machine = 'error' in remote ? undefined : remote.machines.find((entry) => entry.environment === environment)
+  const trusted = Object.values(machine?.repos ?? {}).flatMap((repo) => (repo.verified ? [repo.checkout] : []))
+  const checkout = (listed.find((row) => trusted.includes(row.path)) ?? listed[0])?.path
+  if (!checkout)
+    return { error: `${name} の Orca にリポジトリがありません。端末を開く場所が無いので、ディスクを測れません` }
+  const value = runProbe(
+    environment,
+    `path:${checkout}`,
+    'orca-remote-disk',
+    diskCommand(),
+    DISK_MARKS,
+    undefined,
+    PROBE_LIMIT_MS,
+  )
+  const diskFreeMb = sizeMb(value?.diskFreeMb)
+  const diskTotalMb = sizeMb(value?.diskTotalMb)
+  if (diskFreeMb === null || diskTotalMb === null)
+    return { error: `${name} のディスクを読めません。そのマシンに Node があるか確かめてください` }
+  return { disk: { diskFreeMb, diskTotalMb } }
 }
 
 export const saveMachine = (input: {
