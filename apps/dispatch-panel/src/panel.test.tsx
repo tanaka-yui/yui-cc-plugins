@@ -198,6 +198,7 @@ const recorder = (list: MachineList, failOn?: string) => {
       ok: true as const,
       value: {
         enabled: list.enabled,
+        local: list.local,
         machines: list.machines.map((machine) => ({ ...machine, dispatch: list.enabled && machine.registered })),
       },
     }),
@@ -321,10 +322,10 @@ test('ディスクはつながるマシンだけ測り、更新ボタンのと�
       .splice(0)
       .map(({ environment, force }) => `${environment} ${force}`)
       .sort()
-  assert.deepEqual(asked(), ['m5 false', 'mac2 false', 'mini false'])
+  assert.deepEqual(asked(), ['local false', 'm5 false', 'mac2 false', 'mini false'])
   assert.match(JSON.stringify(panel.tree()), /空き 210 GB \/ 1000 GB（40分前）/)
   await panel.press({ label: '更新' })
-  assert.deepEqual(asked(), ['m5 true', 'mac2 true', 'mini true'])
+  assert.deepEqual(asked(), ['local true', 'm5 true', 'mac2 true', 'mini true'])
 })
 
 test('測れないときは不明と理由を出す。頼みごと自体の失敗も同じ', async () => {
@@ -354,10 +355,59 @@ test('遅いディスクは、更新ボタンもほかの値も待たせない',
   slow = true
   const pressing = panel.press({ label: '更新' })
   const deadline = Date.now() + 2000
-  const busy = () => waiting.length < 3 || panel?.find({ label: '更新' })?.props.disabled === true
+  const busy = () => waiting.length < 4 || panel?.find({ label: '更新' })?.props.disabled === true
   while (busy() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 1))
   assert.equal(busy(), false)
   assert.match(JSON.stringify(panel.tree()), /空き 210 GB/)
   for (const finish of waiting) finish()
   await pressing
+})
+
+test('この端末を一番上に出し、リモート用の操作は付けない', async () => {
+  panel = await mount(panelModule, { host: mockHost({ requests: base }) })
+  const tree = JSON.stringify(panel.tree())
+  const order = ['この端末', 'my-mac', '自動リモート割当可', 'そのほか'].map((text) => tree.indexOf(text))
+  assert.ok(
+    order.every((at, index) => at > (order[index - 1] ?? -1)),
+    String(order),
+  )
+  assert.match(tree, /9 \/ 最大 18（推奨）/)
+  assert.equal(panel.findAll({ role: 'button', text: '自動リモートに割り当てる' }).length, 2)
+  assert.equal(panel.findAll({ role: 'button', text: '最大を変更' }).length, 2)
+})
+
+test('リモートが 1 台も無くても、この端末は出す。名前を読めなければ出さない', async () => {
+  for (const local of ['my-mac', null]) {
+    const value: MachineList = { enabled: true, local, machines: [] }
+    panel = await mount(panelModule, {
+      host: mockHost({ requests: { ...base, 'machines.list': () => ({ ok: true, value }) } }),
+    })
+    assert.equal(panel.findAll({ text: 'この端末' }).length, local === null ? 0 : 1)
+    assert.equal(/最大 18/.test(JSON.stringify(panel.tree())), local !== null)
+    assert.ok(panel.find({ text: 'つながっているリモートのマシンはありません。' }))
+    await panel.unmount()
+  }
+  panel = undefined
+})
+
+test('開き直しても、残してある 1 時間以内の結果があれば測り直さない。この端末は毎回読む', async () => {
+  const sent: DiskInput[] = []
+  const disk = base['machines.disk'] as (input: DiskInput) => DiskReading
+  const requests = {
+    ...base,
+    'machines.disk': (input: DiskInput) => {
+      sent.push(input)
+      return disk(input)
+    },
+  }
+  const minutesAgo = (minutes: number): DiskReading => ({
+    at: Date.now() - minutes * 60_000,
+    answer: { ok: false, message: '前の結果' },
+  })
+  const disks = { local: minutesAgo(1), m5: minutesAgo(59), mac2: minutesAgo(61) }
+  panel = await mount(panelModule, { host: mockHost({ requests }), persisted: { plugin: { disks } } })
+  assert.deepEqual(sent.map(({ environment }) => environment).sort(), ['local', 'mac2', 'mini'])
+  sent.length = 0
+  await panel.press({ label: '更新' })
+  assert.equal(sent.length, 4)
 })

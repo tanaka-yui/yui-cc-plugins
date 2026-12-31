@@ -35,7 +35,7 @@ make -C apps/dispatch-panel install
 
 コードを動かすプラグインのため、初回と権限が増えたときに Orca が承認を求める。`install` は与える権限を表示し、`[y/N]` で確認してから `--approve` 付きで再実行する。
 
-パネルは、Orca の右サイドバーの「Dispatch」か、次のコマンドで開く。上でリモートのマシンの空き（メモリ・CPU・ディスク）を見て、最大割当数を変え、dispatch の振り先に割り当て・外せる。下で `orca-team-dispatch-task` のレビューの有無と、役ごとのエージェント・モデル・effort を変えられる。`orca-team-dispatch-task` 3.41.0 以上が要る。
+パネルは、Orca の右サイドバーの「Dispatch」か、次のコマンドで開く。上でこの端末とリモートのマシンの空き（メモリ・CPU・ディスク）を見て、最大割当数を変え、dispatch の振り先に割り当て・外せる。下で `orca-team-dispatch-task` のレビューの有無と、役ごとのエージェント・モデル・effort を変えられる。`orca-team-dispatch-task` 3.41.0 以上が要る。
 
 ```bash
 orca plugin open local.dispatch-panel --panel dispatch

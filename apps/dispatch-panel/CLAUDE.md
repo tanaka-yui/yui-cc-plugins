@@ -1,8 +1,8 @@
 # dispatch-panel
 
-リモートのマシンの空きと、`orca-team-dispatch-task` の設定を、Orca の右サイドバーの 1 画面で見て変える Orca プラグイン（`trusted-worker`）。Claude Code プラグインではない。
+この端末とリモートのマシンの空きと、`orca-team-dispatch-task` の設定を、Orca の右サイドバーの 1 画面で見て変える Orca プラグイン（`trusted-worker`）。Claude Code プラグインではない。
 
-設計: `docs/superpowers/specs/2026-12-25-dispatch-panel-design.md`、ディスクは `docs/superpowers/specs/2026-12-30-dispatch-panel-disk-design.md`
+設計: `docs/superpowers/specs/2026-12-25-dispatch-panel-design.md`、ディスクは `docs/superpowers/specs/2026-12-30-dispatch-panel-disk-design.md`、この端末は `docs/superpowers/specs/2026-12-31-dispatch-panel-this-machine-design.md`
 
 ## Make
 
@@ -32,8 +32,9 @@ Make と `package.json` の script は `bin/orca` を通す（WSL では Windows
 - **割り当て・外す・オンにするは、worker の `inTurn` で 1 つずつ走らせる。**パネルは閉じると状態を失うが、worker の仕事は続く。画面のボタンを止めるだけでは、外したマシンを遅れた割り当てが書き戻す。
 - `dispatch-cli.ts` の時間の上限（110 秒）は、確認の端末を待つ時間より長く、Orca の `plugin.request` の上限（120 秒）より短くする。途中で切ると、相手の端末が開いたまま残る。
 - 表示名とコマンドの書き方を混ぜない。役の名前は `Simple`、コマンド（`/orca-team-dispatch-task --light` / `--chat`）は開いた欄に分けて出す。
-- **ディスクは 1 時間に 1 回だけ測る。**測るたびに相手のマシンで端末が開くため。間隔と、同時の頼みを 1 回にまとめるのは worker が持つ（パネルは閉じると状態を失い、開き直すたびに測ってしまう）。更新ボタンだけは `force` で間隔を待たない。測れなかった結果も 1 時間使う。
+- **ディスクは 1 時間に 1 回だけ測る。**測るたびに相手のマシンで端末が開くため。間隔は、パネルが残した時刻（`disks`）と worker の両方で見る。Orca は使われない worker を止めるので worker の記憶だけでは足りず、パネルだけでは、測っている間に閉じて開き直すと端末が 2 つ開く。更新ボタンだけは `force` で間隔を待たない。測れなかった結果も 1 時間使う。
 - ディスクの結果は待たずに進める。待つと、更新ボタンとほかの行が最長 110 秒止まる。
+- この端末（`LOCAL`）は `machines` に混ぜず `thisMachine` に持ち、一番上に出す。リモートの設定を変える操作は付けない。ディスクは端末を開かずに読めるので、間隔を空けない。
 - 1 台ずつ並行に読む。遅い・つながらない 1 台が、ほかの行を待たせない。
 - パネルは隠れると閉じ、開くと `setup` からやり直す（`whenHidden` の既定）。だから 5 分ごとのタイマーは表示中だけ動く。前の値は `persist: 'plugin'` で残し、開いた直後に出す。
 - `plugin shot --scenario` は、Orca のウィンドウが隠れているか最小化されているときだけ動く。

@@ -5,6 +5,7 @@ import type { Capacity, MachineList, RepoChoice, Settings } from './protocol.ts'
 
 const list: MachineList = {
   enabled: true,
+  local: 'my-mac',
   machines: [
     {
       environment: 'm5',
@@ -49,6 +50,17 @@ const near: Capacity = {
   room: 5,
 }
 const capacities: Record<string, Capacity> = {
+  local: {
+    ...near,
+    workers: 9,
+    memoryTotalMb: 131072,
+    memoryFreeMb: 99328,
+    cpus: 18,
+    load: 6.4,
+    auto: 18,
+    max: 18,
+    room: 9,
+  },
   m5: near,
   mini: {
     ...near,

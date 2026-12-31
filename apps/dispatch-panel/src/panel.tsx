@@ -24,6 +24,7 @@ import {
   Text,
 } from 'orca'
 
+import { LOCAL } from './protocol.ts'
 import {
   type Assignment,
   assigning,
@@ -55,6 +56,7 @@ import {
   saving,
   settings,
   settingsProblem,
+  thisMachine,
 } from './state.ts'
 
 import type { Capacity, DiskReading, Machine, RoleSetting, Settings } from './protocol.ts'
@@ -321,7 +323,7 @@ function MachineCard({ machine }: { machine: Machine }) {
             {reading.message}
           </Text>
         )}
-        <MachineActions machine={machine} capacity={capacity} />
+        {machine.environment !== LOCAL && <MachineActions machine={machine} capacity={capacity} />}
       </Stack>
     </Card>
   )
@@ -344,6 +346,7 @@ function MachineGroup({ title, rows }: { title: string; rows: Machine[] }) {
 
 function Machines() {
   const rows = read(machines)
+  const mine = read(thisMachine)
   const problem = read(machinesProblem)
   const at = read(readAt)
   const progress = read(assigning)
@@ -374,6 +377,12 @@ function Machines() {
         </Callout>
       )}
       {notes.length > 0 && <Callout tone="warning">{notes.join('\n')}</Callout>}
+      {mine && (
+        <Stack gap="sm">
+          <Heading level={3}>この端末</Heading>
+          <MachineCard machine={mine} />
+        </Stack>
+      )}
       {!read(enabled) && (
         <Callout tone="warning">リモートへの dispatch がオフなので、自動で割り当てるマシンはありません。</Callout>
       )}
@@ -383,7 +392,7 @@ function Machines() {
       <MachineGroup title="そのほか" rows={rows?.filter((row) => !row.dispatch) ?? []} />
       <Text size="xs" muted>
         表示中は 5 分ごとに更新します。最大は目安で、起動を止めるものではありません。ディスクは 1
-        時間ごとに、相手のマシンで端末を一時的に開いて測ります。
+        時間ごとに、相手のマシンで端末を一時的に開いて測ります（この端末は開かずに読みます）。
       </Text>
     </Stack>
   )

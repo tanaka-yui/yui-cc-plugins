@@ -1,5 +1,6 @@
 // Orca が読み込み時に変換する worker のエントリ。ビルド工程はない。
 import { CONFIG_EDIT, REMOTE, readDispatch, runDispatch, STATE, writeDispatch } from './dispatch-cli.ts'
+import { DISK_INTERVAL_MS, LOCAL } from './protocol.ts'
 
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Answer, Capacity, Disk, DiskReading, MachineList, RepoChoice, Settings } from './protocol.ts'
@@ -18,8 +19,8 @@ const inTurn = <T>(work: () => Promise<Answer<T>>): Promise<Answer<T>> => {
   return result
 }
 
-// 測るたびに相手のマシンで端末が開くので、1 時間に 1 回にする。パネルは閉じると状態を失うため、間隔はここで覚える
-const DISK_INTERVAL_MS = 60 * 60_000
+// 測っている間にパネルを閉じて開き直しても、端末を 2 つ開かない。パネルが受け取れなかった結果もここから返す。
+// Orca は使われない worker を止めるので、間隔はパネルが残した時刻でも見る（state.ts の readDisk）
 type DiskProbe = { at: number; running: boolean; result: Promise<DiskReading> }
 const measureDisk = (environment: string): DiskProbe => {
   const at = Date.now()
@@ -40,7 +41,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     readDispatch<Capacity>(STATE, ['capacity', '--environment', environment]),
   )
   const disks = new Map<string, DiskProbe>()
-  orca.panels.handle('machines.disk', ({ environment, force }) => {
+  orca.panels.handle('machines.disk', ({ environment, force: pressed }) => {
+    // この端末は端末を開かずに読めるので、間隔を空けない
+    const force = pressed || environment === LOCAL
     const last = disks.get(environment)
     if (last && (last.running || (!force && Date.now() - last.at < DISK_INTERVAL_MS))) return last.result
     const probe = measureDisk(environment)

@@ -3,7 +3,10 @@
 
 /** registered は設定にあること。リモートへの dispatch がオフの間は、登録済みでも dispatch は false */
 export type Machine = { environment: string; name: string; registered: boolean; dispatch: boolean; repos: string[] }
-export type MachineList = { enabled: boolean; machines: Machine[] }
+/** Orca がこの端末自身に付ける id */
+export const LOCAL = 'local'
+/** local はこの端末の名前（読めなければ null）。dispatch の振り先ではないので machines には入らない */
+export type MachineList = { enabled: boolean; local: string | null; machines: Machine[] }
 export type Capacity = {
   reachable: boolean
   workers: number | null
@@ -39,6 +42,8 @@ export type Settings = {
 export type ToggleKey = 'review_mode' | 'phase_b'
 // 失敗の文をそのまま見せるので、例外ではなく値で返す
 export type Answer<T> = { ok: true; value: T } | { ok: false; message: string }
+/** 測るたびに相手のマシンで端末が開くので、間隔を空ける */
+export const DISK_INTERVAL_MS = 60 * 60_000
 /** at は測り始めた時刻（ミリ秒） */
 export type DiskReading = { at: number; answer: Answer<Disk> }
 

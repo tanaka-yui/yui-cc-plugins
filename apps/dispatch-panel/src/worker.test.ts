@@ -49,11 +49,14 @@ afterEach(() => {
 })
 
 test('読み取りは JSON を返し、保存はコマンドの引数に直す', async () => {
-  script('bin/orca-state.ts', `console.log('{"enabled":true,"machines":[]}')`)
+  script('bin/orca-state.ts', `console.log('{"enabled":true,"local":"my-mac","machines":[]}')`)
   script('bin/orca-remote.ts', '')
   script(CONFIG_EDIT, '')
   const worker = await mountWorker(main)
-  assert.deepEqual(await worker.request('machines.list'), { ok: true, value: { enabled: true, machines: [] } })
+  assert.deepEqual(await worker.request('machines.list'), {
+    ok: true,
+    value: { enabled: true, local: 'my-mac', machines: [] },
+  })
   await worker.request('machines.read', { environment: 'env-1' })
   await worker.request('machines.limit', { environment: 'env-1', max: 3 })
   await worker.request('machines.limit', { environment: 'env-1', max: null })
@@ -147,6 +150,15 @@ test('ディスクは 1 時間に 1 回だけ測り、force なら測り直す�
     Date.now = realNow
     await worker.deactivate()
   }
+})
+
+test('この端末のディスクは端末を開かないので、間隔を待たずに読む', async () => {
+  script('bin/orca-remote.ts', `console.log('{"diskFreeMb":1,"diskTotalMb":2}')`)
+  const worker = await mountWorker(main)
+  await worker.request('machines.disk', { environment: 'local', force: false })
+  await worker.request('machines.disk', { environment: 'local', force: false })
+  assert.deepEqual(calls(), Array(2).fill('["disk","--environment","local"]'))
+  await worker.deactivate()
 })
 
 test('測れなかった結果も 1 時間は使い、自動では測り直さない', async () => {

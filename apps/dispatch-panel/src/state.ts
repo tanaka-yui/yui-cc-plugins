@@ -1,6 +1,8 @@
 // パネルの状態と、worker への頼みごと。描画は panel.tsx。
 import { atom, plugin, read, set, update } from 'orca'
 
+import { DISK_INTERVAL_MS, LOCAL } from './protocol.ts'
+
 import type {
   Answer,
   Capacity,
@@ -21,6 +23,8 @@ export type Draft = Tuple & { custom: boolean }
 // パネルは隠れると閉じるので、開き直したときに前の値をすぐ出せるよう残す
 export const enabled = atom('enabled', true, { persist: 'plugin' })
 export const machines = atom<Machine[] | null>('machines', null, { persist: 'plugin' })
+/** パネルを開いている端末自身。値の読み方はリモートと同じ */
+export const thisMachine = atom<Machine | null>('thisMachine', null, { persist: 'plugin' })
 export const readings = atom<Record<string, Reading>>('readings', {}, { persist: 'plugin' })
 export const disks = atom<Record<string, DiskReading>>('disks', {}, { persist: 'plugin' })
 export const readAt = atom<number | null>('readAt', null, { persist: 'plugin' })
@@ -52,6 +56,9 @@ const settle = <T>(answer: Promise<Answer<T>>): Promise<Answer<T>> =>
   answer.catch((error: { message?: string }) => ({ ok: false, message: message(error) }))
 
 const readDisk = async (environment: string, force: boolean): Promise<void> => {
+  const last = read(disks)[environment]
+  // worker は使われないと止まって間隔を忘れるので、残してある時刻でも見る。この端末は端末を開かないので毎回読む
+  if (!force && environment !== LOCAL && last && Date.now() - last.at < DISK_INTERVAL_MS) return
   const reading = await plugin.request('machines.disk', { environment, force }, TERMINAL_TIMEOUT).catch(
     (error: { message?: string }): DiskReading => ({
       at: Date.now(),
@@ -59,7 +66,7 @@ const readDisk = async (environment: string, force: boolean): Promise<void> => {
     }),
   )
   // 待つ間に一覧から消えたマシンの値は残さない
-  if (read(machines)?.some((row) => row.environment === environment))
+  if ([read(thisMachine), ...(read(machines) ?? [])].some((row) => row?.environment === environment))
     update(disks, (rows) => ({ ...rows, [environment]: reading }))
 }
 
@@ -90,9 +97,13 @@ const loadList = async (): Promise<Machine[]> => {
   if (mine !== latestListRead) return []
   set(machinesProblem, answer.ok ? null : answer.message)
   if (!answer.ok) return []
-  const { machines: rows } = answer.value
+  const { local, machines: remotes } = answer.value
+  const self: Machine | null =
+    local === null ? null : { environment: LOCAL, name: local, registered: false, dispatch: false, repos: [] }
   set(enabled, answer.value.enabled)
-  set(machines, rows)
+  set(thisMachine, self)
+  set(machines, remotes)
+  const rows = self ? [self, ...remotes] : remotes
   // 外したマシンの古い値を残さない
   const listed = <T>(old: Record<string, T>): Record<string, T> =>
     Object.fromEntries(Object.entries(old).filter(([id]) => rows.some((row) => row.environment === id)))
