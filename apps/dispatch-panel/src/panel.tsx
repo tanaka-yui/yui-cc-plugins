@@ -383,9 +383,6 @@ function Machines() {
           <MachineCard machine={mine} />
         </Stack>
       )}
-      {!read(enabled) && (
-        <Callout tone="warning">リモートへの dispatch がオフなので、自動で割り当てるマシンはありません。</Callout>
-      )}
       {rows === null && problem === null && <Spinner label="マシンを読み込み中" />}
       {rows?.length === 0 && <Text muted>つながっているリモートのマシンはありません。</Text>}
       <MachineGroup title="自動リモート割当可" rows={rows?.filter((row) => row.dispatch) ?? []} />
