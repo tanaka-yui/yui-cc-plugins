@@ -1,6 +1,6 @@
 // 偽の HOME に偽の orca-team-dispatch-task を置き、worker が呼ぶコマンドと失敗の伝え方を確かめる。
 
-import { afterEach, assert, beforeEach, mountWorker, test } from 'orca/testing'
+import { afterEach, assert, beforeEach, mockHost, mountWorker, test } from 'orca/testing'
 
 import * as main from './worker.ts'
 
@@ -159,6 +159,22 @@ test('この端末のディスクは端末を開かないので、間隔を待�
   await worker.request('machines.disk', { environment: 'local', force: false })
   assert.deepEqual(calls(), Array(2).fill('["disk","--environment","local"]'))
   await worker.deactivate()
+})
+
+test('測定中にパネルが閉じ、worker が止まっても、次の worker が残した結果を返す', async () => {
+  script('bin/orca-remote.ts', `console.log('{"diskFreeMb":1,"diskTotalMb":2}')`)
+  const host = mockHost()
+  const ask = { environment: 'env-1', force: false }
+  const before = await mountWorker(main, { host })
+  // 閉じたパネルは答えを受け取らない。結果が残るのは worker が自分で書くから
+  const first = await before.request('machines.disk', ask)
+  await before.deactivate()
+  const after = await mountWorker(main, { host })
+  assert.deepEqual(await after.request('machines.disk', ask), first)
+  assert.equal(calls().length, 1)
+  assert.ok((await after.request('machines.disk', { ...ask, force: true })).answer.ok)
+  assert.equal(calls().length, 2)
+  await after.deactivate()
 })
 
 test('測れなかった結果も 1 時間は使い、自動では測り直さない', async () => {

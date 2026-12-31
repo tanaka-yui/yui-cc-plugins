@@ -390,24 +390,11 @@ test('リモートが 1 台も無くても、この端末は出す。名前を�
   panel = undefined
 })
 
-test('開き直しても、残してある 1 時間以内の結果があれば測り直さない。この端末は毎回読む', async () => {
-  const sent: DiskInput[] = []
-  const disk = base['machines.disk'] as (input: DiskInput) => DiskReading
-  const requests = {
-    ...base,
-    'machines.disk': (input: DiskInput) => {
-      sent.push(input)
-      return disk(input)
-    },
+test('開き直したら、前の結果が新しくても worker に尋ね、閉じている間に測り終えた結果を出す', async () => {
+  const disks: Record<string, DiskReading> = {
+    m5: { at: Date.now() - 59 * 60_000, answer: { ok: false, message: '前の結果' } },
   }
-  const minutesAgo = (minutes: number): DiskReading => ({
-    at: Date.now() - minutes * 60_000,
-    answer: { ok: false, message: '前の結果' },
-  })
-  const disks = { local: minutesAgo(1), m5: minutesAgo(59), mac2: minutesAgo(61) }
-  panel = await mount(panelModule, { host: mockHost({ requests }), persisted: { plugin: { disks } } })
-  assert.deepEqual(sent.map(({ environment }) => environment).sort(), ['local', 'mac2', 'mini'])
-  sent.length = 0
-  await panel.press({ label: '更新' })
-  assert.equal(sent.length, 4)
+  panel = await mount(panelModule, { host: mockHost({ requests: base }), persisted: { plugin: { disks } } })
+  assert.equal(panel.findAll({ text: /前の結果/ }).length, 0)
+  assert.equal(JSON.stringify(panel.tree()).match(/空き 210 GB/g)?.length, 3)
 })

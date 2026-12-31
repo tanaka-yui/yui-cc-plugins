@@ -54,6 +54,7 @@ fi
 echo "dispatch-panel は承認が必要です。与える権限:"
 echo "  - trusted-worker: あなたのユーザー権限で Node.js の worker を動かす"
 echo "    （orca-team-dispatch-task のコマンドで、リモートのマシンの状態を読み、dispatch の設定ファイルを書く）"
+echo "  - storage:own: このプラグイン自身の保存領域に、ディスクを測った結果を残す"
 echo "再実行コマンド: orca plugin ${action[*]} --approve ${fingerprint}"
 
 if [[ ! -t 0 ]]; then

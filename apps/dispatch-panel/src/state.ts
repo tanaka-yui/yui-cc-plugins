@@ -1,7 +1,7 @@
 // パネルの状態と、worker への頼みごと。描画は panel.tsx。
 import { atom, plugin, read, set, update } from 'orca'
 
-import { DISK_INTERVAL_MS, LOCAL } from './protocol.ts'
+import { LOCAL } from './protocol.ts'
 
 import type {
   Answer,
@@ -56,9 +56,6 @@ const settle = <T>(answer: Promise<Answer<T>>): Promise<Answer<T>> =>
   answer.catch((error: { message?: string }) => ({ ok: false, message: message(error) }))
 
 const readDisk = async (environment: string, force: boolean): Promise<void> => {
-  const last = read(disks)[environment]
-  // worker は使われないと止まって間隔を忘れるので、残してある時刻でも見る。この端末は端末を開かないので毎回読む
-  if (!force && environment !== LOCAL && last && Date.now() - last.at < DISK_INTERVAL_MS) return
   const reading = await plugin.request('machines.disk', { environment, force }, TERMINAL_TIMEOUT).catch(
     (error: { message?: string }): DiskReading => ({
       at: Date.now(),

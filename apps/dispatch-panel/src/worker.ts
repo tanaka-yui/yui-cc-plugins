@@ -1,6 +1,6 @@
 // Orca が読み込み時に変換する worker のエントリ。ビルド工程はない。
 import { CONFIG_EDIT, REMOTE, readDispatch, runDispatch, STATE, writeDispatch } from './dispatch-cli.ts'
-import { DISK_INTERVAL_MS, LOCAL } from './protocol.ts'
+import { LOCAL } from './protocol.ts'
 
 import type { OrcaWorkerApi } from 'orca/worker'
 import type { Answer, Capacity, Disk, DiskReading, MachineList, RepoChoice, Settings } from './protocol.ts'
@@ -19,20 +19,11 @@ const inTurn = <T>(work: () => Promise<Answer<T>>): Promise<Answer<T>> => {
   return result
 }
 
-// 測っている間にパネルを閉じて開き直しても、端末を 2 つ開かない。パネルが受け取れなかった結果もここから返す。
-// Orca は使われない worker を止めるので、間隔はパネルが残した時刻でも見る（state.ts の readDisk）
-type DiskProbe = { at: number; running: boolean; result: Promise<DiskReading> }
-const measureDisk = (environment: string): DiskProbe => {
+// 測るたびに相手のマシンで端末が開くので、間隔を空ける
+const DISK_INTERVAL_MS = 60 * 60_000
+const measureDisk = async (environment: string): Promise<DiskReading> => {
   const at = Date.now()
-  const probe: DiskProbe = {
-    at,
-    running: true,
-    result: readDispatch<Disk>(REMOTE, ['disk', '--environment', environment]).then((answer) => {
-      probe.running = false
-      return { at, answer }
-    }),
-  }
-  return probe
+  return { at, answer: await readDispatch<Disk>(REMOTE, ['disk', '--environment', environment]) }
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -40,15 +31,26 @@ export default function activate(orca: OrcaWorkerApi): void {
   orca.panels.handle('machines.read', ({ environment }) =>
     readDispatch<Capacity>(STATE, ['capacity', '--environment', environment]),
   )
-  const disks = new Map<string, DiskProbe>()
-  orca.panels.handle('machines.disk', ({ environment, force: pressed }) => {
+  // 結果は worker が storage に残す。パネルは測っている間に閉じると答えを受け取れず、
+  // worker も使われないと Orca に止められるので、どちらの記憶だけでも間隔を守れない
+  const measuring = new Map<string, Promise<DiskReading>>()
+  orca.panels.handle('machines.disk', async ({ environment, force }) => {
+    const key = `disk:${environment}`
     // この端末は端末を開かずに読めるので、間隔を空けない
-    const force = pressed || environment === LOCAL
-    const last = disks.get(environment)
-    if (last && (last.running || (!force && Date.now() - last.at < DISK_INTERVAL_MS))) return last.result
+    if (!force && environment !== LOCAL && !measuring.has(environment)) {
+      const last = (await orca.storage.get(key)) as DiskReading | null
+      if (last && Date.now() - last.at < DISK_INTERVAL_MS) return last
+    }
+    const current = measuring.get(environment)
+    if (current) return current
     const probe = measureDisk(environment)
-    disks.set(environment, probe)
-    return probe.result
+      .then(async (reading) => {
+        await orca.storage.set(key, reading)
+        return reading
+      })
+      .finally(() => measuring.delete(environment))
+    measuring.set(environment, probe)
+    return probe
   })
   orca.panels.handle('machines.limit', ({ environment, max }) =>
     writeDispatch(REMOTE, ['limit', '--environment', environment, '--max-workers', String(max ?? 'auto')]),

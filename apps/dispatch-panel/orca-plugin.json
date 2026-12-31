@@ -11,6 +11,7 @@
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "src/worker.ts",
+  "capabilities": [{ "kind": "storage:own" }],
   "contributes": {
     "panels": [{ "id": "dispatch", "title": "Dispatch", "icon": "gauge", "entry": "src/panel.tsx", "ui": "components" }]
   }
