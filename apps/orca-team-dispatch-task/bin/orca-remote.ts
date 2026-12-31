@@ -8,7 +8,7 @@
 //        node orca-remote.ts assign --environment <id> --repo <owner/name> --checkout <絶対パス>   # save と同じ確かめ方。max-parts は今の値を残す
 //        node orca-remote.ts remove --environment <id> [--repo <owner/name>]   # --repo ならそのリポジトリだけ外す
 //        node orca-remote.ts limit  --environment <id> --max-workers <1-99|auto>   # 同時に置く worker の最大。auto は計算に戻す
-//        node orca-remote.ts disk   --environment <id>              # ディスクの空きと全容量（JSON。dispatch-panel が読む）。端末を一時的に開く
+//        node orca-remote.ts disk   --environment <id>              # ディスクの空きと全容量（JSON。dispatch-panel が読む）。端末を一時的に開く。local はこの端末を直接読む
 //        node orca-remote.ts enable | disable
 //        どれも --repo-root <dir> を受ける（省くと今の git の一番上）
 // Exit: 0 = できた / 1 = できなかった（理由は stderr）/ 2 = 使用法の誤り

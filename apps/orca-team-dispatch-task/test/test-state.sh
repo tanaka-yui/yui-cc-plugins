@@ -452,7 +452,7 @@ started=$(date +%s); out=$(mach); rc=$?; took=$(( $(date +%s) - started ))
 machines_setup "$SOL_ROLES"; bad=""
 echo '{"ok":true,"result":{"hosts":[{"id":"local","name":"local","machineName":"Parent","kind":"local"},{"id":"env-1","name":"Mac 2","kind":"environment"},{"id":"env-9","name":"Linux box","kind":"environment"}]}}' > "$ORCA_STUB_DIR/host_list"
 out=$(st capacity); rc=$?
-want='{"enabled":true,"machines":[{"environment":"env-1","name":"Mac 2","registered":true,"dispatch":true,"repos":["o/r"]},{"environment":"env-9","name":"Linux box","registered":false,"dispatch":false,"repos":[]}]}'
+want='{"enabled":true,"local":"Parent","machines":[{"environment":"env-1","name":"Mac 2","registered":true,"dispatch":true,"repos":["o/r"]},{"environment":"env-9","name":"Linux box","registered":false,"dispatch":false,"repos":[]}]}'
 [[ "$rc" -eq 0 && "$out" == "$want" ]] || bad="$bad [list rc=$rc out=$out]"
 grep -c -- '--environment' "$ORCA_STUB_DIR/calls.log" >/dev/null && bad="$bad [read-away]"
 remote_edit '.machine_max_workers = {"env-1": 3}'
@@ -460,7 +460,10 @@ out=$(st capacity --environment env-1)
 [[ "$out" == '{"reachable":true,"workers":2,"limit":3,"memoryTotalMb":32768,"memoryFreeMb":19005,"cpus":10,"load":2.5,"auto":6,"max":3,"room":1}' ]] || bad="$bad [one $out]"
 [[ "$(line_of "$(mach)" env-1)" == *' max_workers=3 room=1 '* ]] || bad="$bad [machines]"
 remote_edit '.remote.enabled = false'
-[[ "$(st capacity)" == '{"enabled":false,'*'"registered":true,"dispatch":false,"repos":["o/r"]}'* ]] || bad="$bad [disabled]"
+[[ "$(st capacity)" == '{"enabled":false,"local":"Parent",'*'"registered":true,"dispatch":false,"repos":["o/r"]}'* ]] || bad="$bad [disabled]"
+: > "$ORCA_STUB_DIR/calls.log"
+[[ "$(st capacity --environment local)" == '{"reachable":true,"workers":2,"limit":null,"memoryTotalMb":32768,'*'"auto":6,"max":6,'* ]] || bad="$bad [local]"
+grep -c -- '--environment' "$ORCA_STUB_DIR/calls.log" >/dev/null && bad="$bad [local-flag]"
 echo '{"ok":true,"result":{"runtime":{"reachable":false}}}' > "$ORCA_STUB_DIR/status"; : > "$ORCA_STUB_DIR/calls.log"
 [[ "$(st capacity --environment env-9)" == '{"reachable":false,"workers":null,'*'"room":null}' ]] || bad="$bad [away]"
 grep -cE '^(agent list|diagnostics memory)' "$ORCA_STUB_DIR/calls.log" >/dev/null && bad="$bad [away-read]"

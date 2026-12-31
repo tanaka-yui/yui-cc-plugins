@@ -10,12 +10,13 @@
 //        node orca-state.ts terminals     --status-dir <d> [--status-dir <d> ...]  # 役ごとの端末へ飛ぶコマンドの表
 //        node orca-state.ts current-branch [--repo-root <p>]  # Step 1b: 親の checkout が今いるブランチ（取り込み先）
 //        node orca-state.ts machines [--repo-root <p>]        # Step 1b: 遠くのマシンごとの状態（振り先を選ぶ材料）
-//        node orca-state.ts capacity [--environment <id>]     # dispatch-panel: ペアリングした全マシン / 1 台の空き（JSON）
+//        node orca-state.ts capacity [--environment <id>]     # dispatch-panel: この端末の名前とペアリングした全マシン / 1 台の空き（JSON。この端末は local）
 //        node orca-state.ts settings                          # dispatch-panel: global 層の設定と選択肢（JSON）
 // Exit: 0 = 答えた / 1 = 読めなかった・記録が壊れていた（理由は stderr）/ 2 = 使用法の誤り
 //       machines は読めないものを出力の欄で言うので、使用法の誤りのほかは 0
 //
 // ★ block は呼び出し側のシェル（mac も WSL も zsh）で走る。判定を block に書かず、ここに置く
+import { envArgs } from '../lib/auto-hosts.ts'
 import { capacityOf, hostLoad } from '../lib/capacity.ts'
 import { die, log, parseFlags } from '../lib/cli.ts'
 import {
@@ -214,12 +215,12 @@ const resolvedConfig = (repoRoot: string, flags: string[] = []): JsonObject | nu
   return config
 }
 
-// 1 台の空き。つながらなければ数を読みに行かない
+// 1 台の空き。local はこの端末。つながらなければ数を読みに行かない
 const readCapacity = (environment: string) => {
   const reachable = hostReachable(environment, REMOTE_READ_TIMEOUT_MS)
   const read = (command: string[]) => {
     if (!reachable) return null
-    const result = runOrca([...command, '--environment', environment, '--json'], undefined, REMOTE_READ_TIMEOUT_MS)
+    const result = runOrca([...command, ...envArgs(environment), '--json'], undefined, REMOTE_READ_TIMEOUT_MS)
     return receiptOk(result) ? result.json : null
   }
   const workers = activeWorkers(read(['agent', 'list']))
@@ -263,7 +264,9 @@ const capacity = (args: string[]): number => {
         repos: Object.entries(machine?.repos ?? {}).flatMap(([repo, { verified }]) => (verified ? [repo] : [])),
       }
     })
-  process.stdout.write(`${JSON.stringify({ enabled: remote.enabled, machines })}\n`)
+  // この端末は振り先ではないので、machines に混ぜない
+  const local = choices.find((choice) => choice.kind === 'local')?.name ?? null
+  process.stdout.write(`${JSON.stringify({ enabled: remote.enabled, local, machines })}\n`)
   return 0
 }
 

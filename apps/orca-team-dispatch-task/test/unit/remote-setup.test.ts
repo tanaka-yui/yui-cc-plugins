@@ -1,4 +1,4 @@
-// 遠くのマシンの設定（lib/remote-setup.ts / bin/orca-remote.ts）。RMS1〜RMS23
+// 遠くのマシンの設定（lib/remote-setup.ts / bin/orca-remote.ts）。RMS1〜RMS24
 import { globalConfigFile } from '../../lib/config.ts'
 import { candidates, diskCommand, probeTools, toolsCommand } from '../../lib/remote-setup.ts'
 import { repoOfUrl } from '../../lib/setup-host.ts'
@@ -446,7 +446,6 @@ test('RMS22 disk gives the reason first and opens no terminal it cannot use', ()
     assert.match(p.cli('disk', '--environment', 'env-1').stderr, /Mac 2 の Orca にリポジトリがありません/)
     p.respond('status', { ok: true, result: { runtime: { reachable: false } } })
     assert.match(p.cli('disk', '--environment', 'env-1').stderr, /Mac 2 につながりません/)
-    assert.equal(p.cli('disk', '--environment', 'local').status, 1)
     assert.equal(p.cli('disk').status, 2)
     assert.equal(p.f.calls(p.f.orca).match(/terminal create/g)?.length, 3)
   } finally {
@@ -459,6 +458,18 @@ test('RMS23 the disk script reads the disk of the home directory', () => {
   const value = JSON.parse(result.stdout.match(/@@orca-disk-probe:begin@@(.+)@@orca-disk-probe:end@@/)?.[1] ?? '')
   assert.ok(Number.isInteger(value.diskFreeMb) && Number.isInteger(value.diskTotalMb))
   assert.ok(value.diskFreeMb >= 0 && value.diskTotalMb >= value.diskFreeMb)
+})
+test('RMS24 disk of this machine is read directly, without a terminal or Orca', () => {
+  const p = prepare()
+  try {
+    const mine = p.cli('disk', '--environment', 'local')
+    assert.equal(mine.status, 0, mine.stderr)
+    const { diskFreeMb, diskTotalMb } = JSON.parse(mine.stdout)
+    assert.ok(Number.isInteger(diskFreeMb) && diskFreeMb >= 0 && diskTotalMb >= diskFreeMb)
+    assert.equal(p.f.calls(p.f.orca), '')
+  } finally {
+    p.cleanup()
+  }
 })
 test('RMS8 probe prints the candidates and neither writes, registers nor opens a terminal', () => {
   const t = prepare()

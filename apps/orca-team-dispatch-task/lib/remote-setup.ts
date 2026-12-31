@@ -8,6 +8,8 @@ import { MAX_RUNNING_PARTS } from './parts.ts'
 import { machineRepo, parseRemote, readRemote, writeRemote } from './remote-config.ts'
 import { addRepo, hostReachable, listHostChoices, listRemoteRepos, repoOfUrl, runProbe } from './setup-host.ts'
 
+import { statfsSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import type { Json } from './json.ts'
@@ -153,21 +155,28 @@ export const repoChoices = (environment: string): { choices: RepoChoice[] } | { 
   return { choices }
 }
 
-// 相手のホームディレクトリがあるディスク。空きは利用者が使える分（bavail）
+// ホームディレクトリがあるディスク。空きは利用者が使える分（bavail）
 export type Disk = { diskFreeMb: number; diskTotalMb: number }
 const DISK_MARKS = { begin: '@@orca-disk-probe:begin@@', end: '@@orca-disk-probe:end@@' }
-const DISK_SCRIPT = String.raw`
+const DISK_SCRIPT = `
 const s=require('node:fs').statfsSync(require('node:os').homedir()),mb=n=>Math.floor(n*s.bsize/1024/1024);
 console.log('@@orca-disk-probe:begin@@'+JSON.stringify({diskFreeMb:mb(s.bavail),diskTotalMb:mb(s.blocks)})+'@@orca-disk-probe:end@@');
 `.replaceAll('\n', '')
 export const diskCommand = (): string => nodeCommand(DISK_SCRIPT)
+const localDisk = (): Disk => {
+  const { bavail, blocks, bsize } = statfsSync(homedir())
+  const mb = (count: number): number => Math.floor((count * bsize) / 1024 / 1024)
+  return { diskFreeMb: mb(bavail), diskTotalMb: mb(blocks) }
+}
 
 const sizeMb = (value: Json | undefined): number | null =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
 
 // `orca diagnostics memory` にディスクは無いので、相手の Orca にあるリポジトリで端末を一時的に開いて測る。何も書かない。
-// 一覧の先頭の checkout は相手から消えていることがあるので、確かめて任せているものを先に使う
+// 一覧の先頭の checkout は相手から消えていることがあるので、確かめて任せているものを先に使う。
+// この端末は、端末も Orca も使わずに直接読む
 export const measureDisk = (environment: string): { disk: Disk } | { error: string } => {
+  if (environment === LOCAL_HOST) return { disk: localDisk() }
   const paired = pairedMachine(environment)
   if ('error' in paired) return paired
   const { name } = paired
